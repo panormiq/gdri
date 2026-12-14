@@ -1,0 +1,30 @@
+---
+description: Contrats de rôle des blocs agent — relire avant de modifier, confirmer si désaccord
+globs: backend/core/agent-flow/**,frontend/assets/js/agent-flow/**,frontend/pages/entity-agent-editor.php
+alwaysApply: false
+---
+
+# Contrats de rôle des blocs agent
+
+Avant de modifier une brique, le canvas, `FamilyDispatch` ou l’exécuteur :
+
+1. Lire `backend/core/agent-flow/bricks/<famille>/flow-node.json` → `roleContract`.
+2. Les champs (`inputContract`, `action-contracts.json`, `data-contracts.json`, `zone-contracts.json`) décrivent la **forme**. Le `roleContract` décrit la **loi** (`purpose`, `does`, `doesNot`, `constraints`).
+
+Source unique : le JSON de la brique. `layerRoles.js` applique quoi / comment / où, il ne redéfinit pas le rôle.
+
+## Confirmation obligatoire
+
+Si la demande **change le rôle** (ajoute une capacité listée dans `doesNot`, ou casse une `constraints`) :
+
+- S’arrêter.
+- Montrer le contrat actuel vs le changement proposé.
+- Demander confirmation explicite **avant** d’éditer `roleContract` ou le code qui le viole.
+- Si confirmé : bump `roleContract.version`.
+
+Ce n’est **pas** un changement de contrat : prompt, mapping, template, config d’instance, nouveau champ de schéma qui reste dans le rôle.
+
+## Exemples
+
+- « Fais envoyer le mail par le bloc IA » → désaccord. Proposer un bloc Sortie, ou demander de changer le contrat IA.
+- « Ajoute un champ contexte au mapper » → OK, forme seulement.

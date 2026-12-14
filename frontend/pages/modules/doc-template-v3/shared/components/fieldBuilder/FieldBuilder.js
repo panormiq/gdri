@@ -5,10 +5,53 @@ import SchemaForm from '../schemaForm/SchemaForm.js';// Charger le CSS pour Fiel
     link.id = 'field-builder-styles';
     link.rel = 'stylesheet';
     const baseUrl = window.BASE_URL || '/';
-    link.href = baseUrl + 'pages/modules/doc-template-v3/shared/components/fieldBuilder/FieldBuilder.css';
+    link.href = baseUrl + 'pages/modules/doc-template-v3/shared/components/fieldBuilder/FieldBuilder.css?v=display-1';
     document.head.appendChild(link);
   }
 })();
+
+const DISPLAY_WIDGETS = [
+  { id: 'text', label: 'Ligne de texte' },
+  { id: 'textarea', label: 'Zone multiligne' },
+  { id: 'number', label: 'Nombre' },
+  { id: 'boolean', label: 'Oui / Non' },
+  { id: 'date', label: 'Date' },
+  { id: 'datetime', label: 'Date et heure' },
+  { id: 'url', label: 'Lien' },
+  { id: 'image', label: 'Image' },
+  { id: 'file', label: 'Fichier' },
+  { id: 'color', label: 'Couleur' },
+  { id: 'enum', label: 'Liste de choix' },
+  { id: 'array', label: 'Liste (ajouter / retirer)' },
+  { id: 'connection', label: 'Connexion' },
+  { id: 'secret', label: 'Secret masqué' }
+];
+
+const DISPLAY_BY_TYPE = {
+  Texte: 'text',
+  TextArea: 'textarea',
+  Lien: 'url',
+  Image: 'image',
+  Fichier: 'file',
+  Boolean: 'boolean',
+  Enum: 'enum',
+  Date: 'date',
+  DateTime: 'datetime',
+  Couleur: 'color',
+  Number: 'number',
+  Connection: 'connection',
+  Secret: 'secret',
+  SousCollection: 'array',
+  DocumentGeneré: 'url'
+};
+
+function displayOfField(field) {
+  if (!field) return '';
+  if (field.display) return String(field.display);
+  const opt = field.options && field.options.display;
+  if (opt && (opt.widget || opt.value)) return String(opt.widget || opt.value);
+  return DISPLAY_BY_TYPE[field.type] || DISPLAY_BY_TYPE[field.uiType] || '';
+}
 
 export default class FieldBuilder {
   constructor({ fieldCoreSchema, baseTypes, types, fieldData = null, onAdd }) {
@@ -22,9 +65,14 @@ export default class FieldBuilder {
     this.validationData = fieldData?.validation || {};
     this.settingsData = fieldData?.settings || {};
 
-    this.selectedTypeKey = fieldData?.uiType || null;
+    this.selectedTypeKey = fieldData?.type || fieldData?.uiType || null;
     this.typeDef = fieldData ? this.types[this.selectedTypeKey] : null;
     this.baseType = this.typeDef ? this.baseTypes[this.typeDef.typeRef] : null;
+    this.resolvedUiType = this.typeDef
+      ? (this.typeDef.uiType || (this.baseType && this.baseType.uiType) || this.selectedTypeKey)
+      : null;
+    this.tableEnabled = Boolean(fieldData && fieldData.table);
+    this.displayWidget = displayOfField(fieldData);
   }
 
   render(container) {
@@ -45,6 +93,8 @@ export default class FieldBuilder {
 
     // ---- Type selector ----
     this.renderTypeSelector();
+    this.renderDisplayOption();
+    this.renderTableOption();
 
     // ---- Validation container ----
     this.validationContainer = document.createElement('div');
@@ -61,6 +111,8 @@ export default class FieldBuilder {
 
     // ---- Add button ----
     const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-primary';
     addBtn.textContent = this.fieldData ? 'Mettre à jour le champ' : 'Ajouter le champ';
     addBtn.onclick = () => this.addField();
     this.container.appendChild(addBtn);
@@ -99,6 +151,80 @@ export default class FieldBuilder {
     wrapper.appendChild(select);
 
     this.container.appendChild(wrapper);
+    this.syncTableOption();
+  }
+
+  defaultDisplayOf(typeKey) {
+    return DISPLAY_BY_TYPE[typeKey]
+      || DISPLAY_BY_TYPE[this.resolvedUiType]
+      || 'text';
+  }
+
+  renderDisplayOption() {
+    const wrap = document.createElement('div');
+    wrap.className = 'type-selector field-display-option';
+    const label = document.createElement('label');
+    label.textContent = 'Affichage dans le formulaire';
+    wrap.appendChild(label);
+    const hint = document.createElement('p');
+    hint.className = 'field-display-hint';
+    hint.textContent = 'Contrat type → widget du formulaire CRUD (Créer / Fiche).';
+    wrap.appendChild(hint);
+    this.displaySelect = document.createElement('select');
+    DISPLAY_WIDGETS.forEach((w) => {
+      const opt = document.createElement('option');
+      opt.value = w.id;
+      opt.textContent = w.label;
+      this.displaySelect.appendChild(opt);
+    });
+    this.displaySelect.value = this.displayWidget || this.defaultDisplayOf(this.selectedTypeKey);
+    this.displaySelect.onchange = () => {
+      this.displayWidget = this.displaySelect.value;
+    };
+    wrap.appendChild(this.displaySelect);
+    this.container.appendChild(wrap);
+  }
+
+  canBeTable() {
+    return !!(this.typeDef && this.typeDef.typeRef && this.typeDef.typeRef !== 'array');
+  }
+
+  renderTableOption() {
+    const wrap = document.createElement('div');
+    wrap.className = 'field-table-option form-field checkbox-field';
+
+    this.tableCheckbox = document.createElement('input');
+    this.tableCheckbox.type = 'checkbox';
+    this.tableCheckbox.id = 'field-option-table';
+    this.tableCheckbox.checked = this.tableEnabled;
+    this.tableCheckbox.onchange = () => {
+      this.tableEnabled = this.tableCheckbox.checked;
+    };
+
+    const label = document.createElement('label');
+    label.setAttribute('for', 'field-option-table');
+    label.textContent = 'Tableau (plusieurs valeurs de ce type)';
+
+    wrap.appendChild(this.tableCheckbox);
+    wrap.appendChild(label);
+
+    const hint = document.createElement('p');
+    hint.className = 'field-table-option-hint';
+    hint.textContent = 'Une ligne par valeur. Exemple : Texte + motif e-mail → liste d’adresses.';
+    wrap.appendChild(hint);
+
+    this.container.appendChild(wrap);
+    this.syncTableOption();
+  }
+
+  syncTableOption() {
+    if (!this.tableCheckbox) return;
+    const ok = this.canBeTable();
+    this.tableCheckbox.disabled = !ok;
+    if (!ok) {
+      this.tableCheckbox.checked = false;
+      this.tableEnabled = false;
+    }
   }
 
   onTypeChange(typeKey) {
@@ -107,9 +233,12 @@ export default class FieldBuilder {
     this.selectedTypeKey = typeKey;
     this.typeDef = this.types[typeKey];
     this.baseType = this.baseTypes[this.typeDef.typeRef];
-
-    // ⚡ uiType du baseType
-    this.typeDef.uiType = this.baseType?.uiType || this.typeDef.uiType;
+    this.resolvedUiType = this.typeDef.uiType || this.baseType?.uiType || typeKey;
+    const keep = this.fieldData && this.fieldData.type === typeKey
+      ? displayOfField(this.fieldData)
+      : '';
+    this.displayWidget = keep || this.defaultDisplayOf(typeKey);
+    if (this.displaySelect) this.displaySelect.value = this.displayWidget;
 
     // ---- Validation ----
     this.validationContainer.innerHTML = '';
@@ -121,10 +250,14 @@ export default class FieldBuilder {
 
       const baseValidation = this.baseType.validation;
       const typeValidation = this.typeDef.validation || {};
+      const existing = (this.fieldData && this.fieldData.type === typeKey && this.fieldData.validation) || {};
       const schemaValues = {};
       for (const key in baseValidation) {
-        schemaValues[key] = typeValidation[key] ?? baseValidation[key].value ?? null;
+        const prev = existing[key];
+        const prevVal = prev && typeof prev === 'object' && 'value' in prev ? prev.value : prev;
+        schemaValues[key] = prevVal ?? typeValidation[key] ?? baseValidation[key].value ?? null;
       }
+      this.validationData = { ...schemaValues };
 
       this.validationForm = new SchemaForm({
         schema: baseValidation,
@@ -141,10 +274,12 @@ export default class FieldBuilder {
     // ---- Settings ----
     this.settingsContainer.innerHTML = '';
     this.renderSettings(this.settingsContainer, this.typeDef.settings);
+    this.syncTableOption();
   }
 
   createOptionInputs(container, options = {}) {
     Object.entries(options).forEach(([key, optData]) => {
+      if (key === 'display') return;
       const group = document.createElement('fieldset');
 
       // Label et checkbox par défaut
@@ -191,13 +326,23 @@ export default class FieldBuilder {
       return;
     }
 
+    const display = this.displayWidget || this.defaultDisplayOf(this.selectedTypeKey);
     const field = {
       ...this.coreData,
       type: this.selectedTypeKey,
       typeRef: this.typeDef.typeRef,
-      uiType: this.baseType.uiType,
+      uiType: this.resolvedUiType || this.baseType.uiType,
+      display,
+      table: this.canBeTable() && this.tableEnabled,
       validation: this.validationData,
-      options: this.typeDef.options || {},
+      options: {
+        ...(this.typeDef.options || {}),
+        display: {
+          label: 'Affichage dans le formulaire',
+          widget: display,
+          enabled: true
+        }
+      },
       settings: this.settingsData
     };
 

@@ -90,6 +90,10 @@ function wrapPaletteButton(inner) {
   return `<article class="agent-prod-palette"><style>${PALETTE_BTN_CSS}</style>${inner}</article>`;
 }
 
+const { crudNavHtml } = require('./crudAppNav');
+const { fillSlots } = require('./slotFill');
+const { wrapVizApp } = require('./vizAppCss');
+
 /** Profils LLM : calés sur le catalogue Ollama / serveurs GDRI (plus capable d’abord). */
 const MODEL_PROFILES = {
   fast: {
@@ -629,12 +633,156 @@ const CATALOG = [
       </div>
       <footer class="pw-foot">Page agent · {{date}}</footer>
     `)
+  },
+  {
+    id: 'page-layout',
+    usage: 'page',
+    kind: 'html',
+    alsoFor: ['visualization', 'hook'],
+    title: 'Page · projet',
+    description: 'Projet CRUD : pages + une variante de liste (onglets ou cards) + items Fiche / Créer.',
+    channels: [],
+    keywords: ['page', 'layout', 'hook', 'data', 'app', 'garde'],
+    distinctive: ['page layout', 'page racine', 'hook data'],
+    fields: ['page_title', 'logoUrl', 'data_html'],
+    map: [
+      { key: 'title', label: 'Titre', configKey: 'labelField' },
+      { key: 'logo', label: 'Logo', configKey: 'logoField' }
+    ],
+    hooks: ['data'],
+    pairsWith: '',
+    model: { profile: 'fast' },
+    html: wrapVizApp(`
+      <header class="viz-top">
+        {{icon_html}}
+        <div class="viz-brand">{{page_title}}</div>
+      </header>
+      <div class="viz-app-body">
+        <div class="viz-app-main">
+          <section class="viz-zone viz-zone-data" data-hook="data" data-zone="data">{{data_html}}</section>
+        </div>
+        ${crudNavHtml('accueil')}
+      </div>
+    `)
+  },
+  {
+    id: 'collection-card',
+    usage: 'visualization',
+    kind: 'html',
+    alsoFor: ['hook', 'page'],
+    title: 'Liste · Cards',
+    description: 'Variante de liste : cartes. À choisir à la place des onglets, pas en plus.',
+    channels: [],
+    keywords: ['collection', 'card', 'carte', 'logo', 'crud'],
+    distinctive: ['collection card', 'cartes collection'],
+    fields: ['page_title', 'zone_title', 'cards_html', 'logoUrl', 'name'],
+    map: [
+      { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+      { key: 'title', label: 'Titre', configKey: 'labelField' },
+      { key: 'logo', label: 'Logo', configKey: 'logoField' }
+    ],
+    hooks: [],
+    pairsWith: '',
+    model: { profile: 'fast' },
+    html: wrapVizApp(`
+      <div class="viz-collection" data-viz-widget="cards">
+        <div class="viz-collection-head"><h2>{{zone_title}}</h2></div>
+        {{cards_html}}
+      </div>
+    `)
+  },
+  {
+    id: 'collection-items',
+    usage: 'visualization',
+    kind: 'html',
+    alsoFor: ['hook', 'page'],
+    title: 'Item · Fiche',
+    description: 'Item insérable : formulaire d’un élément (sauver / supprimer).',
+    channels: [],
+    keywords: ['collection', 'items', 'fiche', 'crud', 'tableau'],
+    distinctive: ['collection items', 'fiche collection'],
+    fields: ['page_title', 'zone_title', 'items_html'],
+    map: [
+      { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+      { key: 'title', label: 'Titre', configKey: 'labelField' }
+    ],
+    hooks: [],
+    pairsWith: '',
+    model: { profile: 'fast' },
+    html: wrapVizApp(`
+      <div class="viz-collection" data-viz-widget="items">
+        <div class="viz-collection-head"><h2>{{zone_title}}</h2></div>
+        {{items_html}}
+      </div>
+    `)
+  },
+  {
+    id: 'collection-tabs',
+    usage: 'visualization',
+    kind: 'html',
+    alsoFor: ['hook', 'page'],
+    title: 'Liste · Onglets',
+    description: 'Variante de liste : un onglet par élément. À choisir à la place des cards, pas en plus.',
+    channels: [],
+    keywords: ['collection', 'onglet', 'tab', 'crud'],
+    distinctive: ['collection onglets', 'onglets collection'],
+    fields: ['page_title', 'zone_title', 'tabs_html'],
+    map: [
+      { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+      { key: 'title', label: 'Titre de l’onglet (contrat ou saisi)', configKey: 'labelField' }
+    ],
+    hooks: [],
+    pairsWith: '',
+    model: { profile: 'fast' },
+    html: wrapVizApp(`
+      <div class="viz-collection" data-viz-widget="tabs">
+        <div class="viz-collection-head"><h2>{{zone_title}}</h2></div>
+        {{tabs_html}}
+      </div>
+    `)
+  },
+  {
+    id: 'collection-form',
+    usage: 'visualization',
+    kind: 'html',
+    alsoFor: ['hook', 'page'],
+    title: 'Item · Créer',
+    description: 'Item insérable : formulaire de création.',
+    channels: [],
+    keywords: ['collection', 'formulaire', 'créer', 'fiche', 'crud'],
+    distinctive: ['collection formulaire', 'formulaire créer'],
+    fields: ['page_title', 'zone_title', 'form_html'],
+    map: [
+      { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+      { key: 'title', label: 'Titre', configKey: 'labelField' },
+      { key: 'logo', label: 'Logo', configKey: 'logoField' }
+    ],
+    hooks: [],
+    pairsWith: '',
+    model: { profile: 'fast' },
+    html: wrapVizApp(`
+      <div class="viz-collection" data-viz-widget="form">
+        <div class="viz-collection-head"><h2>{{zone_title}}</h2></div>
+        {{form_html}}
+      </div>
+    `)
   }
 ];
 
+function listedTemplates() {
+  const extra = [];
+  try {
+    const built = require('./evdakinaFlow').productionTemplate();
+    if (built && built.id) extra.push(built);
+  } catch (_) {
+    // catalogue Evdakina indisponible
+  }
+  return extra.length ? CATALOG.concat(extra) : CATALOG;
+}
+
 function listProductionTemplates(usage) {
   const u = String(usage || '').trim().toLowerCase();
-  return CATALOG.filter((t) => {
+  return listedTemplates().filter((t) => {
     if (!u) return true;
     if (t.usage === u) return true;
     return Array.isArray(t.alsoFor) && t.alsoFor.indexOf(u) >= 0;
@@ -654,10 +802,15 @@ function summarize(t) {
     channels: t.channels || [],
     keywords: t.keywords || [],
     fields: t.fields || [],
+    map: mapSlotsOf(t),
+    hooks: Array.isArray(t.hooks) ? t.hooks.slice() : [],
     pairsWith: t.pairsWith || '',
     pairTitle: pair ? pair.title : '',
     outputHint: t.outputHint || '',
     outputFormat: t.outputFormat || '',
+    prompt: t.kind === 'prompt' && t.values ? String(t.values.prompt || '') : '',
+    context: t.kind === 'prompt' && t.values ? String(t.values.context || '') : '',
+    rag: t.kind === 'prompt' && t.values ? String(t.values.rag || '') : '',
     model: {
       profile: spec.profile,
       label: spec.label,
@@ -668,10 +821,22 @@ function summarize(t) {
   };
 }
 
+function mapSlotsOf(templateOrId) {
+  const t = typeof templateOrId === 'string' ? getProductionTemplate(templateOrId) : templateOrId;
+  if (!t) return [];
+  const raw = Array.isArray(t.map) ? t.map : [];
+  return raw.map((s) => ({
+    key: String((s && s.key) || '').trim(),
+    label: String((s && (s.label || s.key)) || '').trim(),
+    configKey: String((s && s.configKey) || '').trim(),
+    required: !!(s && s.required)
+  })).filter((s) => s.key);
+}
+
 function getProductionTemplate(id) {
   const key = String(id || '').trim();
   if (!key) return null;
-  return CATALOG.find((t) => t.id === key) || null;
+  return listedTemplates().find((t) => t.id === key) || null;
 }
 
 function tokenize(text) {
@@ -726,6 +891,9 @@ function matchProductionTemplate(opts = {}) {
   }
   if (bestScore <= 0 && usage === 'page') {
     return getProductionTemplate('page-web');
+  }
+  if (bestScore <= 0 && usage === 'visualization') {
+    return getProductionTemplate('collection-card');
   }
   if (bestScore <= 0 && usage === 'validation') {
     if (channel === 'mail') return getProductionTemplate('review-mail');
@@ -908,11 +1076,7 @@ function buildProductionLocals(base = {}) {
 }
 
 function fillProductionHtml(html, locals) {
-  const bag = locals && typeof locals === 'object' ? locals : {};
-  return String(html || '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
-    if (!Object.prototype.hasOwnProperty.call(bag, key) || bag[key] == null) return '';
-    return String(bag[key]);
-  });
+  return fillSlots(html, locals);
 }
 
 function renderProductionTemplate(idOrDoc, locals) {
@@ -926,6 +1090,7 @@ module.exports = {
   MODEL_PROFILES,
   listProductionTemplates,
   getProductionTemplate,
+  mapSlotsOf,
   matchProductionTemplate,
   summarize,
   modelSpecOf,
@@ -936,5 +1101,6 @@ module.exports = {
   wrapDoc,
   wrapPage,
   wrapPaletteButton,
+  wrapVizApp,
   fillProductionHtml
 };

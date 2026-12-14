@@ -1,0 +1,343 @@
+/**
+ * FICHIER : modules/affaire/frontend/assets/css/affaire.css
+ * RÔLE : Écran Affaire — liste des dossiers, coupes par public, fiche visiteur.
+ */
+
+.affaire-app { max-width: 980px; padding-bottom: 3rem; }
+.affaire-app .is-hidden, .affaire-modal.is-hidden { display: none !important; }
+.affaire-form { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-bottom: 1rem; }
+.affaire-form .form-control { max-width: 240px; }
+.affaire-form textarea.form-control { max-width: 100%; min-width: 280px; min-height: 72px; flex: 1 1 280px; }
+.affaire-list { display: flex; flex-direction: column; gap: 0.65rem; }
+.affaire-card, .affaire-personne {
+    border: 1px solid #e7e5e4; border-radius: 12px; padding: 0.95rem 1.05rem; background: #fff; text-align: left;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.affaire-card { cursor: pointer; width: 100%; display: flex; flex-direction: column; gap: 0.2rem; }
+.affaire-card:hover { border-color: #93c5fd; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06); }
+.affaire-card strong, .affaire-personne strong { display: block; font-size: 1.02rem; }
+.affaire-badge {
+    align-self: flex-start; font-size: 0.75rem; font-weight: 650; letter-spacing: 0.01em;
+    color: #1d4ed8; background: #eff6ff; border-radius: 999px; padding: 0.15rem 0.55rem; margin-bottom: 0.25rem;
+}
+.affaire-meta { color: #57534e; font-size: 0.9rem; }
+.affaire-empty-state {
+    border: 1px dashed #d6d3d1; border-radius: 12px; padding: 2rem 1.25rem; text-align: center; color: #57534e;
+    background: #fafaf9;
+}
+
+.affaire-modal { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 1rem; }
+.affaire-modal-backdrop { position: absolute; inset: 0; border: 0; background: rgba(15, 23, 42, 0.45); cursor: pointer; }
+.affaire-modal-panel {
+    position: relative; width: min(640px, 100%); max-height: min(92vh, 860px); overflow: auto;
+    background: #fff; border-radius: 16px; box-shadow: 0 24px 48px rgba(15, 23, 42, 0.18);
+}
+.affaire-modal-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: 1.15rem 1.25rem 0.35rem; }
+.affaire-modal-header h2 { margin: 0 0 0.2rem; font-size: 1.2rem; }
+.affaire-modal-close {
+    border: 0; background: #f5f5f4; width: 2rem; height: 2rem; border-radius: 999px;
+    font-size: 1.25rem; line-height: 1; cursor: pointer; color: #44403c;
+}
+.affaire-modal-form { padding: 0.5rem 1.25rem 1.15rem; }
+.affaire-modal-footer { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.35rem; }
+.affaire-file { position: relative; display: flex; align-items: center; gap: 0.75rem; }
+.affaire-file input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+.affaire-field { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 0.85rem; }
+.affaire-field[hidden],
+#etape-action-mail[hidden],
+#etape-action-associer-field[hidden],
+#etape-action-rappel-field[hidden],
+#etape-action-envoyer-field[hidden],
+#etape-action-tel-label[hidden],
+#etape-action-template-mail-field[hidden],
+#etape-action-template-sms-field[hidden],
+label[for="rdv-rappel"][hidden],
+#rdv-rappel-hint[hidden],
+#rdv-associer[hidden],
+#etape-actions[hidden],
+label[for="prep-texto"][hidden] { display: none !important; }
+.affaire-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.affaire-field label, .affaire-label { font-size: 0.82rem; font-weight: 650; color: #44403c; }
+.affaire-modal-form > .affaire-label { display: block; margin: 0.35rem 0 0.65rem; }
+.affaire-modal-form .form-control { width: 100%; max-width: none; }
+.affaire-segment { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0.5rem; }
+.affaire-modal--param .affaire-modal-panel { width: min(720px, 100%); background: #fafaf9; }
+.affaire-split { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; margin-bottom: 0.8rem; }
+.affaire-split h3 { margin: 0 0 0.45rem; font-size: 0.92rem; }
+.affaire-split .affaire-setting-list { max-height: 240px; }
+.affaire-warn { color: #92400e; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 0.45rem 0.6rem; margin: 0 0 0.45rem; }
+#modal-dossier-type .affaire-modal-panel { width: min(760px, 100%); }
+.affaire-modal--param .affaire-modal-header,
+.affaire-modal--param .affaire-modal-form { background: transparent; }
+.affaire-switch {
+    display: flex; gap: 0.25rem; padding: 0.25rem; margin-bottom: 0.9rem;
+    background: #e7e5e4; border-radius: 12px;
+}
+.affaire-switch button {
+    flex: 1; border: 0; background: transparent; border-radius: 9px; padding: 0.55rem 0.35rem;
+    font-size: 0.82rem; font-weight: 650; color: #57534e; cursor: pointer;
+}
+.affaire-switch button.is-on { background: #fff; color: #1d4ed8; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08); }
+.affaire-setting-list { display: flex; flex-direction: column; gap: 0.45rem; max-height: 280px; overflow: auto; }
+.affaire-setting {
+    display: flex; align-items: center; gap: 0.7rem; width: 100%; text-align: left;
+    border: 1px solid #e7e5e4; background: #fff; border-radius: 12px; padding: 0.72rem 0.8rem; cursor: pointer;
+}
+.affaire-setting.is-on { border-color: #2563eb; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12); }
+.affaire-mini {
+    border: 1px solid #e7e5e4; background: #fff; color: #1d4ed8; border-radius: 999px;
+    padding: 0.15rem 0.55rem; font-size: 0.72rem; font-weight: 650; line-height: 1.3; cursor: pointer;
+}
+.affaire-mini:hover { border-color: #93c5fd; background: #eff6ff; }
+.affaire-setting--sub { margin-left: 1.35rem; }
+.affaire-setting > button[data-expand] {
+    flex: 1; border: 0; background: transparent; text-align: left; font: inherit; cursor: pointer; padding: 0;
+}
+.affaire-setting--filtre { margin-left: 2.7rem; }
+.affaire-chipset--sub { margin: 0 0 0.15rem 1.35rem; }
+.affaire-setting strong { flex: 1; font-size: 0.95rem; }
+.affaire-setting .affaire-badge { align-self: center; margin: 0; }
+.affaire-setting .affaire-check { margin: 0; font-size: 0.78rem; white-space: nowrap; }
+.affaire-setting-x {
+    border: 0; background: #f5f5f4; width: 1.75rem; height: 1.75rem; border-radius: 999px;
+    cursor: pointer; color: #44403c; line-height: 1;
+}
+.affaire-setting-detail {
+    margin-top: 0.75rem; padding: 0.85rem 0.9rem; background: #fff; border: 1px solid #e7e5e4; border-radius: 12px;
+}
+.affaire-chipset { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.affaire-chip {
+    border: 1px solid #e7e5e4; background: #fff; border-radius: 999px; padding: 0.35rem 0.75rem;
+    font-weight: 650; font-size: 0.82rem; cursor: pointer; color: #44403c;
+}
+.affaire-chip.is-on { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
+.affaire-chip.is-required { border-color: #1d4ed8; background: #1d4ed8; color: #fff; }
+.affaire-tag { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
+.affaire-tag-group { margin: 0 0 1rem; }
+.affaire-tag-group h3 { margin: 0 0 0.45rem; font-size: 0.95rem; }
+#piece-tags-actions .affaire-label { display: block; margin: 0.55rem 0 0.35rem; }
+#piece-tags-actions .affaire-chipset { margin-bottom: 0.35rem; }
+.affaire-setting-tools { display: flex; justify-content: flex-end; margin-bottom: 0.7rem; }
+.affaire-photo-block { margin: 0 0 0.85rem; }
+.affaire-photo-block h3 { margin: 0; font-size: 1rem; }
+.affaire-photo-card { margin-bottom: 0.55rem; }
+.affaire-photo-card .affaire-chipset { margin: 0.4rem 0 0 0.15rem; }
+.affaire-filter {
+    display: inline-flex; align-items: center; gap: 0.2rem;
+    border: 1px solid #e7e5e4; background: #fff; border-radius: 999px;
+    padding: 0.2rem 0.35rem 0.2rem 0.7rem; font-size: 0.82rem; font-weight: 650; color: #44403c;
+}
+.affaire-filter button { border: 0; background: transparent; cursor: pointer; color: #78716c; font-size: 1rem; line-height: 1; }
+.affaire-filter .affaire-filter-name { color: #44403c; font-size: 0.82rem; font-weight: 650; padding: 0; }
+.affaire-segment label {
+    position: relative; border: 1px solid #e7e5e4; border-radius: 10px; padding: 0.7rem 0.75rem;
+    cursor: pointer; font-weight: 650; font-size: 0.92rem; text-align: center; color: #44403c;
+}
+.affaire-segment input { position: absolute; opacity: 0; }
+.affaire-segment label:has(input:checked) { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
+.affaire-modal--front { z-index: 10050; }
+.affaire-modal--phone { z-index: 10080; }
+.affaire-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-bottom: 0.75rem; }
+.affaire-tabs--3 { grid-template-columns: repeat(3, 1fr); }
+.affaire-views { grid-template-columns: repeat(3, 1fr); margin: 0.25rem 0 1rem; }
+.affaire-echanges { display: flex; flex-direction: column; gap: 0.55rem; }
+.affaire-echange {
+    border: 1px solid #e7e5e4; border-radius: 12px; padding: 0.8rem 1rem; background: #fff;
+}
+.affaire-echange strong { display: block; }
+.affaire-echange p { margin: 0.35rem 0 0; }
+.affaire-tab {
+    border: 1px solid #e7e5e4; border-radius: 10px; padding: 0.65rem 0.75rem; background: #fff;
+    font-weight: 650; cursor: pointer;
+}
+.affaire-tab.is-on { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
+.affaire-phone-list { display: flex; flex-direction: column; gap: 0.4rem; max-height: 220px; overflow: auto; margin-bottom: 0.75rem; }
+.affaire-phone-item {
+    text-align: left; border: 1px solid #e7e5e4; border-radius: 10px; background: #fff; padding: 0.55rem 0.7rem; cursor: pointer;
+}
+.affaire-phone-item:hover { border-color: #93c5fd; }
+.affaire-phone-item strong { display: block; }
+#btn-from-phone { margin-bottom: 0.75rem; }
+#phone-texte { width: 100%; max-width: none; min-height: 88px; margin: 0.35rem 0 0.75rem; }
+.affaire-contacts { margin: 0.25rem 0 0.5rem; }
+.affaire-contacts-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.5rem; }
+.affaire-contacts-head .affaire-label { margin: 0; }
+.affaire-table-wrap { overflow-x: auto; border: 1px solid #e7e5e4; border-radius: 10px; }
+.affaire-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; background: #fff; }
+.affaire-table th { padding: 10px 12px; text-align: left; background: #f8fafc; border-bottom: 1px solid #e5e7eb; font-weight: 600; color: #334155; white-space: nowrap; }
+.affaire-table td { padding: 10px 12px; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+.affaire-table tbody tr[data-contact-row] { cursor: pointer; }
+.affaire-table tbody tr[data-contact-row]:hover { background: #fafbfc; }
+.affaire-table .is-empty { color: #78716c; }
+.affaire-table a, .affaire-call { color: #1d4ed8; text-decoration: none; }
+.affaire-table a:hover, .affaire-call:hover { text-decoration: underline; }
+.affaire-call { border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
+.affaire-star { color: #d97706; font-size: 1rem; line-height: 1; background: none; border: 0; padding: 0; cursor: pointer; }
+.affaire-star.is-off { color: #94a3b8; }
+.affaire-check { display: flex; align-items: center; gap: 0.45rem; margin: 0 0 0.85rem; font-weight: 600; }
+.affaire-modal .is-hidden { display: none !important; }
+#bien-photo {
+    position: absolute; inset: 0; margin: auto; max-width: 100%; max-height: 100%;
+    width: auto; height: auto; object-fit: contain; object-position: center; display: block;
+}
+#bien-photo:not([src]) { display: none; }
+.affaire-hero {
+    display: grid; grid-template-columns: minmax(260px, 0.95fr) minmax(280px, 1.05fr);
+    gap: 1.15rem; align-items: start; margin-bottom: 1rem;
+}
+.affaire-carousel-stage {
+    position: relative; background: #1c1917; border-radius: 16px; overflow: hidden;
+    min-height: 240px; aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center;
+}
+.affaire-photo-empty { margin: 0; padding: 1rem; color: #fafaf9; text-align: center; }
+.affaire-carousel-nav {
+    position: absolute; top: 50%; transform: translateY(-50%); z-index: 1;
+    width: 2.1rem; height: 2.1rem; border: 0; border-radius: 999px; cursor: pointer;
+    background: rgba(255, 255, 255, 0.92); color: #1c1917; font-size: 1.4rem; line-height: 1;
+}
+#bien-photo-prev { left: 0.55rem; }
+#bien-photo-next { right: 0.55rem; }
+.affaire-carousel-nav:disabled { opacity: 0.35; cursor: default; }
+.affaire-carousel-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0.55rem 0; }
+.affaire-thumbs { display: flex; gap: 0.4rem; overflow-x: auto; }
+.affaire-thumb {
+    border: 2px solid transparent; padding: 0; border-radius: 8px; overflow: hidden; cursor: pointer;
+    width: 64px; height: 48px; flex: 0 0 auto; background: #e7e5e4;
+}
+.affaire-thumb img { width: 100%; height: 100%; object-fit: contain; object-position: center; display: block; }
+.affaire-thumb.is-on { border-color: #2563eb; }
+.affaire-fiche {
+    border: 1px solid #e7e5e4; border-radius: 16px; background: #fff; padding: 1.15rem 1.2rem;
+    cursor: pointer; min-height: 240px;
+}
+.affaire-fiche:hover { border-color: #93c5fd; }
+.affaire-fiche-type { margin: 0 0 0.35rem; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #1d4ed8; }
+.affaire-fiche h3 { margin: 0 0 0.35rem; font-size: 1.45rem; }
+.affaire-fiche-stat { margin: 1rem 0 0.4rem; }
+.affaire-fiche-stat span { display: block; font-size: 0.75rem; font-weight: 650; color: #78716c; text-transform: uppercase; letter-spacing: 0.03em; }
+.affaire-fiche-stat strong { font-size: 1.7rem; font-weight: 720; letter-spacing: -0.03em; }
+.affaire-surface { margin-bottom: 0.85rem; }
+.affaire-surface-line { display: flex; align-items: center; gap: 0.45rem; }
+.affaire-surface-line .form-control { max-width: 8rem; }
+.affaire-surface.is-set .form-control { font-size: 1.55rem; font-weight: 700; }
+#modal-rdv .affaire-modal-panel { width: min(920px, 100%); }
+#prep-corps { min-height: 280px; margin-bottom: 0.75rem; }
+.affaire-cal-switch { display: flex; gap: 0.35rem; margin: 0 0 0.65rem; }
+.affaire-cal-switch button {
+    border: 1px solid #e7e5e4; background: #fff; border-radius: 999px; padding: 0.3rem 0.75rem;
+    font-size: 0.82rem; font-weight: 650; cursor: pointer; color: #44403c;
+}
+.affaire-cal-switch button.is-on { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
+.affaire-cal-nav { display: flex; align-items: center; justify-content: space-between; margin: 0 0 0.55rem; }
+.affaire-cal-nav strong { font-size: 1rem; text-transform: capitalize; }
+.affaire-cal-nav button {
+    border: 0; background: #f5f5f4; width: 2rem; height: 2rem; border-radius: 999px; cursor: pointer; font-size: 1.1rem;
+}
+.affaire-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 0.25rem; }
+.affaire-cal-label { text-align: center; font-size: 0.72rem; font-weight: 700; color: #78716c; }
+.affaire-cal-day {
+    position: relative; border: 1px solid transparent; background: #fff; border-radius: 10px;
+    min-height: 2.45rem; cursor: pointer; color: #1c1917;
+}
+.affaire-cal-day.is-busy { background: #eff6ff; }
+.affaire-cal-day.is-on { border-color: #2563eb; background: #dbeafe; font-weight: 720; }
+.affaire-cal-day i { display: block; font-style: normal; font-size: 0.65rem; color: #1d4ed8; }
+.affaire-week { max-height: 420px; overflow: auto; border: 1px solid #e7e5e4; border-radius: 12px; margin-bottom: 0.75rem; }
+.affaire-week-head, .affaire-week-row { display: grid; grid-template-columns: 3.2rem repeat(7, minmax(0, 1fr)); }
+.affaire-week-head { position: sticky; top: 0; background: #fff; z-index: 1; border-bottom: 1px solid #e7e5e4; }
+.affaire-week-head span, .affaire-week-hour { font-size: 0.68rem; color: #78716c; padding: 0.35rem 0.2rem; text-align: center; }
+.affaire-week-hour { text-align: right; padding-right: 0.35rem; }
+.affaire-week-slot {
+    min-height: 1.7rem; border: 0; border-top: 1px solid #f5f5f4; border-left: 1px solid #f5f5f4;
+    background: #fff; text-align: left; font-size: 0.72rem; line-height: 1.25; padding: 0.15rem 0.3rem;
+    cursor: pointer; color: #1c1917;
+}
+.affaire-week-slot.is-busy { min-height: 2.6rem; background: #eff6ff; color: #1d4ed8; font-weight: 700; }
+.affaire-week-slot.is-on { box-shadow: inset 0 0 0 2px #2563eb; }
+.affaire-cal-list { list-style: none; margin: 0.65rem 0 0.85rem; padding: 0; }
+.affaire-cal-list li { margin: 0.2rem 0; }
+.affaire-parcours {
+    display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 1.25rem;
+    align-items: start; margin: 0 0 1.25rem;
+}
+.affaire-parcours-kicker {
+    margin: 0; font-size: 0.75rem; font-weight: 700; letter-spacing: 0.04em;
+    text-transform: uppercase; color: #1d4ed8;
+}
+.affaire-parcours-main h2 { margin: 0.2rem 0 1rem; font-size: 1.85rem; letter-spacing: -0.03em; }
+.affaire-parcours-main h3 { margin: 0.9rem 0 0.4rem; font-size: 0.95rem; }
+.affaire-rail {
+    list-style: none; margin: 0; padding: 0.7rem; border: 1px solid #e7e5e4; border-radius: 16px; background: #fff;
+    display: flex; flex-direction: column; gap: 0.15rem;
+}
+.affaire-rail button {
+    display: flex; align-items: center; gap: 0.65rem; width: 100%; text-align: left;
+    border: 0; background: transparent; border-radius: 10px; padding: 0.55rem; cursor: pointer; color: #57534e;
+}
+.affaire-rail button.is-on { background: #eff6ff; color: #1d4ed8; font-weight: 720; }
+.affaire-rail button.is-done { color: #a8a29e; }
+.affaire-rail-index {
+    width: 1.55rem; height: 1.55rem; border-radius: 999px; display: grid; place-items: center;
+    background: #f5f5f4; color: #44403c; font-size: 0.75rem; font-weight: 700; flex: 0 0 auto;
+}
+.affaire-rail button.is-on .affaire-rail-index { background: #2563eb; color: #fff; }
+.affaire-doc { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin: 0.35rem 0; }
+.affaire-doc.is-done { color: #3f6212; }
+.affaire-etape-edit { margin: 0 0 0.9rem; }
+.affaire-etape-edit h3 { margin: 0 0 0.4rem; font-size: 0.95rem; }
+.affaire-setting select { margin-left: auto; max-width: 180px; }
+.affaire-action-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.affaire-rdv-wrap { position: relative; display: inline-block; }
+.affaire-rdv-x, .affaire-week-x {
+    width: 1.15rem; height: 1.15rem; border: 0; border-radius: 999px; background: #b91c1c; color: #fff;
+    font-size: 0.85rem; line-height: 1; cursor: pointer;
+}
+.affaire-rdv-x { position: absolute; top: 0.15rem; right: -0.35rem; z-index: 2; }
+.affaire-week-slot { position: relative; }
+.affaire-week-x { position: absolute; top: 0.1rem; right: 0.1rem; }
+.affaire-rdv-chip {
+    position: relative; display: grid; justify-items: center; width: 4.8rem; margin-top: 0.35rem; padding: 0.85rem 0.3rem 0.4rem;
+    border: 1px solid #d6d3d1; border-radius: 12px; background: #fff; color: #1c1917; cursor: pointer; line-height: 1;
+    box-shadow: 0 6px 14px rgba(28, 25, 23, 0.08);
+}
+.affaire-rdv-rings { position: absolute; top: -0.38rem; left: 0.7rem; right: 0.7rem; height: 0.55rem; }
+.affaire-rdv-rings:before, .affaire-rdv-rings:after {
+    content: ''; position: absolute; top: 0; width: 0.42rem; height: 0.42rem; border-radius: 999px;
+    border: 2px solid #1d4ed8; background: #fff;
+}
+.affaire-rdv-rings:before { left: 0; }
+.affaire-rdv-rings:after { right: 0; }
+.affaire-rdv-month {
+    position: absolute; top: 0; left: 0; right: 0; padding: 0.28rem 0.2rem 0.22rem; border-radius: 11px 11px 0 0;
+    background: #1d4ed8; color: #fff; font-size: 0.62rem; font-weight: 750; letter-spacing: 0.04em; text-transform: uppercase;
+}
+.affaire-rdv-chip strong { margin-top: 0.55rem; font-size: 1.55rem; letter-spacing: -0.04em; }
+.affaire-rdv-chip em { margin-top: 0.12rem; font-size: 0.68rem; font-style: normal; font-weight: 650; color: #78716c; text-transform: capitalize; }
+.affaire-rdv-chip.is-empty { color: #a8a29e; }
+.affaire-rdv-chip.is-empty .affaire-rdv-month { background: #a8a29e; }
+.affaire-rdv-chip.is-empty time { color: #a8a29e; }
+.affaire-rdv-chip time { display: flex; align-items: center; gap: 0.2rem; margin-top: 0.28rem; font-size: 0.78rem; font-weight: 750; color: #1d4ed8; }
+.affaire-rdv-chip svg { width: 0.85rem; height: 0.85rem; }
+.affaire-diag-list { display: flex; flex-direction: column; gap: 0.35rem; max-height: 220px; overflow: auto; margin-bottom: 0.75rem; }
+.affaire-diag-list .affaire-hint { font-weight: 500; }
+@media (max-width: 800px) {
+    .affaire-hero, .affaire-field-row, .affaire-segment, .affaire-split, .affaire-parcours { grid-template-columns: 1fr; }
+}
+.affaire-hint { color: #555; font-size: 0.92rem; margin: 0 0 0.75rem; }
+.affaire-top { display: flex; gap: 0.75rem; align-items: flex-start; margin-bottom: 1rem; }
+.affaire-top h2 { margin: 0 0 0.2rem; font-size: 1.25rem; }
+.affaire-section { margin-bottom: 1.5rem; }
+.affaire-section > h3 { margin: 0 0 0.6rem; font-size: 1.05rem; }
+.affaire-section-head { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.6rem; }
+.affaire-section-head h3 { margin: 0; }
+.affaire-coupes { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.75rem; }
+.affaire-coupe { border: 1px solid #e5e5e5; border-radius: 8px; padding: 0.75rem; background: #fff; }
+.affaire-coupe h4 { margin: 0 0 0.45rem; font-size: 0.95rem; }
+.affaire-coupe ul, .affaire-files { margin: 0; padding-left: 1.1rem; }
+.affaire-files button, .affaire-coupe button, .affaire-personne button.linkish {
+    background: none; border: none; padding: 0; color: #0d6efd; cursor: pointer; text-align: left;
+}
+.affaire-personne { margin-top: 0.6rem; }
+.affaire-result { background: #f4f8f4; border: 1px solid #cfe3cf; border-radius: 8px; padding: 0.75rem 1rem; margin: 0.5rem 0; }
+.affaire-status { min-height: 1.2rem; color: #9b2c2c; }
+.affaire-empty { color: #777; list-style: none; margin-left: -1.1rem; }

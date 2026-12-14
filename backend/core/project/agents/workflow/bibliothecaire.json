@@ -1,0 +1,16 @@
+{
+  "order": 22,
+  "id": "bibliothecaire",
+  "title": "Bibliothécaire",
+  "role": "Lit catalogue/fonctions.json et choisit : réutiliser, étendre, composer ou créer. Il n'écrit pas le code.",
+  "does": [
+    "Choisit réutiliser, étendre, composer ou créer",
+    "Écrit la fiche de décision"
+  ],
+  "doesNot": [
+    "N'écrit pas le code",
+    "Ne modifie pas le graphe"
+  ],
+  "input": "workflows/besoins.md",
+  "output": "catalogue/decision.md"
+}

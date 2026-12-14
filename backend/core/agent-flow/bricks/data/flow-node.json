@@ -1,12 +1,29 @@
 {
   "id": "data",
   "name": "Entrées",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "family": "data",
   "category": "data",
   "kind": "action",
   "visibility": "orchestrator-only",
   "description": "Source à lire : flux parent, mail, Facebook, HTTP ou une collection. Le slug reste {{#donnees}}.",
+  "roleContract": {
+    "version": "1.0.0",
+    "purpose": "Lire une source et exposer un tableau namespacé.",
+    "does": [
+      "Lit mail, Facebook, HTTP, collection, JSON ou flux parent.",
+      "Filtre (dossier, non-lus, match) et expose items / item sous le slug du bloc."
+    ],
+    "doesNot": [
+      "N’écrit pas dans une collection.",
+      "N’envoie pas (mail, Facebook, HTTP sortant).",
+      "N’exécute pas de prompt IA."
+    ],
+    "constraints": [
+      "Contrat de champs = data-contracts.json du connecteur choisi.",
+      "Lecture seulement : toute émission passe par Sortie."
+    ]
+  },
   "canvas": {
     "iconEmoji": "📥",
     "color": "#2563eb",
@@ -92,6 +109,28 @@
           "presetId": {
             "type": "string",
             "title": "Liste préconstruite (collection)",
+            "default": ""
+          },
+          "readMode": {
+            "type": "string",
+            "title": "Lecture",
+            "enum": ["all", "one"],
+            "enumLabels": {
+              "all": "Toutes les lignes",
+              "one": "Une seule ligne"
+            },
+            "default": "all"
+          },
+          "matchField": {
+            "type": "string",
+            "title": "Filtrer par",
+            "description": "Vide = pas de filtre. id, sourceRef, ou un champ de la collection.",
+            "default": ""
+          },
+          "matchValue": {
+            "type": "string",
+            "title": "Valeur du filtre",
+            "description": "Valeur exacte, ou {{slug.champ}} si ce bloc est après d’autres données.",
             "default": ""
           },
           "mailbox": {

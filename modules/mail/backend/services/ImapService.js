@@ -196,6 +196,32 @@ class ImapService {
     return Buffer.from(bytes).toString('utf8');
   }
 
+  /**
+   * Corps transféré en Base64 (lignes de 76 caractères). Retourne le texte, ou null.
+   * @param {string} str
+   * @param {{ forced?: boolean }} [opts]
+   */
+  decodeTransferBase64(str, opts = {}) {
+    const source = String(str || '').trim();
+    const compact = source.replace(/\s+/g, '');
+    if (compact.length < 16 || compact.length % 4 !== 0) return null;
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) return null;
+    if (!opts.forced) {
+      const words = source.split(/\s+/).filter(Boolean);
+      const shortWords = words.filter((word) => word.length < 40);
+      if (words.length > 4 && shortWords.length / words.length > 0.5) return null;
+    }
+    const buf = Buffer.from(compact, 'base64');
+    if (!buf.length) return null;
+    const back = buf.toString('base64').replace(/=+$/, '');
+    if (back !== compact.replace(/=+$/, '')) return null;
+    const text = buf.toString('utf8');
+    if (!/[A-Za-zÀ-ÿ]/.test(text)) return null;
+    const odd = text.replace(/[\t\n\r\u0020-\u007E\u00A0-\u024F]/g, '');
+    if (odd.length > text.length * 0.15) return null;
+    return text;
+  }
+
   stripHtml(html) {
     return String(html || '')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -213,7 +239,15 @@ class ImapService {
 
   normalizeMailBody(buf, meta = {}) {
     let raw = Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf || '');
-    if (/=[0-9A-Fa-f]{2}/.test(raw)) {
+    const encoding = String((meta && (meta.encoding || meta.contentTransferEncoding)) || '').toLowerCase();
+    if (encoding.indexOf('base64') >= 0) {
+      const decoded = this.decodeTransferBase64(raw, { forced: true });
+      if (decoded != null) raw = decoded;
+    } else if (encoding.indexOf('quoted') < 0) {
+      const decoded = this.decodeTransferBase64(raw);
+      if (decoded != null) raw = decoded;
+    }
+    if (encoding.indexOf('base64') < 0 && /=[0-9A-Fa-f]{2}/.test(raw)) {
       try { raw = this.decodeQuotedPrintable(raw); } catch (_) { /* garder brut */ }
     }
     const ctype = String((meta && (meta.contentType || meta.type)) || '').toLowerCase();
@@ -313,11 +347,12 @@ class ImapService {
     const headers = split >= 0 ? raw.slice(0, split) : '';
     const body = split >= 0 ? raw.slice(split).replace(/^\r?\n\r?\n/, '') : raw;
     const ctLine = (headers.match(/content-type:\s*([^\r\n]+)/i) || [])[1] || '';
+    const cte = (headers.match(/content-transfer-encoding:\s*([^\r\n;]+)/i) || [])[1] || '';
     const boundary = (ctLine.match(/boundary="?([^";\r\n]+)"?/i) || [])[1];
     if (!boundary) {
       const nested = /content-type:\s*multipart/i.test(raw) || /^--/m.test(raw.trim());
       if (nested && raw !== body) return this.textFromMimeBlob(raw);
-      return this.normalizeMailBody(body || raw, { contentType: ctLine });
+      return this.normalizeMailBody(body || raw, { contentType: ctLine, encoding: cte });
     }
     const chunks = body.split('--' + boundary);
     let html = '';
@@ -333,13 +368,16 @@ class ImapService {
         if (nested && !this.looksLikeRawMime(nested)) return nested;
         continue;
       }
+      const partEncoding = (h.match(/content-transfer-encoding:\s*([^\r\n;]+)/i) || [])[1] || '';
       if (/content-type:\s*text\/plain/i.test(h)) {
-        const text = this.normalizeMailBody(b, { contentType: 'text/plain' });
+        const text = this.normalizeMailBody(b, { contentType: 'text/plain', encoding: partEncoding });
         if (text && !this.looksLikeRawMime(text)) return text;
       }
-      if (!html && /content-type:\s*text\/html/i.test(h)) html = b;
+      if (!html && /content-type:\s*text\/html/i.test(h)) html = { body: b, encoding: partEncoding };
     }
-    if (html) return this.normalizeMailBody(html, { contentType: 'text/html' });
+    if (html && html.body) {
+      return this.normalizeMailBody(html.body, { contentType: 'text/html', encoding: html.encoding });
+    }
     return '';
   }
 
@@ -389,10 +427,14 @@ class ImapService {
         }
       }
       if (!buf || !buf.length) continue;
-      const looksHtml = found.some((p) => p.part === key && p.subtype === 'html')
+      const partInfo = found.find((p) => p.part === key);
+      const looksHtml = (partInfo && partInfo.subtype === 'html')
         || key === '1.2'
         || key === '2';
-      let text = this.normalizeMailBody(buf, { contentType: looksHtml ? 'text/html' : 'text/plain' });
+      let text = this.normalizeMailBody(buf, {
+        contentType: looksHtml ? 'text/html' : 'text/plain',
+        encoding: partInfo && partInfo.encoding
+      });
       if (this.looksLikeRawMime(text) || this.looksLikeRawMime(Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf || ''))) {
         text = this.textFromMimeBlob(buf);
       }

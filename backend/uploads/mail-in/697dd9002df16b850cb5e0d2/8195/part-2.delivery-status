@@ -1,0 +1,13 @@
+Reporting-MTA: dns; mo538.mail-out.ovh.net
+X-Postfix-Queue-ID: 4hgfn02rmcz6DKC
+X-Postfix-Sender: rfc822; abaratte@gdr-innovation.fr
+Arrival-Date: Thu, 10 Sep 2026 14:14:12 +0000 (UTC)
+
+Final-Recipient: rfc822; baratte.a@mail.com
+Original-Recipient: rfc822;baratte.a@mail.com
+Action: failed
+Status: 5.0.0
+Remote-MTA: dns; mx00.mail.com
+Diagnostic-Code: smtp; 550-Requested action not taken: mailbox unavailable 550
+    For explanation visit
+    https://postmaster.mail.com/en/case?c=r1601&i=ip&v=51.210.91.31&r=1Mvbmy-1wnYQa0Fpm-011ER4

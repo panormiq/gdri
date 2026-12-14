@@ -27,12 +27,73 @@ if ($userRole === ROLE_DEV || $userRole === 'DEV') {
 
 if ($workspaceMode === 'user') {
     require_once '../includes/entity-console-nav.php';
+    require_once '../includes/home-shortcuts.php';
+
+    $homeApps = buildApplicationHubItems(false);
+    $storedShortcuts = loadUserHomeShortcuts();
+    $editingShortcuts = isset($_GET['raccourcis']);
+
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && (string) ($_POST['action'] ?? '') === 'home-shortcuts') {
+        $allowed = [];
+        foreach ($homeApps as $app) {
+            $id = strtolower(trim((string) ($app['id'] ?? '')));
+            if ($id !== '') {
+                $allowed[$id] = true;
+            }
+        }
+        $picked = [];
+        $raw = $_POST['apps'] ?? [];
+        if (!is_array($raw)) {
+            $raw = [];
+        }
+        foreach ($raw as $id) {
+            $id = strtolower(trim((string) $id));
+            if ($id === '' || !isset($allowed[$id]) || in_array($id, $picked, true)) {
+                continue;
+            }
+            $picked[] = $id;
+            if (count($picked) >= HOME_SHORTCUT_MAX) {
+                break;
+            }
+        }
+        $saved = saveUserHomeShortcuts($picked);
+        $_SESSION['home_shortcuts_flash'] = [
+            'type' => !empty($saved['ok']) ? 'success' : 'danger',
+            'text' => !empty($saved['ok'])
+                ? 'Raccourcis enregistrés.'
+                : (string) ($saved['message'] ?? 'Enregistrement impossible.'),
+        ];
+        redirect(url('pages/dashboard.php') . (empty($saved['ok']) ? '?raccourcis=1' : ''));
+    }
+
+    $shortcutFlash = $_SESSION['home_shortcuts_flash'] ?? null;
+    unset($_SESSION['home_shortcuts_flash']);
+    $selectedShortcutIds = (!empty($storedShortcuts['ok']) && !empty($storedShortcuts['configured']))
+        ? $storedShortcuts['ids']
+        : defaultHomeShortcutIds($homeApps);
+
     require_once '../includes/header.php';
+    $shortcutActions = '';
+    if (!$editingShortcuts && $homeApps) {
+        $shortcutActions = '<a class="btn btn-outline" href="'
+            . htmlspecialchars(url('pages/dashboard.php') . '?raccourcis=1')
+            . '">Paramétrer</a>';
+    }
     renderConsoleLayoutStart(
         'Accueil',
-        'Bienvenue. Le menu à gauche regroupe tout — ou utilisez les raccourcis ci-dessous.'
+        $editingShortcuts
+            ? 'Choisissez les applications qui apparaissent en raccourci.'
+            : 'Bienvenue. Le menu à gauche regroupe tout — ou ouvrez une app favorite ci-dessous.',
+        $shortcutActions !== '' ? ['actions' => $shortcutActions] : []
     );
-    renderUserWorkspaceGuideCards();
+    renderUserHomeShortcuts(
+        $homeApps,
+        $selectedShortcutIds,
+        $editingShortcuts,
+        $shortcutFlash,
+        !empty($storedShortcuts['configured']),
+        !empty($storedShortcuts['ok'])
+    );
     renderConsoleLayoutEnd();
     require_once '../includes/footer.php';
     exit;

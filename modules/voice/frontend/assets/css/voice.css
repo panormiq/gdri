@@ -1,0 +1,214 @@
+/**
+ * FICHIER : modules/voice/frontend/assets/css/voice.css
+ * RÔLE : Écran mémo et réunion.
+ */
+
+.voice-app {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.voice-modes {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.voice-mode {
+  border: 1px solid #d0d5dd;
+  background: #fff;
+  border-radius: 999px;
+  padding: 0.4rem 0.9rem;
+  cursor: pointer;
+}
+
+.voice-mode.is-active {
+  background: #0d6efd;
+  border-color: #0d6efd;
+  color: #fff;
+}
+
+.voice-engine {
+  margin: 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: 8px;
+  background: #f4f7fb;
+  color: #344054;
+}
+
+.voice-engine.is-error {
+  background: #fff4f2;
+  color: #912018;
+}
+
+.voice-work {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1.1fr) minmax(14rem, 0.9fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.voice-work--meeting {
+  grid-template-columns: minmax(15rem, 0.9fr) minmax(16rem, 1.1fr) minmax(14rem, 0.8fr);
+}
+
+.voice-card,
+.voice-list,
+.voice-detail {
+  background: #fff;
+  border: 1px solid #e4e7ec;
+  border-radius: 12px;
+  padding: 1rem;
+}
+
+.voice-card h2,
+.voice-list h2 {
+  margin: 0 0 0.6rem;
+  font-size: 1.05rem;
+}
+
+.voice-card label,
+.voice-detail label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.92rem;
+  margin-bottom: 0.7rem;
+}
+
+.voice-card input,
+.voice-detail input,
+.voice-detail textarea {
+  width: 100%;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  padding: 0.45rem 0.6rem;
+  font: inherit;
+}
+
+.voice-record-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.voice-timer {
+  font-variant-numeric: tabular-nums;
+  color: #475467;
+}
+
+.voice-import {
+  margin-top: 0.8rem;
+  color: #475467;
+}
+
+.voice-status {
+  min-height: 1.2rem;
+  margin: 0.7rem 0 0;
+}
+
+.voice-status.is-error {
+  color: #b42318;
+}
+
+.voice-hint {
+  margin: 0 0 0.7rem;
+  color: #667085;
+  font-size: 0.9rem;
+}
+
+.voice-item,
+.voice-person {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid #eaecf0;
+  background: transparent;
+  padding: 0.35rem 0.45rem;
+  cursor: pointer;
+}
+
+.voice-item {
+  cursor: default;
+  border-radius: 8px;
+}
+
+.voice-item.is-selected {
+  background: #e8f1ff;
+  box-shadow: inset 3px 0 0 #0d6efd;
+}
+
+.voice-item-open {
+  flex: 1;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  align-items: center;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0.25rem 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.voice-item.is-selected .voice-item-open span {
+  font-weight: 600;
+  color: #0b3d91;
+}
+
+.voice-detail h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.voice-item small,
+.voice-person small {
+  color: #667085;
+}
+
+.voice-person {
+  cursor: default;
+}
+
+.voice-people {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-bottom: 0.8rem;
+}
+
+.voice-people label {
+  flex-direction: row;
+  align-items: center;
+  margin: 0;
+}
+
+.voice-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.voice-detail textarea {
+  min-height: 12rem;
+  resize: vertical;
+}
+
+.voice-detail audio {
+  width: 100%;
+}
+
+@media (max-width: 960px) {
+  .voice-work,
+  .voice-work--meeting {
+    grid-template-columns: 1fr;
+  }
+}

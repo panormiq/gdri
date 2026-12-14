@@ -21,6 +21,7 @@
   let currentNodeFilter = '';
   let formFillGeneration = 0;
   let isFillingForm = false;
+  let prixCalculeDepuis = 'marge';
   let fournisseursState = [];
   let boutiqueInterneEntry = null;
   let tarifsState = [];
@@ -249,6 +250,50 @@
     return boutiquesList;
   }
 
+  function articleMatchesFournisseur(article, fournisseurKey) {
+    const key = String(fournisseurKey || '').trim();
+    if (!key) return true;
+    const sep = key.indexOf(':');
+    const kind = sep >= 0 ? key.slice(0, sep) : 'frs';
+    const id = sep >= 0 ? key.slice(sep + 1).trim() : key;
+    if (!id) return true;
+    const list = Array.isArray(article && article.fournisseursArticle) ? article.fournisseursArticle : [];
+    const active = list.filter((entry) => entry && entry.actif !== false);
+    if (kind === 'btq') {
+      if (active.some((entry) => entry.sourceType === 'boutique' && String(entry.boutiqueId) === id)) return true;
+      return !active.length && String((article && article.boutiqueFournisseurId) || '') === id;
+    }
+    if (active.some((entry) => entry.sourceType !== 'boutique' && String(entry.fournisseurId) === id)) return true;
+    return !active.length && String((article && article.fournisseurId) || '') === id;
+  }
+
+  function sortByLabel(items, labelOf) {
+    return items.slice().sort((a, b) => String(labelOf(a)).localeCompare(String(labelOf(b)), 'fr', { sensitivity: 'base' }));
+  }
+
+  async function populateFournisseurFilter() {
+    const sel = document.getElementById('gderpi-article-filter-fournisseur');
+    if (!sel) return;
+    const current = sel.value;
+    await Promise.all([ensureFournisseursList(), ensureBoutiquesList()]);
+    const options = ['<option value="">Tous les fournisseurs</option>'];
+    sortByLabel(fournisseursList, (f) => f.displayName || f.raisonSociale || f.nom || '').forEach((f) => {
+      const id = f.fournisseurId || f.id;
+      if (!id) return;
+      const label = f.displayName || f.raisonSociale || f.nom || id;
+      options.push('<option value="frs:' + esc(id) + '">' + esc(label) + '</option>');
+    });
+    sortByLabel(boutiquesList, (b) => b.nom || b.raisonSociale || '').forEach((b) => {
+      if (b.actif === false) return;
+      const id = b.boutiqueId || b.id;
+      if (!id) return;
+      const label = b.nom || b.raisonSociale || id;
+      options.push('<option value="btq:' + esc(id) + '">Boutique : ' + esc(label) + '</option>');
+    });
+    sel.innerHTML = options.join('');
+    if (current && Array.from(sel.options).some((opt) => opt.value === current)) sel.value = current;
+  }
+
   async function ensureClientsList() {
     if (clientsList.length) return clientsList;
     const res = await global.GderpiApi.apiCall('/clients');
@@ -368,6 +413,7 @@
       principal: frsRowKey(f, i) === String(key)
     }));
     renderFournisseursTable();
+    syncPrixEtMarge();
   }
 
   function deleteFrs(key) {
@@ -376,6 +422,7 @@
       fournisseursState[0] = { ...fournisseursState[0], principal: true };
     }
     renderFournisseursTable();
+    syncPrixEtMarge();
   }
 
   function deleteTarif(key) {
@@ -523,6 +570,7 @@
       fournisseursState[0] = { ...fournisseursState[0], principal: true };
     }
     renderFournisseursTable();
+    syncPrixEtMarge();
     frsModal?.close();
   }
 
@@ -587,6 +635,94 @@
     prixInput.disabled = onDevis;
     prixInput.required = !onDevis;
     if (onDevis) prixInput.value = '0';
+    const margeEl = document.getElementById('gderpi-article-marge');
+    if (margeEl) margeEl.disabled = onDevis;
+    const quitteDevis = prixInput.dataset.gderpiPrixSurDevis === '1' && !onDevis;
+    prixInput.dataset.gderpiPrixSurDevis = onDevis ? '1' : '0';
+    if (!isFillingForm && quitteDevis) applyMargeToPrix();
+    else updateMargeHint();
+  }
+
+  function roundMoney(value) {
+    return Math.round(Number(value) * 100) / 100;
+  }
+
+  function principalAchatHt() {
+    const list = collectFournisseursPayload();
+    const principal = list.find((entry) => entry.principal) || list[0] || null;
+    const achat = Number(principal && principal.prixAchatHt);
+    return Number.isFinite(achat) && achat >= 0 ? achat : null;
+  }
+
+  function updateMargeHint(vente) {
+    const hint = document.getElementById('gderpi-article-marge-hint');
+    if (!hint) return;
+    const surDevis = document.getElementById('gderpi-article-prix-sur-devis')?.checked === true;
+    const achat = principalAchatHt();
+    const margeRaw = document.getElementById('gderpi-article-marge')?.value?.trim() || '';
+    if (surDevis) {
+      hint.textContent = 'Prix saisi sur le devis : la marge n\'est pas appliquée.';
+      return;
+    }
+    if (achat == null || achat <= 0) {
+      hint.textContent = 'Renseignez le prix d\'achat du fournisseur principal. Une marge de 30 % sur 10 € donne 13 €.';
+      return;
+    }
+    if (margeRaw === '' || !Number.isFinite(Number(margeRaw))) {
+      hint.textContent = 'Prix fournisseur principal : ' + achat.toFixed(2) + ' €. Saisissez une marge ou un prix de vente : l\'autre se calcule.';
+      return;
+    }
+    const shown = Number.isFinite(Number(vente)) ? Number(vente) : roundMoney(achat * (1 + Number(margeRaw) / 100));
+    hint.textContent = 'Prix fournisseur ' + achat.toFixed(2) + ' €. Marge ' + margeRaw + ' % ↔ prix de vente ' + shown.toFixed(2) + ' € HT.';
+  }
+
+  function syncPrixEtMarge() {
+    if (prixCalculeDepuis === 'prix') applyPrixToMarge();
+    else applyMargeToPrix();
+  }
+
+  function applyMargeToPrix() {
+    const margeEl = document.getElementById('gderpi-article-marge');
+    const prixEl = document.getElementById('gderpi-article-prix');
+    const surDevis = document.getElementById('gderpi-article-prix-sur-devis')?.checked === true;
+    if (margeEl) margeEl.disabled = surDevis;
+    if (surDevis || !margeEl || !prixEl || isFillingForm) {
+      updateMargeHint();
+      return;
+    }
+    const margeRaw = margeEl.value.trim();
+    const achat = principalAchatHt();
+    if (margeRaw === '' || achat == null || achat <= 0 || !Number.isFinite(Number(margeRaw)) || Number(margeRaw) < -100) {
+      updateMargeHint();
+      return;
+    }
+    const vente = roundMoney(achat * (1 + Number(margeRaw) / 100));
+    prixEl.value = vente.toFixed(2);
+    updateMargeHint(vente);
+  }
+
+  function applyPrixToMarge() {
+    const margeEl = document.getElementById('gderpi-article-marge');
+    const prixEl = document.getElementById('gderpi-article-prix');
+    if (!margeEl || !prixEl || isFillingForm) return;
+    const achat = principalAchatHt();
+    const raw = String(prixEl.value || '').trim();
+    if (raw === '' || achat == null || achat <= 0) {
+      updateMargeHint();
+      return;
+    }
+    const prix = Number(raw);
+    if (!Number.isFinite(prix) || prix < 0) {
+      updateMargeHint();
+      return;
+    }
+    const marge = roundMoney(((prix / achat) - 1) * 100);
+    if (marge == null || marge < -100) {
+      updateMargeHint();
+      return;
+    }
+    margeEl.value = String(marge);
+    updateMargeHint(prix);
   }
 
   function buildFournisseursFromItem(item) {
@@ -659,6 +795,14 @@
       }
     }
     document.getElementById('gderpi-article-prix').value = item.prixHt ?? 0;
+    const margeEl = document.getElementById('gderpi-article-marge');
+    const isNew = !item.articleId && !item.id;
+    const hasMarge = item.margePct != null && item.margePct !== '';
+    prixCalculeDepuis = hasMarge || isNew ? 'marge' : 'prix';
+    if (margeEl) {
+      if (hasMarge) margeEl.value = item.margePct;
+      else margeEl.value = isNew ? '30' : '';
+    }
     document.getElementById('gderpi-article-tva').value = item.tauxTva ?? 20;
     document.getElementById('gderpi-article-desc').value = item.description || '';
     document.getElementById('gderpi-article-commentaire').value = item.commentaire || '';
@@ -699,7 +843,10 @@
     }
     syncPrixSurDevisUi();
     setPrixSurDevisChecked(prixSurDevisValue);
+    global.GderpiArticlePlans?.sync(editingId, item.plans);
     isFillingForm = false;
+    if (prixCalculeDepuis === 'marge') applyMargeToPrix();
+    else updateMargeHint(Number(document.getElementById('gderpi-article-prix')?.value));
   }
 
   async function resetForm() {
@@ -709,29 +856,64 @@
     await fillForm({}, { generation });
   }
 
+  function syncArticleSortHeader() {
+    const mode = document.getElementById('gderpi-article-sort')?.value || '';
+    document.querySelectorAll('[data-gderpi-article-sort]').forEach((btn) => {
+      const active = mode !== '' && btn.getAttribute('data-gderpi-article-sort') === mode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function articleFournisseurCell(article) {
+    const label = String(article.fournisseurPrincipalLabel || '').trim();
+    const list = (Array.isArray(article.fournisseursArticle) ? article.fournisseursArticle : [])
+      .filter((entry) => entry && entry.actif !== false);
+    const extra = list.length > 1 ? ' <span class="text-muted">+' + (list.length - 1) + '</span>' : '';
+    return (label ? esc(label) : '—') + extra;
+  }
+
   async function loadRows(q) {
     const type = document.getElementById('gderpi-article-filter-type')?.value || '';
+    const sourcing = document.getElementById('gderpi-article-filter-sourcing')?.value || '';
     const nodeId = document.getElementById('gderpi-article-filter-node')?.value || currentNodeFilter;
+    const sort = document.getElementById('gderpi-article-sort')?.value || '';
+    const fournisseur = document.getElementById('gderpi-article-filter-fournisseur')?.value || '';
     const params = new URLSearchParams();
+    params.set('withFournisseur', '1');
     if (nodeId) params.set('nodeId', nodeId);
     if (type) params.set('type', type);
+    if (sourcing) params.set('sourcing', sourcing);
+    if (sort) params.set('sort', sort);
+    if (fournisseur) params.set('fournisseur', fournisseur);
     if (q) params.set('q', q);
-    const path = '/articles' + (params.toString() ? '?' + params.toString() : '');
+    const path = '/articles?' + params.toString();
     const res = await global.GderpiApi.apiCall(path);
-    return res.data || [];
+    syncArticleSortHeader();
+    const items = res.data || [];
+    if (!fournisseur) return items;
+    return items.filter((article) => articleMatchesFournisseur(article, fournisseur));
   }
 
   function renderRows(tbody, items, api) {
     if (!items.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="text-muted">Aucun article.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="text-muted">Aucun article.</td></tr>';
       return;
     }
     tbody.innerHTML = items.map((a) =>
       '<tr data-gderpi-lc-row data-id="' + esc(a.articleId) + '">' +
-      '<td>' + esc(a.reference || '—') + '</td><td>' + esc(a.libelle) + '</td><td>' + esc(a.type) +
+      '<td>' + esc(a.reference || '—') + '</td><td>' + esc(a.libelle) +
+      (a.unsourced ? ' <span class="gderpi-badge gderpi-badge--unsourced">Non sourcé</span>' : '') +
+      (Array.isArray(a.plans) && a.plans.length
+        ? ' <span class="gderpi-badge gderpi-badge--plan">' + a.plans.length + ' plan' + (a.plans.length > 1 ? 's' : '') + '</span>'
+        : '') + '</td><td>' + articleFournisseurCell(a) + '</td><td>' + esc(a.type) +
       (a.gestionStock ? ' <span class="gderpi-badge gderpi-badge--stock" title="Géré en stock">Stock</span>' : '') + '</td>' +
       '<td>' + esc(a.unite) + '</td><td class="text-end">' +
-      (a.prixSurDevis ? '<span class="text-muted">Sur devis</span>' : Number(a.prixHt || 0).toFixed(2)) + '</td>' +
+      (a.prixSurDevis
+        ? '<span class="text-muted">Sur devis</span>'
+        : Number(a.prixHt || 0).toFixed(2) + (a.margePct != null && a.margePct !== ''
+          ? '<div class="text-muted">marge ' + esc(a.margePct) + ' %</div>'
+          : '')) + '</td>' +
       '<td class="text-end">' + esc(a.tauxTva) + '%</td>' +
       '<td onclick="event.stopPropagation()"><button type="button" class="btn btn-outline-danger btn-sm gderpi-article-del" data-id="' + esc(a.articleId) + '">Suppr.</button></td></tr>'
     ).join('');
@@ -757,6 +939,7 @@
   }
 
   function bindArticlesTab() {
+    global.GderpiArticlePlans?.bindArticlePlans();
     const root = document.querySelector('[data-gderpi-vue-lc="articles"]');
     const form = document.getElementById('gderpi-article-form');
     const btnCancel = document.getElementById('gderpi-article-cancel');
@@ -802,6 +985,16 @@
       });
     }
     if (prixSurDevisEl) prixSurDevisEl.addEventListener('change', syncPrixSurDevisUi);
+    document.getElementById('gderpi-article-marge')?.addEventListener('input', () => {
+      if (isFillingForm) return;
+      prixCalculeDepuis = 'marge';
+      applyMargeToPrix();
+    });
+    document.getElementById('gderpi-article-prix')?.addEventListener('input', () => {
+      if (isFillingForm) return;
+      prixCalculeDepuis = 'prix';
+      applyPrixToMarge();
+    });
 
     global.GderpiImages.bindImageUploadField({
       fileInputId: 'gderpi-article-image-file',
@@ -820,7 +1013,10 @@
       modalSize: 'xl',
       extraFilterEls: [
         document.getElementById('gderpi-article-filter-type'),
-        document.getElementById('gderpi-article-filter-node')
+        document.getElementById('gderpi-article-filter-sourcing'),
+        document.getElementById('gderpi-article-filter-node'),
+        document.getElementById('gderpi-article-filter-fournisseur'),
+        document.getElementById('gderpi-article-sort')
       ],
       onCreateOpen: async () => {
         if (!editingId) {
@@ -839,6 +1035,18 @@
       filterNode.addEventListener('change', (ev) => { currentNodeFilter = ev.target.value; });
     }
 
+    populateFournisseurFilter().catch(handleErr);
+
+    document.querySelectorAll('[data-gderpi-article-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sel = document.getElementById('gderpi-article-sort');
+        if (!sel) return;
+        const key = btn.getAttribute('data-gderpi-article-sort') || '';
+        sel.value = sel.value === key ? '' : key;
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    });
+
     if (form) {
       form.addEventListener('submit', async (ev) => {
         ev.preventDefault();
@@ -851,6 +1059,8 @@
           libelle: document.getElementById('gderpi-article-libelle').value.trim(),
           unite: document.getElementById('gderpi-article-unite').value.trim(),
           prixHt: prixSurDevis ? 0 : Number(document.getElementById('gderpi-article-prix').value),
+          margePct: document.getElementById('gderpi-article-marge')?.value?.trim() || null,
+          prixCalculeDepuis,
           prixSurDevis,
           gestionStock: document.getElementById('gderpi-article-gestion-stock')?.checked === true,
           gererCommande: document.getElementById('gderpi-article-gerer-commande')?.checked === true,

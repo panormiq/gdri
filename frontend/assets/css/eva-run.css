@@ -1,0 +1,127 @@
+.eva-run-views {
+  margin-left: auto;
+}
+
+.eva-run-views button {
+  border: 1px solid #1f2937;
+  border-radius: 8px;
+  background: #111827;
+  color: #e2e8f0;
+  padding: 6px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.eva-run-views button.is-selected {
+  border-color: #0e9cef;
+  background: #082f49;
+}
+
+.eva-run-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 18px 24px;
+}
+
+.eva-run-panel.is-docked,
+.eva-run-panel.is-full {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+
+.project-stage-body > .project-code-thread {
+  flex: 1 1 0;
+  min-height: 140px;
+}
+
+.eva-run-panel.is-docked {
+  flex: 1 1 0;
+  max-height: none;
+  min-height: 280px;
+  border-top: 1px solid #1f2937;
+  background: #0b1120;
+}
+
+.eva-run-panel.is-full {
+  flex: 1 1 auto;
+  max-height: none;
+}
+
+.eva-run-frame {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #0b1120;
+}
+
+.eva-run-empty,
+.eva-run-space {
+  margin: 0 0 14px;
+  color: #94a3b8;
+}
+
+.eva-run-space {
+  color: #67e8f9;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.eva-run-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.eva-run-step {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid #1f2937;
+  border-radius: 10px;
+  background: #111827;
+}
+
+.eva-run-step span {
+  flex: 0 0 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: #082f49;
+  color: #67e8f9;
+  font-size: 0.75rem;
+  line-height: 22px;
+  text-align: center;
+}
+
+.eva-run-step strong,
+.eva-run-step em {
+  display: block;
+}
+
+.eva-run-step em {
+  margin-top: 3px;
+  color: #94a3b8;
+  font-style: normal;
+  font-size: 0.85rem;
+}
+
+.eva-run-io p {
+  margin: 8px 0 2px;
+  color: #67e8f9;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.eva-run-io pre {
+  margin: 0;
+  white-space: pre-wrap;
+  color: #e2e8f0;
+  font: inherit;
+  font-size: 0.85rem;
+}

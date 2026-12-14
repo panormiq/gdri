@@ -137,8 +137,177 @@ const unusedWriter = {
 }
 
 {
+  const ia = {
+    brickId: 'ia',
+    config: { mapping: { mail: 'entrees_mail.item', preset_intentions_mail: 'liste_d_intention.items' } }
+  };
+  const needed = neededPathsForNodes([ia]);
+  assert.ok(needed.indexOf('entrees_mail.item') >= 0);
+  assert.ok(needed.indexOf('entrees_mail.items') >= 0, 'slug.item conserve le tableau entier');
+  const prev = {
+    __ns: {
+      entrees_mail: {
+        type: 'data-message',
+        items: [
+          { from: 'a@x.fr', subject: 'A', text: 'un' },
+          { from: 'b@x.fr', subject: 'B', text: 'deux' },
+          { from: 'c@x.fr', subject: 'C', text: 'trois' }
+        ],
+        item: { from: 'a@x.fr', subject: 'A', text: 'un' },
+        itemsCount: 3
+      },
+      liste_d_intention: { items: [{ name: 'generic' }] }
+    },
+    __nsOrder: ['entrees_mail', 'liste_d_intention']
+  };
+  const projected = projectPrevious(prev, needed);
+  assert.equal(projected.__ns.entrees_mail.items.length, 3, 'les 3 mails restent pour l’IA');
+  assert.ok(projected.__ns.entrees_mail.item, 'ligne courante encore là');
+}
+
+{
+  const tableAct = {
+    brickId: 'action',
+    config: {
+      variables: [{
+        key: 'liste_mail',
+        table: true,
+        tableSource: 'liste_d_intention',
+        tableWhere: { key: 'name', from: 'ia.intention' },
+        tableColumns: [{ key: 'mail', explode: true, unique: true }]
+      }]
+    }
+  };
+  const needed = neededPathsForNodes([tableAct]);
+  assert.ok(needed.indexOf('liste_d_intention') >= 0, 'source tableau conservée');
+  assert.ok(needed.indexOf('ia') >= 0, 'cible where conservée');
+  assert.ok(needed.indexOf('intention') >= 0, 'champ intention conservé');
+  const prev = {
+    __ns: {
+      liste_d_intention: { items: [{ name: 'generic', mail: ['a@x.fr'] }] },
+      ia: { intention: 'generic', items: [{ intention: 'generic' }] }
+    },
+    __nsOrder: ['liste_d_intention', 'ia']
+  };
+  const projected = projectPrevious(prev, needed);
+  assert.ok(projected.__ns.liste_d_intention, 'liste d’intention encore là');
+  assert.ok(projected.__ns.ia, 'sortie IA encore là');
+}
+
+{
   const kept = applyFlowConsume({ secret: 1, __ns: {}, __nsOrder: [] }, {}, mailNode, {}, undefined);
   assert.equal(kept.secret, 1, 'sans remainingNodes : on ne touche pas');
+}
+
+{
+  const mappedOut = {
+    brickId: 'action',
+    config: {
+      outputMaps: {
+        'node-mail': {
+          fields: {
+            to: {
+              table: true,
+              tableSource: 'liste_d_intention',
+              tableWhere: { key: 'name', from: 'ia.intention' },
+              tableColumns: [{ key: 'mail', explode: true, unique: true }]
+            }
+          }
+        }
+      }
+    }
+  };
+  const needed = neededPathsForNodes([mappedOut]);
+  assert.ok(needed.indexOf('liste_d_intention') >= 0, 'outputMap tableSource conservée');
+  assert.ok(needed.indexOf('ia') >= 0, 'outputMap where conservée');
+}
+
+{
+  const mappedTable = {
+    brickId: 'action',
+    config: {
+      outputMaps: {
+        'node-mail': {
+          table: true,
+          tableSource: 'contacts',
+          tableWhere: { key: 'name', from: 'ia.intention' },
+          slotMap: { to: 'mail', subject: 'subject', body: 'text' }
+        }
+      }
+    }
+  };
+  const needed = neededPathsForNodes([mappedTable]);
+  assert.ok(needed.indexOf('contacts') >= 0, 'outputMap.table tableSource conservée');
+  assert.ok(needed.indexOf('ia') >= 0, 'outputMap.table where conservée');
+}
+
+{
+  const bodyAct = {
+    brickId: 'action',
+    config: {
+      outputMaps: {
+        'node-mail': {
+          table: true,
+          tableSource: 'list_mail_destinataire',
+          values: {
+            to: '{{list_mail_destinataire.liste_mail[ligne]}}',
+            body: '{{ia.length where intention=liste_d_intention.name where mail=this.to}}'
+          }
+        }
+      }
+    }
+  };
+  const needed = neededPathsForNodes([bodyAct]);
+  assert.ok(needed.indexOf('list_mail_destinataire') >= 0);
+  assert.ok(needed.indexOf('ia') >= 0, 'where ia.length conserve l’IA');
+  assert.ok(needed.indexOf('liste_d_intention') >= 0, 'where catalogue conservé');
+}
+
+{
+  const viz = {
+    brickId: 'visualization',
+    config: {
+      map: { title: 'clients.name', collection: 'clients' },
+      labelField: 'clients.name'
+    }
+  };
+  const needed = neededPathsForNodes([viz]);
+  assert.ok(needed.indexOf('clients') >= 0, 'collection mappée conservée');
+  assert.ok(needed.indexOf('clients.name') >= 0, 'titre mappé conservé');
+  assert.ok(needed.indexOf('affichage') >= 0, 'le texte affiché reste jusqu’à la vue');
+}
+
+{
+  const cards = {
+    brickId: 'visualization',
+    config: {
+      visualizationId: 'collection-card',
+      map: { title: 'name' }
+    }
+  };
+  const needed = neededPathsForNodes([cards]);
+  assert.ok(needed.indexOf('modelFields') >= 0, 'le formulaire créer garde le schéma collection');
+  assert.ok(needed.indexOf('items') >= 0, 'la liste garde les lignes');
+}
+
+{
+  const { scopePreviousToSlugs } = require('./nodeNamespace');
+  const prev = {
+    __vizOp: 'save',
+    values: { name: 'Alpha', note: 'x' },
+    item: { name: 'Alpha' },
+    name: 'Alpha',
+    __ns: { collection: { items: [] } },
+    __nsOrder: ['collection']
+  };
+  const scoped = scopePreviousToSlugs(prev, ['creer']);
+  assert.equal(scoped.name, 'Alpha');
+  assert.equal(scoped.values.name, 'Alpha');
+  assert.equal(scoped.__vizOp, 'save');
+  assert.equal(scoped.note, 'x');
+  const projected = projectPrevious(scoped, ['fiche.name']);
+  assert.equal(projected.values.name, 'Alpha', 'values survit au project');
+  assert.equal(projected.__vizOp, 'save');
 }
 
 console.log('flowConsume ok');

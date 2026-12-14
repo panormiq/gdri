@@ -29,6 +29,9 @@
     if (cmd.soldeeParAvoir) {
       return '<span class="gderpi-badge gderpi-badge--soldee-avoir">Soldée (avoir)</span>';
     }
+    if (cmd.statutPaiement === 'partiellement_payee') {
+      return '<span class="gderpi-badge gderpi-badge--partiel-paye">Partiellement payée</span>';
+    }
     if (cmd.facturePayee) {
       return '<span class="gderpi-badge gderpi-badge--paye">Payée</span>';
     }
@@ -190,7 +193,7 @@
     const id = entry.cmdId;
     const factureId = c.factureId || '';
     const factureTtc = c.totalFactureTtc != null ? c.totalFactureTtc : c.totaux?.totalTtc;
-    const resteDu = c.resteDuTtc != null ? c.resteDuTtc : factureTtc;
+    const resteDu = c.resteAPayerTtc != null ? c.resteAPayerTtc : (c.resteDuTtc != null ? c.resteDuTtc : factureTtc);
     const hl = String(id) === String(highlightId) ? ' class="gderpi-row-highlight"' : '';
     const positionLabel = c.facturePositionLabel
       ? '<span class="gderpi-fact-position-label">' + esc(c.facturePositionLabel) + '</span>'
@@ -207,6 +210,7 @@
       '<td onclick="event.stopPropagation()">' + factureLink + '</td>' +
       '<td>' + fmtDate(c.factureDate) + '</td>' +
       '<td>' + esc(clientLabel(c.clientId)) + '</td>' +
+      (global.GderpiSuiviContact?.renderSuiviContactCell?.(c) || '<td>—</td>') +
       '<td>' + cmdCell + '</td>' +
       '<td>' + esc(c.documentClient || '—') + '</td>' +
       '<td>' + esc(c.referenceClient || '—') + '</td>' +
@@ -229,6 +233,7 @@
       '<small class="gderpi-fact-row__avoir-sur">sur ' + esc(c.factureNumero || '') + '</small></td>' +
       '<td>' + fmtDate(avoir.date) + '</td>' +
       '<td class="text-muted">—</td>' +
+      (global.GderpiSuiviContact?.renderSuiviContactCell?.(c) || '<td>—</td>') +
       '<td class="text-muted">' + (entry.multi ? '—' : esc(c.numero)) + '</td>' +
       '<td class="text-muted">—</td><td class="text-muted">—</td><td class="text-muted">—</td>' +
       '<td>' + avoirPayeBadge(avoir) + '</td>' +
@@ -243,7 +248,7 @@
         const s = entry.row;
         const id = entry.cmdId;
         return '<tr class="gderpi-fact-row--cmd-sep" data-cmd-id="' + esc(id) + '">' +
-          '<td colspan="11">' +
+          '<td colspan="12">' +
           '<span class="gderpi-fact-row__cmd-label">Commande</span> ' +
           '<button type="button" class="btn btn-link btn-sm p-0 gderpi-fact-cmd-link" data-cmd-id="' + esc(id) + '"><strong>' + esc(s.numero) + '</strong></button>' +
           ' <span class="text-muted">— ' + esc(clientLabel(s.clientId)) + ' · ' + entry.factureCount + ' factures</span>' +
@@ -261,6 +266,7 @@
     if (!Menu) return '';
     const items = [];
     if (canWrite() && !c.soldeeParAvoir) {
+      items.push({ value: 'paiements', label: 'Paiements' });
       if (c.facturePayee) {
         items.push({ value: 'unpay', label: 'Marquer non payée' });
       } else if (!c.remboursementEnAttente) {
@@ -322,7 +328,7 @@
     const params = new URLSearchParams();
     params.set('facturation', '1');
     if (q) params.set('q', q);
-    if (payee === '0' || payee === '1') params.set('payee', payee);
+    if (payee === '0' || payee === '1' || payee === 'partiel') params.set('payee', payee);
 
     const res = await global.GderpiApi.apiCall('/commandes-client?' + params.toString());
     commandes = res.data || [];
@@ -338,7 +344,7 @@
     if (!tbody) return;
 
     if (!commandes.length) {
-      tbody.innerHTML = '<tr><td colspan="11" class="text-muted">Aucune facture émise. Émettez une facture depuis Commandes client.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="12" class="text-muted">Aucune facture émise. Émettez une facture depuis Commandes client.</td></tr>';
       return;
     }
 
@@ -399,7 +405,13 @@
       }
 
       if (action === 'pay') return togglePayee(id, true, factureId);
-      if (action === 'unpay') return togglePayee(id, false, factureId);
+      if (action === 'unpay') {
+        if (!confirm('Marquer la facture comme non payée ? Les paiements enregistrés seront effacés.')) return;
+        return togglePayee(id, false, factureId);
+      }
+      if (action === 'paiements') {
+        return global.GderpiPaiementsModal?.openPaiementsModal?.(id, factureId, factureNumero);
+      }
       if (action === 'pdf') return downloadFacturePdf(id, factureId);
       if (action === 'html') return previewFactureHtml(id, factureId);
       if (action === 'email') return sendFactureToClient(id, null, factureId);
@@ -419,7 +431,7 @@
   function openList(opts) {
     const options = opts && typeof opts === 'object' ? opts : {};
     const payeeEl = document.getElementById('gderpi-facturation-filter-paye');
-    if (payeeEl && (options.payee === '0' || options.payee === '1' || options.payee === '')) {
+    if (payeeEl && (options.payee === '0' || options.payee === '1' || options.payee === 'partiel' || options.payee === '')) {
       payeeEl.value = options.payee;
     }
     if (options.highlightId) highlightId = String(options.highlightId);
@@ -427,6 +439,7 @@
   }
 
   function bindFacturationTab() {
+    global.GderpiPaiementsModal?.bindPaiementsModal?.();
     document.getElementById('gderpi-facturation-filter-paye')?.addEventListener('change', () => refreshFacturationList().catch(handleErr));
     const search = document.getElementById('gderpi-facturation-search');
     if (search) {

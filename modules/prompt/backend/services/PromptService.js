@@ -65,6 +65,7 @@ class PromptService {
     return {
       success: true,
       raw,
+      thinking: String(data.thinking || '').trim(),
       meta: {
         model: result.data && result.data.model,
         processing_time: result.data && result.data.processing_time

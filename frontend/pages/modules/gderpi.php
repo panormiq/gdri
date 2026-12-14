@@ -17,7 +17,8 @@ $canWriteGderpi = hasRole(ROLE_ADMIN_GDRI) || hasRole(ROLE_ADMIN_ENTITY) || hasR
 $gderpiEntrepriseId = (string)($_SESSION['currentEntrepriseId'] ?? ($_SESSION['entrepriseId'] ?? ''));
 $jwt_token = getJWTToken();
 $api_base_url = rtrim(getApiBaseUrl(), '/');
-$gderpiAssetBase = '/modules/gderpi/frontend';
+$gderpiWebRoot = preg_replace('#/frontend$#', '', rtrim((string)BASE_URL, '/'));
+$gderpiAssetBase = $gderpiWebRoot . '/modules/gderpi/frontend';
 
 require_once '../../includes/header.php';
 ?>
@@ -92,7 +93,10 @@ require_once '../../includes/header.php';
         </nav>
 
         <main class="gderpi-main">
-            <div id="gderpi-status" class="alert alert-secondary gderpi-status-inline">Chargement…</div>
+            <div class="gderpi-status-row">
+                <div id="gderpi-status" class="alert alert-secondary gderpi-status-inline">Chargement…</div>
+                <a id="gderpi-back-relation" class="btn btn-outline btn-sm" href="prospect.php" hidden>Retour à Relation</a>
+            </div>
 
             <!-- Dashboard -->
             <section id="gderpi-panel-dashboard" class="gderpi-main-panel">
@@ -138,6 +142,7 @@ require_once '../../includes/header.php';
                                     <button type="button" class="gderpi-conditions-tabs__btn active" data-gderpi-article-tab="general" role="tab" aria-selected="true">Général</button>
                                     <button type="button" class="gderpi-conditions-tabs__btn" data-gderpi-article-tab="fournisseurs" role="tab" aria-selected="false">Fournisseurs</button>
                                     <button type="button" class="gderpi-conditions-tabs__btn" data-gderpi-article-tab="tarifs" role="tab" aria-selected="false">Tarifs clients</button>
+                                    <button type="button" class="gderpi-conditions-tabs__btn" data-gderpi-article-tab="plans" role="tab" aria-selected="false">Plans</button>
                                 </div>
 
                                 <div class="gderpi-conditions-tabs__panel" data-gderpi-article-panel="general" role="tabpanel">
@@ -161,6 +166,11 @@ require_once '../../includes/header.php';
                                         <div class="gderpi-field">
                                             <label class="gderpi-field__label" for="gderpi-article-unite">Unité</label>
                                             <select id="gderpi-article-unite" class="form-control"></select>
+                                        </div>
+                                        <div class="gderpi-field">
+                                            <label class="gderpi-field__label" for="gderpi-article-marge">Marge sur prix fournisseur (%)</label>
+                                            <input id="gderpi-article-marge" class="form-control" type="number" step="0.01" value="30">
+                                            <p class="gderpi-field-hint" id="gderpi-article-marge-hint">Par défaut 30 %. Changer la marge recalcule le prix de vente, changer le prix recalcule la marge.</p>
                                         </div>
                                         <div class="gderpi-field">
                                             <label class="gderpi-field__label" for="gderpi-article-prix">Prix vente HT (catalogue)</label>
@@ -276,6 +286,39 @@ require_once '../../includes/header.php';
                                         <p class="gderpi-field-hint">Double-clic pour modifier. Intégrez manuellement les frais de port dans le prix si besoin.</p>
                                     </div>
                                 </div>
+
+                                <div class="gderpi-conditions-tabs__panel" data-gderpi-article-panel="plans" role="tabpanel" hidden>
+                                    <div class="gderpi-client-sublist">
+                                        <p class="gderpi-field-hint" id="gderpi-article-plans-hint">PDF, DWG ou DXF. Ces plans sont joints à l'e-mail de demande envoyé au fournisseur.</p>
+                                        <div class="gderpi-form-grid">
+                                            <div class="gderpi-field">
+                                                <label class="gderpi-field__label" for="gderpi-article-plan-label">Libellé (optionnel)</label>
+                                                <input id="gderpi-article-plan-label" class="form-control" type="text" placeholder="Plan d'ensemble, détail…">
+                                            </div>
+                                            <div class="gderpi-field">
+                                                <label class="gderpi-field__label" for="gderpi-article-plan-file">Fichier</label>
+                                                <input id="gderpi-article-plan-file" class="form-control" type="file" accept=".pdf,.dwg,.dxf,application/pdf">
+                                            </div>
+                                        </div>
+                                        <div class="gderpi-form-actions">
+                                            <button type="button" id="gderpi-article-plan-upload" class="btn btn-outline btn-sm">Ajouter le plan</button>
+                                        </div>
+                                        <div class="gderpi-vue-lc__table-wrap gderpi-client-sublist__table-wrap">
+                                            <table class="gderpi-vue-lc__table gderpi-client-sublist__table">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Plan</th>
+                                                        <th>Format</th>
+                                                        <th>Taille</th>
+                                                        <th>Ajouté</th>
+                                                        <th></th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody id="gderpi-article-plans-tbody"></tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
 
                             <div class="gderpi-form-actions">
@@ -289,12 +332,15 @@ require_once '../../includes/header.php';
                     <div class="gderpi-vue-lc__toolbar">
                         <input type="search" class="form-control form-control-sm" data-gderpi-lc-search="articles" placeholder="Rechercher…" style="max-width:220px;">
                         <select id="gderpi-article-filter-type" class="form-control form-control-sm" style="max-width:140px;"><option value="">Tous types</option><option value="produit">Produit</option><option value="service">Service</option><option value="developpement">Développement</option></select>
+                        <select id="gderpi-article-filter-sourcing" class="form-control form-control-sm" style="max-width:150px;"><option value="">Tous articles</option><option value="unsourced">Non sourcés</option></select>
                         <select id="gderpi-article-filter-node" class="form-control form-control-sm" style="max-width:200px;"></select>
+                        <select id="gderpi-article-filter-fournisseur" class="form-control form-control-sm" style="max-width:220px;" aria-label="Filtrer par fournisseur"><option value="">Tous les fournisseurs</option></select>
+                        <select id="gderpi-article-sort" class="form-control form-control-sm" style="max-width:180px;" aria-label="Trier les articles"><option value="">Plus récents</option><option value="fournisseur">Fournisseur (A → Z)</option></select>
                         <span class="gderpi-vue-lc__count" data-gderpi-lc-count="articles"></span>
                     </div>
                     <div class="gderpi-vue-lc__table-wrap">
                         <table class="gderpi-vue-lc__table">
-                            <thead><tr><th>Réf.</th><th>Libellé</th><th>Type</th><th>Unité</th><th class="text-end">Prix HT</th><th class="text-end">TVA</th><th></th></tr></thead>
+                            <thead><tr><th>Réf.</th><th>Libellé</th><th><button type="button" class="gderpi-sort-btn" data-gderpi-article-sort="fournisseur" aria-pressed="false">Fournisseur</button></th><th>Type</th><th>Unité</th><th class="text-end">Prix HT</th><th class="text-end">TVA</th><th></th></tr></thead>
                             <tbody data-gderpi-lc-tbody="articles"></tbody>
                         </table>
                     </div>
@@ -569,6 +615,18 @@ require_once '../../includes/header.php';
                                     <label class="gderpi-field__check" for="gderpi-client-afficher-bon-pour-accord-par-defaut">
                                         <input id="gderpi-client-afficher-bon-pour-accord-par-defaut" type="checkbox">
                                         Cocher par défaut « Bon pour accord » sur les devis de ce client
+                                    </label>
+                                </div>
+                                <div class="gderpi-field gderpi-field--full">
+                                    <label class="gderpi-field__check" for="gderpi-client-ventiler-livraison">
+                                        <input id="gderpi-client-ventiler-livraison" type="checkbox">
+                                        Ventiler automatiquement la livraison client sur les articles
+                                    </label>
+                                </div>
+                                <div class="gderpi-field gderpi-field--full">
+                                    <label class="gderpi-field__check" for="gderpi-client-devis-piece-jointe">
+                                        <input id="gderpi-client-devis-piece-jointe" type="checkbox">
+                                        Envoyer le devis en pièce jointe, sans lien de téléchargement
                                     </label>
                                 </div>
                             </div>
@@ -1023,7 +1081,7 @@ require_once '../../includes/header.php';
                         </div>
                         <div class="gderpi-vue-lc__list-header">Liste</div>
                         <div class="gderpi-vue-lc__toolbar">
-                            <input type="search" class="form-control form-control-sm" id="gderpi-devis-search" placeholder="N°, client, doc. client, objet…" style="max-width:260px;">
+                            <input type="search" class="form-control form-control-sm" id="gderpi-devis-search" placeholder="N°, client, contact, tél…" style="max-width:260px;">
                             <select id="gderpi-devis-filter-statut" class="form-control form-control-sm" style="max-width:160px;">
                                 <option value="">Tous statuts</option>
                                 <option value="brouillon">Brouillon</option>
@@ -1042,6 +1100,7 @@ require_once '../../includes/header.php';
                                         <th><button type="button" class="gderpi-table-sort" data-devis-sort="numero">N°</button></th>
                                         <th><button type="button" class="gderpi-table-sort" data-devis-sort="date">Date</button></th>
                                         <th><button type="button" class="gderpi-table-sort" data-devis-sort="client">Client</button></th>
+                                        <th>Contact</th>
                                         <th><button type="button" class="gderpi-table-sort" data-devis-sort="documentClient">N° cmd client</button></th>
                                         <th><button type="button" class="gderpi-table-sort" data-devis-sort="objet">Objet</button></th>
                                         <th><button type="button" class="gderpi-table-sort" data-devis-sort="statut">Statut</button></th>
@@ -1109,6 +1168,7 @@ require_once '../../includes/header.php';
                                                 <?php if ($canWriteGderpi): ?>
                                                 <button type="button" id="gderpi-devis-contact-add" class="btn btn-outline btn-sm gderpi-devis-contact-add" disabled title="Ajouter un contact au client">+</button>
                                                 <?php endif; ?>
+                                                <button type="button" id="gderpi-devis-contact-detail" class="btn btn-outline btn-sm gderpi-contact-detail-btn" hidden>Détail</button>
                                             </div>
                                             <input type="hidden" id="gderpi-devis-contact-nom" value="">
                                             <input type="hidden" id="gderpi-devis-contact-fonction" value="">
@@ -1154,15 +1214,21 @@ require_once '../../includes/header.php';
                     </div>
                     <div class="gderpi-panel-card gderpi-devis-lines-card">
                         <div class="gderpi-devis-lines-header">
-                            <h4 class="gderpi-devis-lines-title">Lignes du devis</h4>
+                            <div>
+                                <h4 class="gderpi-devis-lines-title">Lignes du devis</h4>
+                                <p class="gderpi-devis-lines-hint">Achat et marge restent à l'écran : ils ne figurent pas sur le devis client. La marge est calculée sur la valeur d'achat, après remise.</p>
+                            </div>
                         </div>
                         <div class="gderpi-vue-lc__table-wrap">
                             <table class="gderpi-vue-lc__table gderpi-devis-lines-table">
-                                <thead><tr><th>Réf. interne</th><th>Réf. client</th><th>Libellé</th><th>Unité</th><th>Qté</th><th class="text-end">Prix HT</th><th class="text-end">Rem.%</th><th class="text-end">TVA</th><th class="text-end">Montant HT</th><th></th></tr></thead>
+                                <thead><tr><th>Réf. interne</th><th>Réf. client</th><th>Libellé</th><th>Unité</th><th>Qté</th><th class="text-end" title="Prix d'achat unitaire HT, non imprimé">Achat HT</th><th class="text-end">Prix HT</th><th class="text-end">Rem.%</th><th class="text-end" title="Marge sur la valeur d'achat, après remise">Marge</th><th class="text-end">TVA</th><th class="text-end">Montant HT</th><th></th></tr></thead>
                                 <tbody id="gderpi-devis-lines-tbody"></tbody>
                                 <tfoot>
                                     <tr id="gderpi-devis-frais-port-edit-row">
-                                        <td colspan="6" class="text-end"><label for="gderpi-devis-frais-port-ht">Frais de port HT</label></td>
+                                        <td colspan="9" class="text-end">
+                                            <label for="gderpi-devis-frais-port-ht">Livraison client HT</label>
+                                            <span id="gderpi-devis-frais-port-note" class="gderpi-devis-frais-port-note" hidden></span>
+                                        </td>
                                         <td colspan="2">
                                             <div class="gderpi-devis-frais-port-fields">
                                                 <input id="gderpi-devis-frais-port-ht" class="form-control form-control-sm text-end gderpi-devis-frais-port-ht" type="number" min="0" step="0.01" placeholder="0,00">
@@ -1173,14 +1239,59 @@ require_once '../../includes/header.php';
                                         <td></td>
                                     </tr>
                                     <tr id="gderpi-devis-frais-port-row" hidden>
-                                        <td colspan="8" class="text-end">Frais de port HT</td>
+                                        <td colspan="10" class="text-end">Frais de port HT</td>
                                         <td class="text-end" id="gderpi-devis-frais-port-display">0,00 €</td>
                                         <td></td>
                                     </tr>
-                                    <tr><td colspan="8" class="text-end"><strong>Total HT</strong></td><td class="text-end" id="gderpi-devis-total-ht">0,00 €</td><td></td></tr>
-                                    <tr><td colspan="8" class="text-end"><strong>TVA</strong></td><td class="text-end" id="gderpi-devis-total-tva">0,00 €</td><td></td></tr>
-                                    <tr><td colspan="8" class="text-end"><strong>Total TTC</strong></td><td class="text-end" id="gderpi-devis-total-ttc">0,00 €</td><td></td></tr>
+                                    <tr><td colspan="10" class="text-end"><strong>Total HT</strong></td><td class="text-end" id="gderpi-devis-total-ht">0,00 €</td><td></td></tr>
+                                    <tr><td colspan="10" class="text-end"><strong>TVA</strong></td><td class="text-end" id="gderpi-devis-total-tva">0,00 €</td><td></td></tr>
+                                    <tr><td colspan="10" class="text-end"><strong>Total TTC</strong></td><td class="text-end" id="gderpi-devis-total-ttc">0,00 €</td><td></td></tr>
                                 </tfoot>
+                            </table>
+                        </div>
+                    </div>
+                    <div class="gderpi-panel-card gderpi-devis-marge-card" id="gderpi-devis-marge-card">
+                        <div class="gderpi-devis-lines-header">
+                            <div>
+                                <h4 class="gderpi-devis-lines-title">Livraison et marge</h4>
+                                <p class="gderpi-devis-lines-hint">Outil interne pour la marge. Ventiler une livraison l'ajoute au prix de vente de chaque article, au prorata du total. La livraison fournisseur n'est jamais imprimée à part. Si la livraison client est ventilée, les frais de port affichés sont à 0.</p>
+                            </div>
+                        </div>
+                        <div class="gderpi-devis-marge-controls">
+                            <label class="gderpi-field">
+                                <span class="gderpi-field__label" for="gderpi-devis-livraison-frs-ht">Livraison fournisseur HT</span>
+                                <input id="gderpi-devis-livraison-frs-ht" class="form-control form-control-sm text-end gderpi-devis-livraison-frs-ht" type="number" min="0" step="0.01" placeholder="0,00">
+                            </label>
+                            <label class="gderpi-field gderpi-field--check" for="gderpi-devis-ventiler-frs">
+                                <span class="gderpi-field__check">
+                                    <input type="checkbox" id="gderpi-devis-ventiler-frs">
+                                    Ventiler la livraison fournisseur
+                                </span>
+                            </label>
+                            <label class="gderpi-field gderpi-field--check" for="gderpi-devis-ventiler-client">
+                                <span class="gderpi-field__check">
+                                    <input type="checkbox" id="gderpi-devis-ventiler-client">
+                                    Ventiler la livraison client
+                                </span>
+                            </label>
+                        </div>
+                        <p class="gderpi-devis-lines-hint" id="gderpi-devis-marge-status"></p>
+                        <div class="gderpi-vue-lc__table-wrap">
+                            <table class="gderpi-vue-lc__table gderpi-devis-marge-table">
+                                <thead>
+                                    <tr>
+                                        <th>Article</th>
+                                        <th class="text-end">Vente HT</th>
+                                        <th class="text-end">Achat HT</th>
+                                        <th class="text-end">Part livr. FRS</th>
+                                        <th class="text-end">Part livr. client</th>
+                                        <th class="text-end">Marge HT</th>
+                                        <th class="text-end" title="Marge par rapport au prix de vente">Marge / vente</th>
+                                        <th class="text-end" title="Marge par rapport au prix d'achat">Marge / achat</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="gderpi-devis-marge-tbody"></tbody>
+                                <tfoot id="gderpi-devis-marge-tfoot"></tfoot>
                             </table>
                         </div>
                     </div>
@@ -1323,10 +1434,10 @@ require_once '../../includes/header.php';
                     </div>
                     <div class="gderpi-vue-lc__list-header">Liste</div>
                     <div class="gderpi-vue-lc__toolbar">
-                        <input type="search" class="form-control form-control-sm" id="gderpi-commandes-search" placeholder="N°, client, réf., devis…" style="max-width:260px;">
-                        <select id="gderpi-commandes-filter-vue" class="form-control form-control-sm" style="max-width:200px;">
-                            <option value="actives">Actives</option>
+                        <input type="search" class="form-control form-control-sm" id="gderpi-commandes-search" placeholder="N°, client, contact, tél…" style="max-width:260px;">
+                        <select id="gderpi-commandes-filter-vue" class="form-control form-control-sm" style="max-width:280px;">
                             <option value="">Toutes</option>
+                            <option value="actives">Actives (hors facturées et annulées)</option>
                             <option value="execution">En exécution</option>
                             <option value="post_facturation">Post-facturation</option>
                         </select>
@@ -1353,6 +1464,7 @@ require_once '../../includes/header.php';
                                 <tr>
                                     <th>N° commande</th>
                                     <th>Client</th>
+                                    <th>Contact</th>
                                     <th>Type</th>
                                     <th>Doc. client</th>
                                     <th>Bon de commande</th>
@@ -1404,7 +1516,7 @@ require_once '../../includes/header.php';
                     </div>
                     <div class="gderpi-vue-lc__table-wrap">
                         <table class="gderpi-vue-lc__table">
-                            <thead><tr><th>N°</th><th>Fournisseur</th><th>Objet</th><th>Statut</th><th>Règlement</th><th class="text-end">Total HT</th><th></th></tr></thead>
+                            <thead><tr><th>N°</th><th>Fournisseur</th><th>Contact</th><th>Objet</th><th>Statut</th><th>Règlement</th><th class="text-end">Total HT</th><th></th></tr></thead>
                             <tbody id="gderpi-achats-tbody"></tbody>
                         </table>
                     </div>
@@ -1427,7 +1539,7 @@ require_once '../../includes/header.php';
                     </div>
                     <div class="gderpi-vue-lc__table-wrap">
                         <table class="gderpi-vue-lc__table">
-                            <thead><tr><th>N° BL</th><th>Date</th><th>Client</th><th>N° commande</th><th>Objet</th><th></th></tr></thead>
+                            <thead><tr><th>N° BL</th><th>Date</th><th>Client</th><th>Contact</th><th>N° commande</th><th>Livré</th><th>Objet</th><th></th></tr></thead>
                             <tbody id="gderpi-bl-tbody"></tbody>
                         </table>
                     </div>
@@ -1445,17 +1557,18 @@ require_once '../../includes/header.php';
                     </div>
                     <div class="gderpi-vue-lc__list-header">Factures émises</div>
                     <div class="gderpi-vue-lc__toolbar">
-                        <input type="search" class="form-control form-control-sm" id="gderpi-facturation-search" placeholder="Rechercher…" style="max-width:220px;">
+                        <input type="search" class="form-control form-control-sm" id="gderpi-facturation-search" placeholder="N°, client, contact, tél…" style="max-width:240px;">
                         <select id="gderpi-facturation-filter-paye" class="form-control form-control-sm" style="max-width:160px;">
                             <option value="">Toutes</option>
                             <option value="0">Non payées</option>
+                            <option value="partiel">Partielles</option>
                             <option value="1">Payées</option>
                         </select>
                         <span class="gderpi-vue-lc__count" id="gderpi-facturation-count"></span>
                     </div>
                     <div class="gderpi-vue-lc__table-wrap">
                         <table class="gderpi-vue-lc__table gderpi-fact-table">
-                            <thead><tr><th>N° facture</th><th>Date</th><th>Client</th><th>N° commande</th><th>Doc. client</th><th>Bon de commande</th><th>Devis</th><th>Paiement</th><th class="text-end">Facturé TTC</th><th class="text-end">Reste dû</th><th></th></tr></thead>
+                            <thead><tr><th>N° facture</th><th>Date</th><th>Client</th><th>Contact</th><th>N° commande</th><th>Doc. client</th><th>Bon de commande</th><th>Devis</th><th>Paiement</th><th class="text-end">Facturé TTC</th><th class="text-end">Reste dû</th><th></th></tr></thead>
                             <tbody id="gderpi-facturation-tbody"></tbody>
                         </table>
                     </div>
@@ -1554,6 +1667,7 @@ require_once '../../includes/header.php';
                                             <?php if ($canWriteGderpi): ?>
                                             <button type="button" id="gderpi-cmd-client-contact-add" class="btn btn-outline btn-sm gderpi-devis-contact-add" disabled title="Ajouter un contact au client">+</button>
                                             <?php endif; ?>
+                                            <button type="button" id="gderpi-cmd-client-contact-detail" class="btn btn-outline btn-sm gderpi-contact-detail-btn" hidden>Détail</button>
                                         </div>
                                         <input type="hidden" id="gderpi-cmd-client-contact-nom" value="">
                                         <input type="hidden" id="gderpi-cmd-client-contact-fonction" value="">
@@ -1821,6 +1935,60 @@ require_once '../../includes/header.php';
                     <div class="gderpi-modal__footer">
                         <button type="button" class="btn btn-outline btn-sm" data-gderpi-modal-close>Annuler</button>
                         <button type="button" class="btn btn-primary btn-sm" id="gderpi-avoir-save">Émettre l'avoir</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="gderpi-paiements-modal" class="gderpi-modal gderpi-modal--lg" hidden>
+                <div class="gderpi-modal__backdrop" data-gderpi-modal-backdrop></div>
+                <div class="gderpi-modal__dialog" data-gderpi-modal-dialog>
+                    <div class="gderpi-modal__header">
+                        <strong class="gderpi-modal__title" id="gderpi-paiements-modal-title">Paiements</strong>
+                        <button type="button" class="btn btn-outline btn-sm gderpi-modal__close" data-gderpi-modal-close>Fermer</button>
+                    </div>
+                    <div class="gderpi-modal__body" data-gderpi-modal-body>
+                        <p class="text-muted small" id="gderpi-paiements-summary">Chargement…</p>
+                        <div class="gderpi-vue-lc__table-wrap mb-3">
+                            <table class="gderpi-vue-lc__table">
+                                <thead>
+                                    <tr>
+                                        <th>Date</th>
+                                        <th>Mode</th>
+                                        <th>Référence</th>
+                                        <th class="text-end">Montant TTC</th>
+                                        <th></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="gderpi-paiements-tbody"></tbody>
+                            </table>
+                        </div>
+                        <form id="gderpi-paiements-form" class="gderpi-form">
+                            <div class="gderpi-form-grid">
+                                <div class="gderpi-field">
+                                    <label class="gderpi-field__label" for="gderpi-paiement-date">Date</label>
+                                    <input id="gderpi-paiement-date" class="form-control" type="date" required>
+                                </div>
+                                <div class="gderpi-field">
+                                    <label class="gderpi-field__label" for="gderpi-paiement-montant">Montant TTC</label>
+                                    <input id="gderpi-paiement-montant" class="form-control" type="number" min="0.01" step="0.01" required>
+                                </div>
+                                <div class="gderpi-field">
+                                    <label class="gderpi-field__label" for="gderpi-paiement-mode">Mode</label>
+                                    <select id="gderpi-paiement-mode" class="form-control"></select>
+                                </div>
+                                <div class="gderpi-field">
+                                    <label class="gderpi-field__label" for="gderpi-paiement-reference">Référence</label>
+                                    <input id="gderpi-paiement-reference" class="form-control" type="text" placeholder="N° de virement, chèque…">
+                                </div>
+                                <div class="gderpi-field gderpi-field--full">
+                                    <label class="gderpi-field__label" for="gderpi-paiement-note">Note</label>
+                                    <input id="gderpi-paiement-note" class="form-control" type="text" placeholder="Acompte, solde…">
+                                </div>
+                            </div>
+                            <div class="gderpi-form-actions">
+                                <button type="submit" class="btn btn-primary btn-sm">Enregistrer le paiement</button>
+                            </div>
+                        </form>
                     </div>
                 </div>
             </div>
@@ -2472,6 +2640,7 @@ window.GDERPI_CONFIG = {
 };
 </script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/shared/escapeHtml.js"></script>
+<script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/shared/renderSuiviContact.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/shared/renderSuiviContact.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/shared/loadingFeedback.js"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/shared/showStatus.js"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/shared/handleSendEmailFeedback.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/shared/handleSendEmailFeedback.js') ?>"></script>
@@ -2508,8 +2677,10 @@ window.GDERPI_CONFIG = {
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/boutiques/bindBoutiqueConfig.js"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/boutiques/bindBoutiquesTab.js"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/shared/resolveArticleTarifClient.js"></script>
-<script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/articles/bindArticlesTab.js"></script>
+<script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/articles/bindArticlePlans.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/articles/bindArticlePlans.js') ?>"></script>
+<script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/articles/bindArticlesTab.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/articles/bindArticlesTab.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/devis/devisConditionsPaiementOptions.js"></script>
+<script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/devis/devisLivraisonMarge.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/devis/devisLivraisonMarge.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/clients/bindClientsTab.js"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/fournisseurs/bindFournisseursTab.js"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/devis/bindDevisTab.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/devis/bindDevisTab.js') ?>"></script>
@@ -2526,6 +2697,7 @@ window.GDERPI_CONFIG = {
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/achats/bindAchatsTab.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/achats/bindAchatsTab.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/facturation/bindFacturationModal.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/facturation/bindFacturationModal.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/facturation/bindAvoirModal.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/facturation/bindAvoirModal.js') ?>"></script>
+<script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/facturation/bindPaiementsModal.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/facturation/bindPaiementsModal.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/facturation/bindFacturationTab.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/facturation/bindFacturationTab.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/mail/bindSentEmailsTab.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/mail/bindSentEmailsTab.js') ?>"></script>
 <script src="<?= htmlspecialchars($gderpiAssetBase) ?>/assets/js/initGderpiApp.js?v=<?= (int)@filemtime(__DIR__ . '/../../../modules/gderpi/frontend/assets/js/initGderpiApp.js') ?>"></script>

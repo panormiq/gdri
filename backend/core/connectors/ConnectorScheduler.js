@@ -6,6 +6,7 @@
 const { ConnectorInstanceService } = require('./ConnectorInstanceService');
 const { ConnectorRuntime } = require('./ConnectorRuntime');
 const { findStartTriggerNodes } = require('../agent-flow/triggerMatch');
+const liveRuns = require('../agent-flow/liveRuns');
 
 const TICK_MS = 60 * 1000;
 
@@ -124,6 +125,10 @@ class ConnectorScheduler {
       accountRef: payload.accountRef
     });
     if (!starts.length) return;
+    if (liveRuns.isFlowLive(flow._id)) {
+      console.log(`  🔌 Agent [${flow.name}] déjà en cours — skip`);
+      return;
+    }
     for (const start of starts) {
       await executor.execute(flow, {
         triggerMode,

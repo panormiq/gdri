@@ -279,9 +279,14 @@ function getCatalogApplicationEntryUrl(array $service) {
         'banque' => 'pages/modules/banque.php',
         'gderpi' => 'pages/modules/gderpi.php',
         'pm' => 'pages/modules/pm.php',
+        'parc' => 'pages/modules/parc.php',
+        'parc-machines' => 'pages/modules/parc.php',
         'project-pm' => 'pages/modules/pm.php',
         'annuaire' => 'pages/modules/annuaire.php',
         'doc-hub' => 'pages/modules/doc-hub.php',
+        'iamail' => 'pages/modules/iamail.php',
+        'prospect' => 'pages/modules/prospect.php',
+        'voice' => 'pages/modules/voice.php',
         'media-studio' => 'pages/modules/media-studio.php',
         'studio-media' => 'pages/modules/media-studio.php',
         'facebook' => 'pages/modules/facebook.php',
@@ -297,13 +302,18 @@ function getCatalogApplicationEntryUrl(array $service) {
     if (strpos($name, 'ugap') !== false) return url('pages/modules/ugap.php');
     if (strpos($name, 'banque') !== false) return url('pages/modules/banque.php');
     if (strpos($name, 'gderpi') !== false) return url('pages/modules/gderpi.php');
+    if ($name === 'parc' || strpos($name, 'parc machine') !== false) return url('pages/modules/parc.php');
     if (strpos($name, 'annuaire') !== false) return url('pages/modules/annuaire.php');
+    if (strpos($name, 'prospect') !== false) return url('pages/modules/prospect.php');
+    if (strpos($name, 'notes vocales') !== false) return url('pages/modules/voice.php');
     if (strpos($name, 'doc-hub') !== false || strpos($name, 'dochub') !== false) return url('pages/modules/doc-hub.php');
+    if (strpos($name, 'iamail') !== false || strpos($name, 'ia mail') !== false) return url('pages/modules/iamail.php');
     if ((strpos($name, 'studio') !== false && strpos($name, 'média') !== false) || (strpos($name, 'media') !== false && strpos($name, 'studio') !== false)) {
         return url('pages/modules/media-studio.php');
     }
     if (strpos($name, 'facebook') !== false) return url('pages/modules/facebook.php');
     if (strpos($name, 'pm') !== false && strpos($name, 'gderpi') === false) return url('pages/modules/pm.php');
+    if (strpos($name, 'iamail') !== false || strpos($name, 'ia mail') !== false) return url('pages/modules/iamail.php');
     if (strpos($name, 'mail') !== false) return url('pages/modules/mail-config.php');
     if (strpos($name, 'document') !== false) return url('pages/modules/doc-template-v3/index.php');
 
@@ -582,14 +592,14 @@ function buildPlatformAgentHubItems() {
         [
             'id' => 'platform-prod-templates',
             'title' => 'Templates de production',
-            'description' => 'Mises en page Validation et prompts IA figés. Choisis selon la demande de l’agent.',
+            'description' => 'Pages, visualisation CRUD, validation et prompts IA figés. Choisis selon la demande de l’agent.',
             'icon' => '📄',
             'url' => url('pages/platform-agent-templates.php'),
         ],
         [
             'id' => 'platform-gdri-agents',
             'title' => 'Agents GDRI',
-            'description' => 'Agents système (Hook, Design page web…). Création et édition ici, pas dans la console entité.',
+            'description' => 'Agents système de la plateforme. Création et édition ici, pas dans la console entité.',
             'icon' => '▣',
             'url' => url('pages/platform-gdri-agents.php'),
         ],
@@ -795,6 +805,17 @@ function getMigratedApplicationDefinitions() {
             'url' => 'pages/modules/pm.php',
         ],
         [
+            'id' => 'parc',
+            'slugs' => ['parc', 'parc-machines'],
+            'keywords' => ['parc', 'parc machines', 'parc-machines'],
+            'legacyIds' => ['svc-parc', 'svc-parc-machines'],
+            'static' => true,
+            'title' => 'Parc',
+            'description' => 'Machines des clients et listes de pièces détachées.',
+            'icon' => '🛠️',
+            'url' => 'pages/modules/parc.php',
+        ],
+        [
             'id' => 'media-studio',
             'slugs' => ['media-studio', 'studio-media'],
             'keywords' => ['studio média', 'media studio', 'media center'],
@@ -862,6 +883,50 @@ function getMigratedApplicationDefinitions() {
             'description' => 'GED par projet — documents, tags, diffusion par liens sécurisés.',
             'icon' => '📁',
             'url' => 'pages/modules/doc-hub.php',
+        ],
+        [
+            'id' => 'affaire',
+            'slugs' => ['affaire'],
+            'keywords' => ['affaire', 'agent immo', 'dossier', 'multi-métier', 'multi-metier'],
+            'legacyIds' => ['svc-affaire', 'affaire-open'],
+            'static' => true,
+            'title' => 'Affaire',
+            'description' => 'Dossiers par métier. Agent immobilier : pièces selon le public, fiche visiteur depuis un texto.',
+            'icon' => '🗂️',
+            'url' => 'pages/modules/affaire.php',
+        ],
+        [
+            'id' => 'iamail',
+            'slugs' => ['iamail', 'ia-mail'],
+            'keywords' => ['iamail', 'ia mail', 'relance', 'notaire'],
+            'legacyIds' => ['svc-iamail', 'iamail-open'],
+            'static' => true,
+            'title' => 'IaMail',
+            'description' => 'Catégories, fiches de dossier et relances. Brouillon par mail ou dans la boîte.',
+            'icon' => '✉️',
+            'url' => 'pages/modules/iamail.php',
+        ],
+        [
+            'id' => 'prospect',
+            'slugs' => ['prospect'],
+            'keywords' => ['prospect', 'prospection', 'relation', 'offre'],
+            'legacyIds' => ['svc-prospect', 'prospect-open'],
+            'static' => true,
+            'title' => 'Relation',
+            'description' => 'Prospects, offres commerciales et notes de contact. Les dossiers restent dans DocHub.',
+            'icon' => '🎯',
+            'url' => 'pages/modules/prospect.php',
+        ],
+        [
+            'id' => 'voice',
+            'slugs' => ['voice', 'notes-vocales'],
+            'keywords' => ['voice', 'notes vocales', 'mémo', 'memo', 'réunion'],
+            'legacyIds' => ['svc-voice', 'voice-open'],
+            'static' => true,
+            'title' => 'Notes vocales',
+            'description' => 'Mémo dicté, ou réunion avec reconnaissance des voix.',
+            'icon' => '🎙️',
+            'url' => 'pages/modules/voice.php',
         ],
     ];
 }
@@ -1359,6 +1424,7 @@ function isGdriAppPage() {
         'pm.php',
         'doc-hub.php',
         'banque.php',
+        'prospect.php',
         'media-studio.php',
         'prompt.php',
     ];
@@ -1423,6 +1489,9 @@ function isGdriEntityConsolePage() {
     $consolePages = [
         'entity-applications.php',
         'entity-agents.php',
+        'user-projects.php',
+        'user-agent.php',
+        'user-workflows.php',
         'entity-agent-editor.php',
         'entity-connecteurs.php',
         'entity-structurel.php',
@@ -1461,6 +1530,9 @@ function isGdriUserSpacePage() {
         'modules.php',
         'applications.php',
         'user-agents.php',
+        'user-projects.php',
+        'user-agent.php',
+        'user-workflows.php',
         'user-agents-auto.php',
         'user-agents-assisted.php',
         'agent-human-review.php',
@@ -1536,6 +1608,9 @@ function gdriWorkspaceModeUrl($mode) {
  * Aligne le mode espace de travail sur la page courante.
  */
 function syncGdriWorkspaceModeFromPage() {
+    if (!empty($GLOBALS['gdri_keep_workspace_mode'])) {
+        return;
+    }
     if (!canAccessEntityConsole() && !canAccessPlatformConsole()) {
         if (isGdriUserSpacePage()) {
             $_SESSION['gdri_workspace_mode'] = 'user';
@@ -1563,7 +1638,7 @@ function syncGdriWorkspaceModeFromPage() {
     if ($basename === 'entity-agent-editor.php') {
         $space = strtolower(trim((string) ($_GET['space'] ?? '')));
         $return = strtolower(trim((string) ($_GET['return'] ?? '')));
-        if ($space === 'user' || in_array($return, ['auto', 'automatic', 'assisted'], true)) {
+        if ($space === 'user' || in_array($return, ['auto', 'automatic', 'assisted', 'agent'], true)) {
             $_SESSION['gdri_workspace_mode'] = 'user';
             return;
         }
@@ -1637,6 +1712,7 @@ function isGdriPlatformShellPage() {
         'admin-modules-mail.php',
         'admin-modules-backup.php',
         'user-activity.php',
+        'site-stats.php',
         'facebook-app-config.php',
         'ia-config.php',
     ];

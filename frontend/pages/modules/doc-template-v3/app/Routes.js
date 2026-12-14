@@ -1,23 +1,92 @@
-import CollectionListPage from '../collection/CollectionListPage.js';
-import CollectionElementListPage from '../collection/CollectionElementListPage.js';
-import CreateCollectionPage from '../collection/CollectionCreatePage.js';
-import CollectionElementManagePage from '../collection/CollectionElementManagePage.js';
+import CollectionListPage from '../collection/CollectionListPage.js?v=sat-join-3';
+import CollectionElementListPage from '../collection/CollectionElementListPage.js?v=sat-join-3';
+import CreateCollectionPage from '../collection/CollectionCreatePage.js?v=sat-join-4';
+import CollectionElementManagePage from '../collection/CollectionElementManagePage.js?v=sat-join-3';
 import HomePage from '../pages/HomePage.js';
 import DocumentListPage from '../document/DocumentListPage.js';
 import DocumentViewPage from '../document/DocumentViewPage.js';
 import DocumentCreatePage from '../document/DocumentCreatePage.js';
 import DocumentEditorPage from '../document/DocumentEditorPage.js';
-import TemplateListPage from '../template/TemplateListPage.js?v=tpl-kind-3';
-import TemplateCreatePage from '../template/TemplateCreatePage.js?v=tpl-loop-4';
-import TemplateHtmlPage from '../template/TemplateHtmlPage.js?v=tpl-kind-3';
-import TemplatePromptPage from '../template/TemplatePromptPage.js?v=tpl-loop-4';
-import TemplateBuilderPage from '../templateBuilder/TemplateBuilderPage.js?v=tpl-kind-3';
+import TemplateListPage from '../template/TemplateListPage.js?v=tpl-prospect-2';
+import TemplateCreatePage from '../template/TemplateCreatePage.js?v=tpl-app-html-1';
+import TemplateHtmlPage from '../template/TemplateHtmlPage.js?v=tpl-html-ed-69';
+import TemplatePromptPage from '../template/TemplatePromptPage.js?v=variable-1';
+import TemplateBuilderPage from '../templateBuilder/TemplateBuilderPage.js?v=tpl-html-builder-1';
 
-import { collectionApi } from '../shared/api/CollectionApi.js';
+import { collectionApi } from '../shared/api/CollectionApi.js?v=sat-join-3';
 import { collectionElementApi } from '../shared/api/CollectionElementApi.js';
+import { elementIdOf, parentElementIdOf, findSatelliteForParent } from '../collection/satelliteJoin.js?v=sat-join-3';
 import { templateApi } from '../shared/api/TemplateApi.js';
-import { normalizeTemplateKind, editorPath } from '../template/templateKinds.js?v=tpl-loop-4';
+import { normalizeTemplateKind, editorPath } from '../template/templateKinds.js?v=tpl-wys-1';
 import { canvasEditorUrl, canvasNamespaceForTemplate } from './canvasEditor.js';
+
+async function resolveCollection(collectionId) {
+  const wanted = elementIdOf({ _id: collectionId }) || String(collectionId || '').trim();
+  const byId = await collectionApi.getById(wanted);
+  if (byId.success && byId.data && (byId.data._id || byId.data.fields)) return byId;
+  const all = await collectionApi.getAll();
+  const list = (all.success && Array.isArray(all.data)) ? all.data : [];
+  const found = list.find((c) => {
+    const cid = elementIdOf(c);
+    return cid === wanted
+      || String(c.slug || '') === wanted
+      || String(c.name || '') === wanted;
+  });
+  if (found) return { success: true, data: found };
+  return byId;
+}
+
+async function loadCollectionWithTypes(collectionId) {
+  const typesRes = await collectionApi.getFieldTypes();
+  const collectionRes = await resolveCollection(collectionId);
+  if (!typesRes.success || !collectionRes.success) return null;
+  const types = typesRes.data;
+  const fields = (collectionRes.data.fields || []).map((field) => ({
+    ...field,
+    uiType: fieldUiType(field, types),
+  }));
+  return {
+    types,
+    collection: { ...collectionRes.data, fields },
+  };
+}
+
+async function loadParentContext(collection, types) {
+  const raw = collection && collection.satelliteParentId;
+  const parentId = raw && typeof raw === 'object' && raw.$oid ? String(raw.$oid) : String(raw || '');
+  if (!parentId || parentId === 'null' || parentId === 'undefined') {
+    return { parentCollection: null, parentElements: [] };
+  }
+  const parentRes = await resolveCollection(parentId);
+  if (!parentRes.success || !parentRes.data) {
+    return { parentCollection: null, parentElements: [] };
+  }
+  const parentFields = (parentRes.data.fields || []).map((field) => ({
+    ...field,
+    uiType: fieldUiType(field, types),
+  }));
+  const parentEls = await collectionElementApi.getByCollection(parentId);
+  return {
+    parentCollection: { ...parentRes.data, fields: parentFields },
+    parentElements: parentEls.success ? parentEls.data : [],
+  };
+}
+
+function findParentElement(parentElements, parentElementId) {
+  const id = String(parentElementId || '');
+  if (!id) return null;
+  return (parentElements || []).find((el) => elementIdOf(el) === id) || null;
+}
+
+function fieldUiType(field, types) {
+  const catalog = (types && types.types) || {};
+  if (field && field.uiType && catalog[field.uiType]) return field.uiType;
+  if (field && field.type && catalog[field.type]) return field.type;
+  const base = types && types.baseTypes && field && field.typeRef
+    ? types.baseTypes[field.typeRef]
+    : null;
+  return (base && base.uiType) || 'Texte';
+}
 
 function pageForTemplateKind(router, templateId, kind) {
   const k = normalizeTemplateKind(kind);
@@ -184,7 +253,7 @@ export default [
     component: async (router, params) => {
       const collectionId = params[0];
 
-      const res = await collectionApi.getById(collectionId);
+      const res = await resolveCollection(collectionId);
       const typesRes = await collectionApi.getFieldTypes();
 
       if (!res.success || !typesRes.success) {
@@ -197,7 +266,7 @@ export default [
       // Normalisation backend → builder
       const normalizedFields = (res.data.fields || []).map(field => ({
         ...field,
-        uiType: types.baseTypes[field.typeRef]?.uiType || 'Text',
+        uiType: fieldUiType(field, types),
       }));
 
       return new CreateCollectionPage(router, {
@@ -215,35 +284,22 @@ export default [
     regex: /^\/collections\/([^/]+)\/elements\/list$/,
     component: async (router, params) => {
       const collectionId = params[0];
-
-      const typesRes = await collectionApi.getFieldTypes();
-      if (!typesRes.success) {
-        router.outlet.innerHTML = '<h2>Types non trouvés</h2>';
-        return null;
-      }
-
-      const collectionRes = await collectionApi.getById(collectionId);
-      if (!collectionRes.success) {
+      const loaded = await loadCollectionWithTypes(collectionId);
+      if (!loaded) {
         router.outlet.innerHTML = '<h2>Collection non trouvée</h2>';
         return null;
       }
 
-      const baseTypes = typesRes.data.baseTypes;
-      const enrichedFields = (collectionRes.data.fields || []).map(field => ({
-        ...field,
-        uiType: baseTypes[field.typeRef]?.uiType || 'Text',
-      }));
-
       const elementsRes = await collectionElementApi.getByCollection(collectionId);
       const elements = elementsRes.success ? elementsRes.data : [];
+      const parent = await loadParentContext(loaded.collection, loaded.types);
 
       return new CollectionElementListPage(router, {
-        collection: {
-          ...collectionRes.data,
-          fields: enrichedFields,
-        },
+        collection: loaded.collection,
         elements,
-        types: typesRes.data,
+        types: loaded.types,
+        parentCollection: parent.parentCollection,
+        parentElements: parent.parentElements,
       });
     },
   },
@@ -256,114 +312,95 @@ export default [
     regex: /^\/collections\/([^/]+)\/elements\/?$/,
     component: async (router, params) => {
       const collectionId = params[0];
-
-      const typesRes = await collectionApi.getFieldTypes();
-      const collectionRes = await collectionApi.getById(collectionId);
-
-      if (!typesRes.success || !collectionRes.success) {
+      const loaded = await loadCollectionWithTypes(collectionId);
+      if (!loaded) {
         router.outlet.innerHTML = '<h2>Erreur de chargement</h2>';
         return null;
       }
 
-      const types = typesRes.data;
-      
-      // Normalisation backend → builder
-      const normalizedFields = (collectionRes.data.fields || []).map(field => ({
-        ...field,
-        uiType: types.baseTypes[field.typeRef]?.uiType || 'Texte',
-      }));
+      if (loaded.collection.satelliteParentId) {
+        router.navigate(`/collections/${collectionId}/elements/list`);
+        return null;
+      }
 
-      // Création : ne pas passer d'éléments (tableau vide)
       return new CollectionElementManagePage(router, {
-        collection: {
-          ...collectionRes.data,
-          fields: normalizedFields,
-        },
-        elements: [], // Tableau vide pour la création
-        types: typesRes.data,
+        collection: loaded.collection,
+        elements: [],
+        types: loaded.types,
       });
     },
   },
-{
-  regex: /^\/collections\/([^/]+)\/elements\/([^/]+)\/?$/,
-  component: async (router, params) => {
-    const collectionId = params[0];
-    const elementId = params[1];
-    console.log("on passe apr ici")
-    // Charger types
-    const typesRes = await collectionApi.getFieldTypes();
-    if (!typesRes.success) {
-      router.outlet.innerHTML = '<h2>Types non trouvés</h2>';
-      return null;
-    }
+  {
+    regex: /^\/collections\/([^/]+)\/elements\/for\/([^/]+)\/?$/,
+    component: async (router, params) => {
+      const collectionId = params[0];
+      const parentElementId = params[1];
+      const loaded = await loadCollectionWithTypes(collectionId);
+      if (!loaded) {
+        router.outlet.innerHTML = '<h2>Erreur de chargement</h2>';
+        return null;
+      }
 
-    // Charger collection
-    const collectionRes = await collectionApi.getById(collectionId);
-    if (!collectionRes.success) {
-      router.outlet.innerHTML = '<h2>Collection non trouvée</h2>';
-      return null;
-    }
+      const elementsRes = await collectionElementApi.getByCollection(collectionId);
+      const elements = elementsRes.success ? elementsRes.data : [];
+      const existing = findSatelliteForParent(elements, parentElementId);
+      if (existing) {
+        router.navigate(`/collections/${collectionId}/elements/${elementIdOf(existing)}`);
+        return null;
+      }
 
-    // Charger éléments
-    const elementsRes = await collectionElementApi.getByCollection(collectionId);
-    
-    console.log('🔍 Recherche d\'élément:', {
-      elementId,
-      elementIdType: typeof elementId,
-      elementIdLength: elementId?.length,
-      elementsCount: elementsRes.success ? elementsRes.data.length : 0,
-      availableIds: elementsRes.success ? elementsRes.data.map(e => ({
-        id: String(e._id),
-        type: typeof e._id,
-        length: String(e._id).length
-      })) : []
-    });
-    
-    // Comparer les IDs en convertissant en string pour éviter les problèmes de type
-    const element = elementsRes.success 
-      ? elementsRes.data.find(e => {
-          const eId = String(e._id);
-          const searchId = String(elementId);
-          const match = eId === searchId;
-          if (match) {
-            console.log('✅ Match trouvé:', { eId, searchId, element: e });
-          }
-          return match;
-        })
-      : null;
+      const parent = await loadParentContext(loaded.collection, loaded.types);
+      const parentElement = findParentElement(parent.parentElements, parentElementId);
+      if (!parentElement) {
+        router.outlet.innerHTML = '<h2>Entrée parente introuvable</h2>';
+        return null;
+      }
 
-    if (!element) {
-      console.error('❌ Élément non trouvé:', {
-        elementId,
-        elementIdType: typeof elementId,
-        availableIds: elementsRes.success ? elementsRes.data.map(e => String(e._id)) : [],
-        elementsCount: elementsRes.success ? elementsRes.data.length : 0,
-        allElements: elementsRes.success ? elementsRes.data : []
+      return new CollectionElementManagePage(router, {
+        collection: loaded.collection,
+        elements: [],
+        types: loaded.types,
+        parentCollection: parent.parentCollection,
+        parentElement,
+        parentElementId,
       });
-      router.outlet.innerHTML = '<h2>Élément non trouvé</h2>';
-      return null;
-    }
-    
-    console.log("✅ Élément trouvé pour édition:", element);
-    
-    const types = typesRes.data;
-    
-    // Normalisation backend → builder
-    const normalizedFields = (collectionRes.data.fields || []).map(field => ({
-      ...field,
-      uiType: types.baseTypes[field.typeRef]?.uiType || 'Texte',
-    }));
-
-    return new CollectionElementManagePage(router, {
-      collection: {
-        ...collectionRes.data,
-        fields: normalizedFields,
-      },
-      elements: [element],  // on fournit l'élément à éditer
-      types: typesRes.data,
-    });
+    },
   },
-},
+  {
+    regex: /^\/collections\/([^/]+)\/elements\/([^/]+)\/?$/,
+    component: async (router, params) => {
+      const collectionId = params[0];
+      const elementId = params[1];
+      const loaded = await loadCollectionWithTypes(collectionId);
+      if (!loaded) {
+        router.outlet.innerHTML = '<h2>Collection non trouvée</h2>';
+        return null;
+      }
+
+      const elementsRes = await collectionElementApi.getByCollection(collectionId);
+      const element = elementsRes.success
+        ? elementsRes.data.find((e) => elementIdOf(e) === String(elementId))
+        : null;
+
+      if (!element) {
+        router.outlet.innerHTML = '<h2>Élément non trouvé</h2>';
+        return null;
+      }
+
+      const parent = await loadParentContext(loaded.collection, loaded.types);
+      const parentElementId = parentElementIdOf(element);
+      const parentElement = findParentElement(parent.parentElements, parentElementId);
+
+      return new CollectionElementManagePage(router, {
+        collection: loaded.collection,
+        elements: [element],
+        types: loaded.types,
+        parentCollection: parent.parentCollection,
+        parentElement,
+        parentElementId: parentElementId || undefined,
+      });
+    },
+  },
 
   /* =====================================================
      REDIRECTION /collections/:id → /elements/list

@@ -1,9 +1,9 @@
 // middleware/entreprise/access/checkEntrepriseAccess.js
-// Adapté pour GDRI : utilise req.user.entrepriseId au lieu de req.user.currentEntrepriseId
+// La DB entreprise est déjà choisie par useCurrentEntrepriseDb.
+// Ne pas comparer req.params.id (id collection/template/document) à l'entreprise.
 
 const checkEntrepriseAccess = async (req, res, next) => {
   try {
-    const entrepriseId = req.params.id;
     const user = req.user;
 
     if (!user) {
@@ -13,30 +13,19 @@ const checkEntrepriseAccess = async (req, res, next) => {
       });
     }
 
-    if (!entrepriseId) {
-      return res.status(400).json({
-        success: false,
-        error: 'entrepriseId requis dans l\'URL'
-      });
-    }
-
-    // ✅ ADAPTÉ POUR GDRI : Superadmin GDRI → accès total
-    // Dans GDRI, le rôle peut être 'ADMIN_GDRI' ou 'superadmin'
     if (user.role === 'ADMIN_GDRI' || user.role === 'superadmin') {
       return next();
     }
 
-    // ✅ ADAPTÉ POUR GDRI : Vérifier que l'entrepriseId correspond à celle de l'utilisateur
-    // Dans GDRI, l'utilisateur a un seul entrepriseId directement
-    if (user.entrepriseId && user.entrepriseId.toString() === entrepriseId.toString()) {
-      return next();
+    const entrepriseId = req.entrepriseId || user.currentEntrepriseId || user.entrepriseId;
+    if (!entrepriseId) {
+      return res.status(400).json({
+        success: false,
+        error: 'Aucune entreprise active'
+      });
     }
 
-    return res.status(403).json({
-      success: false,
-      error: 'Vous devez être administrateur de cette entreprise pour effectuer cette action'
-    });
-
+    return next();
   } catch (error) {
     console.error('❌ checkEntrepriseAccess error:', error);
     return res.status(500).json({

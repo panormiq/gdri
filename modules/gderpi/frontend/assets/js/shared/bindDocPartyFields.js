@@ -164,6 +164,7 @@
         'contact-email': c.contactEmail || '',
         'contact-tel': c.contactTelephone || ''
       });
+      global.GderpiSuiviContact?.syncDetailButton?.(el('contact-detail'), c);
     }
 
     function setEmetteurFields(fields) {

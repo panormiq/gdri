@@ -1,0 +1,291 @@
+.iamail-toolbar {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  margin-bottom: 1.25rem;
+}
+
+.iamail-toolbar input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 0.9rem;
+  font-size: 1rem;
+  color: #18181b;
+  background: #fff;
+  border: 1px solid #d4d4d8;
+  border-radius: 10px;
+  box-sizing: border-box;
+}
+
+.iamail-toolbar input:focus {
+  outline: 2px solid #c7d2fe;
+  border-color: #4f46e5;
+}
+
+.iamail-toolbar button,
+.iamail-modal__actions button[type="submit"] {
+  height: 44px;
+  padding: 0 1.1rem;
+  border: 0;
+  border-radius: 10px;
+  background: #4f46e5;
+  color: #fff;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.iamail-toolbar button:hover,
+.iamail-modal__actions button[type="submit"]:hover {
+  background: #4338ca;
+}
+
+.iamail-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+}
+
+.iamail-modal[hidden] {
+  display: none;
+}
+
+.iamail-modal__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(24, 24, 27, 0.45);
+}
+
+.iamail-modal__panel {
+  position: relative;
+  width: min(440px, 100%);
+  padding: 1.35rem 1.4rem 1.2rem;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.18);
+}
+
+.iamail-modal__panel h2 {
+  margin: 0 0 1rem;
+  font-size: 1.25rem;
+}
+
+.iamail-modal__panel label {
+  display: block;
+  margin-bottom: 0.4rem;
+  font-weight: 600;
+}
+
+.iamail-modal__panel input {
+  width: 100%;
+  height: 44px;
+  padding: 0 0.9rem;
+  font-size: 1rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 10px;
+  box-sizing: border-box;
+}
+
+.iamail-modal__panel input:focus {
+  outline: 2px solid #c7d2fe;
+  border-color: #4f46e5;
+}
+
+.iamail-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 1rem;
+}
+
+.iamail-modal__actions button[type="button"] {
+  height: 44px;
+  padding: 0 1rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.iamail-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 1rem;
+}
+
+.iamail-cat {
+  position: relative;
+  min-height: 112px;
+  background: #fff;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+}
+
+.iamail-cat__open {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.35rem;
+  width: 100%;
+  min-height: 112px;
+  padding: 1.25rem 2.75rem 1.25rem 1.35rem;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.iamail-cat__delete {
+  position: absolute;
+  top: 0.65rem;
+  right: 0.65rem;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #71717a;
+  font-size: 1.35rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.iamail-cat__delete:hover {
+  background: #fee2e2;
+  color: #9f1239;
+}
+
+.iamail-cat:hover {
+  border-color: #a5b4fc;
+}
+
+.iamail-cat__name {
+  font-size: 1.2rem;
+  font-weight: 600;
+  color: #18181b;
+}
+
+.iamail-cat__meta {
+  font-size: 0.95rem;
+  color: #52525b;
+}
+
+.iamail-empty {
+  grid-column: 1 / -1;
+  padding: 2rem 1.25rem;
+  text-align: center;
+  color: #52525b;
+  background: #fafafa;
+  border: 1px dashed #d4d4d8;
+  border-radius: 12px;
+}
+
+.iamail-back {
+  margin-bottom: 1rem;
+}
+
+.iamail-card {
+  background: #fff;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  padding: 1rem;
+  margin-bottom: 1rem;
+}
+
+.iamail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.iamail-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: end;
+}
+
+.iamail-row .form-control {
+  flex: 1 1 140px;
+}
+
+.iamail-list {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+}
+
+.iamail-list button,
+.iamail-inline {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 0.45rem 0.5rem;
+  cursor: pointer;
+}
+
+.iamail-list button.is-active,
+.iamail-inline.is-active {
+  background: #eef2ff;
+}
+
+.iamail-status {
+  min-height: 1.25rem;
+  margin: 0 0 0.75rem;
+}
+
+.iamail-status.is-error {
+  color: #9f1239;
+}
+
+.iamail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.iamail-piece {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid #f4f4f5;
+}
+
+.iamail-draft {
+  white-space: pre-wrap;
+  background: #fafafa;
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin-top: 0.5rem;
+}
+
+.iamail-help {
+  color: #52525b;
+  font-size: 0.92rem;
+}
+
+@media (max-width: 640px) {
+  .iamail-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .iamail-toolbar button {
+    width: 100%;
+  }
+
+  .iamail-grid {
+    grid-template-columns: 1fr;
+  }
+}

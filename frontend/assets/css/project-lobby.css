@@ -1,0 +1,299 @@
+.project-lobby-layout {
+  grid-template-columns: 240px minmax(0, 1fr) 240px;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.project-lobby-stage.is-empty [data-lobby-live] {
+  display: none !important;
+}
+
+.project-mode-bar {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  background: #0b141a;
+  border-bottom: 1px solid #1f2937;
+}
+
+.project-lobby-stage .project-stage-columns {
+  align-items: stretch;
+  justify-content: flex-start;
+}
+
+.project-lobby-stage .project-stage-columns.is-scroll {
+  overflow-x: scroll;
+  scrollbar-width: thin;
+  scrollbar-color: #475569 transparent;
+}
+
+.project-lobby-stage .project-stage-col,
+.project-lobby-stage .project-stage-col.is-focus {
+  flex: 1 1 720px;
+  width: auto;
+  min-width: 260px;
+  max-width: 720px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+}
+
+.project-lobby-stage .project-stage-col.is-dragging {
+  opacity: 0.4;
+}
+
+.project-lobby-stage .project-stage-col.is-drop {
+  outline: 2px solid #25d366;
+  outline-offset: -2px;
+}
+
+.project-lobby-drag {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  cursor: grab;
+}
+
+.project-lobby-drag::before {
+  content: "⋮⋮";
+  letter-spacing: -3px;
+  font-size: 0.85rem;
+}
+
+.project-lobby-drag:active {
+  cursor: grabbing;
+}
+
+.project-lobby-stage .project-stage-col.is-compact .project-mode-bar,
+.project-lobby-stage .project-stage-col.is-compact .project-stage-subs {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #475569 transparent;
+}
+
+.project-lobby-stage .project-stage-columns.is-scroll::-webkit-scrollbar,
+.project-lobby-stage .project-stage-col.is-compact .project-stage-subs::-webkit-scrollbar,
+.project-lobby-stage .project-stage-col.is-compact .project-mode-bar::-webkit-scrollbar {
+  height: 8px;
+}
+
+.project-lobby-stage .project-stage-columns.is-scroll::-webkit-scrollbar-thumb,
+.project-lobby-stage .project-stage-col.is-compact .project-stage-subs::-webkit-scrollbar-thumb,
+.project-lobby-stage .project-stage-col.is-compact .project-mode-bar::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: #475569;
+}
+
+.project-stage-col-head button[data-lobby-focus] {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.project-stage-col-head button[data-lobby-focus] span {
+  color: #94a3b8;
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.project-stage-col-head button[data-lobby-focus] strong {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-stage-col .project-mode-bar {
+  padding: 8px 8px 0;
+  overflow-x: auto;
+}
+
+.project-mode-bar span,
+.project-mode-bar a {
+  border: 1px solid #1f2937;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: #111827;
+  color: #e2e8f0;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 0.82rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.project-mode-bar .is-selected {
+  border-color: #0e9cef;
+  background: #020617;
+}
+
+.project-mode-bar a[aria-disabled='true'] {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.project-llm-current[data-lobby-role] {
+  cursor: default;
+}
+
+.project-stage-subs button[data-lobby-tab] {
+  overflow: hidden;
+  max-width: 160px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: #e2e8f0;
+  cursor: pointer;
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-stage-subs .project-editor-ghost {
+  margin: 0 0 6px 6px;
+  padding: 4px 8px;
+}
+
+.project-chat-glass {
+  display: inline-block;
+  margin-right: 6px;
+  font-size: 1.05rem;
+  line-height: 1;
+  vertical-align: -2px;
+  animation: project-chat-sand 1s ease-in-out infinite;
+}
+
+.project-chat-glass::before {
+  content: "⏳";
+}
+
+@keyframes project-chat-sand {
+  0%, 35% { transform: rotate(0deg); }
+  50%, 85% { transform: rotate(180deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.project-editor-talk .project-code-card .project-talk-archive {
+  opacity: 1;
+}
+
+.project-lobby-project {
+  position: relative;
+}
+
+.project-lobby-project .project-code-file {
+  padding-right: 40px;
+}
+
+.project-lobby-project .project-lobby-trash {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  opacity: 1;
+}
+
+.project-lobby-trash:hover {
+  color: #f87171;
+}
+
+.project-stage-x.project-lobby-trash {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.project-lobby-trash svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.project-lobby-peek {
+  margin: 0;
+  padding: 12px;
+  color: #94a3b8;
+  font-size: 0.82rem;
+}
+
+a.project-code-file {
+  text-decoration: none;
+}
+
+.project-lobby-side-head .project-mode-bar {
+  margin: 0 0 12px;
+  padding: 0;
+  background: transparent;
+  border-bottom: 0;
+}
+
+.project-lobby-side-head .project-mode-bar button {
+  border: 1px solid #1f2937;
+  border-radius: 8px;
+  background: #111827;
+  color: #e2e8f0;
+  padding: 6px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.project-lobby-side-head .project-mode-bar button.is-selected {
+  border-color: #0e9cef;
+  background: #020617;
+}
+
+.project-editor-contract .project-code-empty {
+  margin: 0;
+}
+
+.project-editor-contract .agent-run-status {
+  display: flex;
+  max-width: 100%;
+  margin: 0 0 10px;
+  white-space: normal;
+}
+
+.project-editor-contract .agent-canvas-wrap {
+  height: min(520px, 70vh);
+  border: 1px solid #1f2937;
+  border-radius: 12px;
+}
+
+.project-editor-contract .agent-canvas {
+  min-width: 220px;
+  min-height: 100%;
+}
+
+.project-editor-contract a.agent-node {
+  text-decoration: none;
+  color: inherit;
+}
+
+@media (max-width: 960px) {
+  .project-lobby-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(160px, 28%) minmax(0, 1fr) minmax(140px, 24%);
+  }
+}

@@ -1,6 +1,6 @@
 import Page from '../shared/components/page/Page.js';
 import { templateApi } from '../shared/api/TemplateApi.js';
-import { TEMPLATE_KINDS, DEFAULT_PROMPT_CONTENT, DEFAULT_PROMPT_COLLECTION, editorPath } from './templateKinds.js?v=tpl-loop-4';
+import { TEMPLATE_KINDS, DEFAULT_PROMPT_CONTENT, DEFAULT_PROMPT_COLLECTION, editorPath } from './templateKinds.js?v=tpl-app-html-1';
 import { emptyPromptConfig } from './promptPresets.js?v=tpl-loop-4';
 import { canvasEditorUrl, canvasNamespaceForTemplate, templateIdOf } from '../app/canvasEditor.js';
 

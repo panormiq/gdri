@@ -61,7 +61,9 @@ function renderBonLivraisonHtml(context) {
   return `<!DOCTYPE html>
 <html lang="fr"><head><meta charset="UTF-8"><title>BL ${esc(b.numero || '')}</title>
 <style>
-@page { size: A4; margin: 10mm 12mm 18mm 12mm; }
+@page { size: A4; margin: 12mm 12mm 28mm 12mm; }
+table.lines thead { display: table-header-group; }
+table.lines tr { break-inside: avoid; page-break-inside: avoid; }
 body { margin:0; padding:12px; font-family:Segoe UI,system-ui,sans-serif; font-size:13px; color:#1e293b; background:#f1f5f9; }
 .doc { max-width:210mm; margin:0 auto; background:#fff; padding:8mm 14mm 18mm; box-shadow:0 4px 24px rgba(15,23,42,.08); }
 .hdr { display:grid; grid-template-columns:1fr 1fr; gap:16px 24px; border-bottom:2px solid #047857; padding-bottom:12px; margin-bottom:16px; }

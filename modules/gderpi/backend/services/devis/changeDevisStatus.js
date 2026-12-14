@@ -65,6 +65,26 @@ async function changeDevisStatus(db, entrepriseId, devisId, newStatus, extra = {
     await notifyPmFromDevis(db, entrepriseId, entry);
   } catch (_) {}
 
+  if (statut === 'envoye') {
+    try {
+      const { noteClientEvent } = require('../../../../prospect/backend/services/noteClientEvent');
+      await noteClientEvent(db, entrepriseId, {
+        clientId: entry.clientId,
+        email: entry.contactEmail,
+        contactNom: entry.contactNom,
+        clientNom: entry.documentClient || entry.contactNom || '',
+        kind: 'devis',
+        titre: 'Devis ' + (entry.numero || entry.id || ''),
+        resume: 'Devis ' + (entry.numero || '') + ' marqué envoyé',
+        source: 'gderpi',
+        sourceId: 'devis-statut:' + String(entry.id || devisId),
+        statut: 'envoye'
+      });
+    } catch (error) {
+      console.warn('Relation devis marqué envoyé:', error.message || error);
+    }
+  }
+
   return entry;
 }
 

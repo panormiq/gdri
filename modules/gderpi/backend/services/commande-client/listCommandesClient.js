@@ -171,7 +171,11 @@ async function listCommandesClient(db, entrepriseId, opts = {}) {
 
   } else if (opts.facturation === true && opts.payee === '0') {
 
-    entries = entries.filter((c) => !c.facturePayee && !c.soldeeParAvoir && (Number(c.resteDuTtc) || 0) > 0.0001);
+    entries = entries.filter((c) => !c.facturePayee && !c.soldeeParAvoir && c.statutPaiement !== 'partiellement_payee' && (Number(c.resteAPayerTtc != null ? c.resteAPayerTtc : c.resteDuTtc) || 0) > 0.0001);
+
+  } else if (opts.facturation === true && opts.payee === 'partiel') {
+
+    entries = entries.filter((c) => c.statutPaiement === 'partiellement_payee');
 
   }
 
@@ -181,7 +185,7 @@ async function listCommandesClient(db, entrepriseId, opts = {}) {
 
     entries = entries.filter((c) => {
 
-      const hay = [c.numero, c.objet, c.factureNumero, c.clientId, c.documentClient, c.referenceClient, c.devisNumero, c.contactNom].join(' ').toLowerCase();
+      const hay = [c.numero, c.objet, c.factureNumero, c.clientId, c.documentClient, c.referenceClient, c.devisNumero, c.contactNom, c.contactTelephone, c.contactEmail].join(' ').toLowerCase();
 
       return hay.includes(q);
 

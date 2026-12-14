@@ -1,0 +1,6 @@
+{
+  "model": "large-v3",
+  "language": "fr",
+  "speakerThreshold": 0.72,
+  "maxUploadMb": 250
+}

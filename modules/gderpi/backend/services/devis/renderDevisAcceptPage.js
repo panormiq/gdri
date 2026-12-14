@@ -36,6 +36,7 @@ function renderLineRow(line, index) {
         <input type="hidden" name="lignes[${index}][id]" value="${esc(line.id)}">
       </td>
       <td class="gderpi-order-pu">${esc(prix)}</td>
+      <td class="gderpi-order-tva">${esc(String(tauxTva).replace('.', ','))} %</td>
       <td class="gderpi-order-qty">
         <input type="number" name="lignes[${index}][quantite]" value="${esc(qty)}" min="0" step="any" class="gderpi-qty-input" aria-label="Quantité">
       </td>
@@ -79,6 +80,7 @@ function renderOrderForm({ devis, boutique, acceptActionUrl, errorMessage }) {
                 <th>Réf.</th>
                 <th>Article</th>
                 <th>PU HT</th>
+                <th>TVA</th>
                 <th>Qté</th>
                 <th>Montant HT</th>
                 <th></th>
@@ -90,7 +92,7 @@ function renderOrderForm({ devis, boutique, acceptActionUrl, errorMessage }) {
 
         <div class="gderpi-order-totals">
           <div class="gderpi-order-total-row"><span>Total HT</span><strong id="gderpi-total-ht">—</strong></div>
-          <div class="gderpi-order-total-row"><span>TVA</span><strong id="gderpi-total-tva">—</strong></div>
+          <div id="gderpi-tva-rows"></div>
           <div class="gderpi-order-total-row gderpi-order-total-row--ttc"><span>Total TTC</span><strong id="gderpi-total-ttc">${esc(initialTtc)}</strong></div>
           <p class="gderpi-accept-meta gderpi-order-total-hint">Montant devis initial : ${esc(initialTtc)} TTC</p>
         </div>
@@ -197,10 +199,18 @@ function wrapPage(devis, content, withScript) {
     totalTva = Math.round(totalTva * 100) / 100;
     const totalTtc = Math.round((totalHt + totalTva) * 100) / 100;
     const htEl = document.getElementById('gderpi-total-ht');
-    const tvaEl = document.getElementById('gderpi-total-tva');
+    const tvaHost = document.getElementById('gderpi-tva-rows');
     const ttcEl = document.getElementById('gderpi-total-ttc');
     if (htEl) htEl.textContent = fmt(totalHt);
-    if (tvaEl) tvaEl.textContent = fmt(totalTva);
+    if (tvaHost) {
+      const keys = Object.keys(tvaBuckets).sort(function (a, b) { return Number(b) - Number(a); });
+      tvaHost.innerHTML = keys.map(function (k) {
+        const base = Math.round(tvaBuckets[k] * 100) / 100;
+        const montant = Math.round(base * Number(k) / 100 * 100) / 100;
+        const tauxLabel = String(Number(k)).replace('.', ',');
+        return '<div class="gderpi-order-total-row"><span>TVA ' + tauxLabel + ' %</span><strong>' + fmt(montant) + '</strong></div>';
+      }).join('');
+    }
     if (ttcEl) ttcEl.textContent = fmt(totalTtc);
     const activeRows = document.querySelectorAll('.gderpi-order-line:not(.gderpi-order-line--removed)').length;
     const submitBtn = document.getElementById('gderpi-submit-btn');

@@ -160,7 +160,7 @@ export default class TemplateBuilderPage extends Page {
     if (response.success && response.data) {
       this.template = response.data;
       const kind = normalizeTemplateKind(this.template);
-      if (kind !== 'word') {
+      if (kind !== 'word' && kind !== 'html') {
         this._redirected = true;
         if (kind === 'canvas') {
           window.location.href = canvasEditorUrl({
@@ -171,8 +171,8 @@ export default class TemplateBuilderPage extends Page {
         }
         return;
       }
-      this.template.kind = 'word';
-      this.kind = 'word';
+      this.template.kind = kind;
+      this.kind = kind;
       console.log('✅ Template chargé depuis la base de données:', {
         id: this.template._id,
         name: this.template.name,
@@ -939,7 +939,7 @@ export default class TemplateBuilderPage extends Page {
         
         // Refactoriser avant sauvegarde
         const refactoredTemplate = this.refactorTemplate(this.template);
-        refactoredTemplate.kind = 'word';
+        refactoredTemplate.kind = this.kind === 'html' ? 'html' : 'word';
         
         const { templateApi } = await import('../shared/api/TemplateApi.js');
         const createResponse = await templateApi.create(refactoredTemplate);
@@ -1008,7 +1008,7 @@ export default class TemplateBuilderPage extends Page {
       
       // Refactoriser avant sauvegarde
       const refactoredTemplate = this.refactorTemplate(this.template);
-      refactoredTemplate.kind = 'word';
+      refactoredTemplate.kind = this.kind === 'html' ? 'html' : 'word';
       
       const { templateApi } = await import('../shared/api/TemplateApi.js');
       const response = await templateApi.update(this.templateId, refactoredTemplate);

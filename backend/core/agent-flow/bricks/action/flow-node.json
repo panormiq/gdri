@@ -1,24 +1,32 @@
 {
   "id": "action",
   "name": "Action",
-  "version": "4.1.0",
+  "version": "4.2.1",
   "family": "action",
   "category": "action",
   "kind": "action",
   "visibility": "orchestrator-only",
-  "description": "Champs à préparer pour la suite (IA, mail…), ou accrocher une page déjà dessinée dans le flux.",
-  "palette": {
-    "children": [
-      {
-        "id": "hook",
-        "name": "Hook",
-        "iconEmoji": "🪝",
-        "description": "Chaîne éditeur (choix du hook) reliée à la chaîne exécution (ajouter le hook au flux).",
-        "place": "insertable",
-        "templateId": "agent-hook",
-        "hookSurface": "palette"
-      }
+  "description": "Quoi : prépare les champs du flux, y compris des tableaux (source amont, colonnes, séparer, unique, where).",
+  "roleContract": {
+    "version": "1.0.0",
+    "purpose": "Quoi : préparer les champs métier écrits dans le flux.",
+    "does": [
+      "Déclare et remplit des champs, y compris des tableaux projetés (source amont, colonnes, séparer, unique, where source = cible).",
+      "Copie / surcharge un objet amont ; le prompt n’est qu’un champ possible.",
+      "Accroche un hook insertable."
+    ],
+    "doesNot": [
+      "N’exécute pas le modèle IA (bloc IA).",
+      "N’affiche pas (Visualisation) et ne décide pas le comment/quand (Validation).",
+      "N’émet pas vers un connecteur sortant (Sortie)."
+    ],
+    "constraints": [
+      "Couche « quoi » (layerRoles) : pas d’UI, pas d’envoi.",
+      "Contrat de champs = zone-contracts / action-contracts, pas un 2e graphe de config."
     ]
+  },
+  "palette": {
+    "children": []
   },
   "canvas": {
     "iconEmoji": "⚙",
@@ -59,6 +67,16 @@
             "title": "Copier un objet du flux",
             "description": "Objet amont (ex. mail.item). Tous les champs sont préremplis ; tu peux en surcharger n’importe lequel.",
             "default": ""
+          },
+          "choiceMode": {
+            "type": "string",
+            "title": "Type",
+            "enum": ["manual", "choice"],
+            "enumLabels": {
+              "manual": "Manuel — taper / préparer les champs",
+              "choice": "Choix — une source du flux, une valeur enregistrée"
+            },
+            "default": "manual"
           }
         }
       },

@@ -8,9 +8,26 @@ const { normalizeActionConfig } = require('../actionContracts');
 const { getPreset } = require('../intentionPresets');
 const { normalizeIntentions } = require('../resolveIntentionInputs');
 const { ensurePresetCollection } = require('../presetCollections');
-const { asDataTable, emptyDataTable, looksLikeIntentionList } = require('../dataTable');
-const { writeCollectionOutput } = require('../collectionWrite');
+const { asDataTable, emptyDataTable, looksLikeIntentionList, rowsFromComposeResult } = require('../dataTable');
+const { writeCollectionOutput, filterCollectionRows, resolveCollectionMatchValue, resolveJsonCollectionRef, mergeIncomingWriteMap, runningWriteAction } = require('../collectionWrite');
+const { attachOutputFunctions, applyResolvedOutputFunction } = require('../outputContracts');
 const { allOutgoingIds } = require('../flowGraph');
+const {
+  isConfigSurface,
+  hasValidationHow,
+  normalizeFieldType,
+  normalizeCommitWhen,
+  configTabFromFlow,
+  readSelectedValues
+} = require('../layerRoles');
+const { isChoiceAction, applyChoiceToResult, applyChildChoices } = require('../actionChoice');
+const {
+  parentIdOf,
+  collectionIdOf,
+  mergeCollectionFields,
+  joinSatelliteElements
+} = require('../../collection-contract/satelliteParent');
+const { sortCollectionRows } = require('../../collection-contract/collectionOrder');
 
 const FAMILIES = new Set(['trigger', 'data', 'condition', 'loop', 'action', 'ia', 'visualization', 'validation', 'output']);
 
@@ -44,16 +61,19 @@ async function dispatchFamily(executor, step, context, flow, extras = {}) {
       }
       return runAction(executor, flow, config, context, extras);
     case 'ia':
-      return runIa(executor, flow, config, context);
+      return runIa(executor, flow, config, context, extras);
     case 'visualization':
       return runVisualization(executor, flow, config, context, extras);
     case 'validation':
       if (config.subFlowId || config.subTemplateId) {
         return runSubAgent(executor, flow, config, context, extras);
       }
+      if (hasValidationHow(config)) {
+        return runValidationHow(config, context);
+      }
       return executor.runHumanDocReview(flow, config, context, extras);
     case 'output':
-      return runOutput(executor, flow, config, context);
+      return runOutput(executor, flow, config, context, extras);
     default:
       throw new Error(`Famille inconnue : ${family}`);
   }
@@ -70,7 +90,10 @@ function runTrigger(context, config) {
     message: context.message,
     blockEvent: payload.blockEvent || null,
     blockId: payload.blockId || '',
-    hookSurface: payload.hookSurface || ''
+    hookSurface: payload.hookSurface || payload.executionSurface || '',
+    openScope: payload.openScope || config.openScope || '',
+    openTarget: payload.openTarget || config.openTarget || '',
+    buttonTarget: payload.buttonTarget || config.buttonTarget || ''
   };
 }
 
@@ -78,8 +101,30 @@ const VIZ_SELECT_LABELS = {
   modal: 'Modal (run)',
   panel: 'Panneau droit',
   tab: 'Onglet dédié',
-  config: 'Onglet Configuration'
+  config: 'Onglet Configuration',
+  configuration: 'Onglet Configuration',
+  app: 'App (page layout)',
+  menu: 'Barre de menu',
+  nav: 'App · nav',
+  data: 'App · data',
+  aside: 'App · aside',
+  tabs: 'App · onglets',
+  palette: 'Palette — bouton'
 };
+
+function hookKindOf(surface, config) {
+  const s = String(surface || '').trim();
+  const widget = String((config && (config.vizWidget || config.hookKind)) || '').trim();
+  if ((widget === 'checkbox' || widget === 'list') && (!s || s === 'panel' || s === 'config' || s === 'menu')) {
+    return widget;
+  }
+  if (s === 'configuration') return 'page';
+  if (s === 'panel' || s === 'config' || s === 'menu') return 'list';
+  if (s === 'tab' || s === 'modal' || s === 'app') return 'page';
+  if (s === 'palette') return 'button';
+  if (s) return 'page';
+  return '';
+}
 
 function readContextPath(previous, path) {
   const p = String(path || '').trim();
@@ -105,7 +150,9 @@ function triggerModeOfNode(node) {
   const mode = String((node.config && node.config.mode) || 'button').toLowerCase();
   if (mode === 'http') return 'webhook';
   if (mode === 'block' || mode === 'select' || mode === 'import') return 'block';
+  if (mode === 'open' || mode === 'load' || mode === 'mount' || mode === 'appear') return 'open';
   if (mode === 'webhook' || mode === 'cron') return mode;
+  if (mode === 'chat' || mode === 'message') return 'chat';
   return 'button';
 }
 
@@ -145,54 +192,291 @@ function vizRoleFromGraph(flow, node, config) {
 
 function chooseVizNode(flow) {
   const nodes = flow && flow.canvas && Array.isArray(flow.canvas.nodes) ? flow.canvas.nodes : [];
-  return nodes.find((n) => {
+  const chooses = nodes.filter((n) => {
     if (!n || n.brickId !== 'visualization') return false;
     return vizRoleFromGraph(flow, n, n.config) === 'choose';
-  }) || null;
+  });
+  const editorHang = { panel: 1, config: 1, configuration: 1, tab: 1, menu: 1, modal: 1, palette: 1 };
+  return chooses.find((n) => String(n.slug || '').toLowerCase() === 'choix_hook')
+    || chooses.find((n) => {
+      const surface = String((n.config && n.config.surface) || '').trim();
+      return !surface || !editorHang[surface];
+    })
+    || chooses[0]
+    || null;
 }
 
-function runVisualization(executor, flow, config, context, extras = {}) {
-  const vizType = String((config && config.vizType) || 'select').trim() || 'select';
-  if (vizType === 'page') {
-    return {
-      type: 'visualization-page',
-      vizType: 'page',
-      success: false,
-      message: 'Page complexe : utiliser le sous-agent Design, pas ce bloc.'
-    };
+async function loadVizPageFields(flow, config, context) {
+  const schemaSlug = String((config && (config.schemaSlug || config.collectionPreset)) || '').trim();
+  const collectionId = String((config && config.collectionId) || '').trim();
+  const explicit = Array.isArray(config && config.fields) ? config.fields : [];
+  if (!schemaSlug && !collectionId && !explicit.length) return { fields: [], values: {}, name: '' };
+
+  const {
+    loadAtelierCollection,
+    ensureAtelierCollection,
+    latestAtelierRecord,
+    defaultsFromFields
+  } = require('../atelierPresets');
+  const { normalizeFields } = require('../../collection-contract/collectionFields');
+
+  let pack = null;
+  if (schemaSlug || collectionId) {
+    pack = await loadAtelierCollection(flow.entrepriseId, {
+      collectionId,
+      presetId: schemaSlug,
+      schemaSlug,
+      flowId: flow._id || flow.id
+    });
+    if (!pack && schemaSlug) {
+      pack = await ensureAtelierCollection(flow.entrepriseId, schemaSlug);
+    }
   }
+
+  const fields = explicit.length
+    ? normalizeFields(explicit)
+    : (pack && Array.isArray(pack.fields) ? pack.fields : []);
+  if (!fields.length) return { fields: [], values: {}, name: '', pack };
+
+  const record = (pack && pack.record)
+    || (pack && pack.collectionId
+      ? await latestAtelierRecord(
+        flow.entrepriseId,
+        pack.collectionId,
+        flow._id || flow.id,
+        pack.schemaSlug || schemaSlug
+      )
+      : null);
+  const values = { ...defaultsFromFields(fields) };
+  const prev = (context && context.previous) || {};
+  fields.forEach((field) => {
+    if (!field || !field.key) return;
+    const fromPrev = prev[field.key];
+    if (fromPrev !== undefined && fromPrev !== null && String(fromPrev).trim() !== '') {
+      values[field.key] = fromPrev;
+    } else if (record && record[field.key] !== undefined) {
+      values[field.key] = record[field.key];
+    }
+  });
+  return {
+    fields,
+    values,
+    name: (pack && pack.name) || '',
+    pack,
+    schemaSlug: (pack && pack.schemaSlug) || schemaSlug
+  };
+}
+
+function runValidationHow(config, context) {
+  const fieldType = normalizeFieldType((config && config.fieldType) || 'text');
+  const commitWhen = normalizeCommitWhen((config && config.commitWhen) || 'change');
+  return {
+    ok: true,
+    type: 'validation-how',
+    fieldType,
+    commitWhen,
+    success: true,
+    message: (context && context.message) || null
+  };
+}
+
+async function runVisualization(executor, flow, config, context, extras = {}) {
+  const { isLegacyVizConfig, runProjectViz } = require('../vizBlock');
   const node = (extras && extras.canvasNode) || null;
+  if (!isLegacyVizConfig(config)) {
+    const { portsOf } = require('../vizInputs');
+    const { resolveSlotNonEmpty } = require('../inputMapping');
+    const wired = portsOf(flow, node, context);
+    function mapped(slot, fallback) {
+      const fromMap = resolveSlotNonEmpty(executor, config, slot, context);
+      return fromMap || fallback || '';
+    }
+    return runProjectViz(config, context, {
+      reflexion: mapped('reflexion', wired.reflexion),
+      affichage: mapped('affichage', wired.affichage),
+      vue: mapped('vue', ''),
+      affichageId: mapped('affichageId', '')
+    });
+  }
   const role = vizRoleFromGraph(flow, node, config);
   const payload = (context && context.trigger && context.trigger.payload) || {};
   const prev = (context && context.previous) || {};
   const choose = chooseVizNode(flow);
   const fromParent = String(
-    payload.hookSurface
+    payload.executionSurface
+    || payload.hookSurface
+    || prev.executionSurface
     || prev.hookSurface
     || ''
   ).trim();
   const fromBound = readContextPath(prev, config && config.valueField);
-  const fromChoose = String((choose && choose.config && choose.config.surface) || '').trim();
-  const fromConfig = String((config && config.surface) || '').trim();
-  const surface = fromParent || fromBound || fromChoose || fromConfig;
+  const fromChooseExec = String((choose && choose.config && (
+    choose.config.executionSurface || choose.config.chosenSurface
+  )) || '').trim();
+  const fromConfig = role === 'choose'
+    ? ''
+    : String((config && (config.executionSurface || config.surface)) || '').trim();
+  const surface = fromParent || fromBound || fromChooseExec || fromConfig;
   const fromLabelBound = readContextPath(prev, config && config.labelField);
   const label = fromLabelBound
     || String((config && config.label) || '').trim()
     || String((choose && choose.config && choose.config.label) || '').trim()
     || (VIZ_SELECT_LABELS[surface] || surface);
   const hooked = !!surface;
-  return {
-    type: 'visualization-select',
-    vizType: 'select',
+  const ownSurface = String((config && (config.executionSurface || config.surface)) || '').trim();
+  if (isConfigSurface(ownSurface) || isConfigSurface(surface)) {
+    const tab = configTabFromFlow(flow);
+    const selected = readSelectedValues(flow);
+    const valueBag = { ...selected };
+    if (config && config.values && typeof config.values === 'object') {
+      Object.assign(valueBag, config.values);
+    }
+    return {
+      type: 'visualization',
+      vizRole: 'apply',
+      surface: 'configuration',
+      label: label || 'Configuration',
+      hookKind: 'page',
+      vizWidget: 'page',
+      fields: tab.fields,
+      chosenValues: Object.keys(selected),
+      hookMounted: true,
+      success: true,
+      value: valueBag,
+      values: selected,
+      html: '',
+      css: '',
+      __writeMode: (config && config.writeMode) || 'merge'
+    };
+  }
+
+  try {
+    const { composeVizHtml } = require('../vizMount');
+    const { loadVizLayoutsForFlow } = require('../vizHtmlTemplate');
+    const pack = await loadVizLayoutsForFlow(flow);
+    const layouts = pack && pack.layouts ? pack.layouts : pack;
+    const mounted = composeVizHtml(flow, node, config, Object.assign({}, context, {
+      __vizLayouts: layouts,
+      __vizCharte: pack && pack.charte
+    }));
+    if (mounted && mounted.html) {
+      return {
+        type: 'visualization',
+        vizRole: role,
+        surface: mounted.surface || surface || 'app',
+        label: mounted.label || label,
+        hookKind: mounted.hookKind || 'page',
+        vizWidget: mounted.vizWidget || String((config && config.vizWidget) || '').trim(),
+        fields: [],
+        chosenValues: Array.isArray(config && config.chosenValues)
+          ? config.chosenValues.map((v) => String(v || '').trim()).filter(Boolean)
+          : [],
+        hookMounted: true,
+        success: true,
+        value: {},
+        html: mounted.html,
+        css: mounted.css || '',
+        hooks: mounted.hooks || [],
+        vizNav: mounted.vizNav || null,
+        collectionId: mounted.collectionId || '',
+        itemsCount: mounted.itemsCount,
+        __waitingApp: !!(mounted.vizNav && (mounted.vizNav.views
+          || (mounted.vizNav.hooks && Object.keys(mounted.vizNav.hooks).some((k) => (
+            mounted.vizNav.hooks[k] && mounted.vizNav.hooks[k].views
+          ))))),
+        __writeMode: (config && config.writeMode) || 'merge'
+      };
+    }
+  } catch (err) {
+    console.warn('vizMount:', err && err.message);
+  }
+
+  const hookKind = hookKindOf(surface, config);
+  let html = String(prev.html || prev.HTML || '');
+  let css = String(prev.css || prev.CSS || '');
+  let fields = [];
+  let pageValues = null;
+
+  if (hookKind === 'page' && role === 'apply') {
+    const page = await loadVizPageFields(flow, config, context);
+    if (page.fields && page.fields.length) {
+      const { renderAtelierPage } = require('../atelierPage');
+      const shell = surface === 'modal' || surface === 'tab' ? surface : 'page';
+      const formHtml = renderAtelierPage({
+        title: label || page.name || 'Page',
+        instructions: String((config && config.instructions) || '').trim()
+          || (surface === 'modal'
+            ? 'Renseignez les champs, puis validez.'
+            : 'Champs de cet onglet. Le type décide du widget.'),
+        fields: page.fields,
+        values: page.values,
+        shell
+      });
+      if (!html) html = formHtml;
+      fields = page.fields;
+      pageValues = page.values;
+    }
+  }
+
+  const vizSlug = String((node && node.slug) || '').trim();
+  const hookBag = (() => {
+    try {
+      const { hookValueMap, vizKeyOf, findVizEntry } = require('../hookValue');
+      const map = hookValueMap(flow);
+      const key = vizSlug || (node ? vizKeyOf(node) : '');
+      return (key && map[key]) || findVizEntry(map, (node && node.name) || key);
+    } catch (_) {
+      return null;
+    }
+  })();
+  const valueBag = hookBag && hookBag.value && typeof hookBag.value === 'object'
+    ? { ...hookBag.value }
+    : {};
+  if (config && config.values && typeof config.values === 'object') {
+    Object.assign(valueBag, config.values);
+  }
+  if (pageValues && typeof pageValues === 'object') {
+    valueBag.__page = pageValues;
+  }
+
+  const chosenValues = Array.isArray(config && config.chosenValues)
+    ? config.chosenValues.map((v) => String(v || '').trim()).filter(Boolean)
+    : [];
+  if (chosenValues.length) valueBag.chosenValues = chosenValues;
+
+  const result = {
+    type: 'visualization',
     vizRole: role,
     surface,
     label,
+    hookKind,
+    vizWidget: String((config && config.vizWidget) || hookKind || '').trim(),
+    fields: Array.isArray(config && config.fields) ? config.fields : [],
+    chosenValues,
     hookMounted: hooked,
     success: hooked,
-    html: String(prev.html || prev.HTML || ''),
-    css: String(prev.css || prev.CSS || ''),
+    value: valueBag,
+    html,
+    css,
+    fields,
+    values: pageValues,
     __writeMode: (config && config.writeMode) || 'merge'
   };
+
+  if (hookKind === 'page' && role === 'apply' && surface === 'modal' && fields.length) {
+    const runId = extras.runId != null ? String(extras.runId) : '';
+    result.__waitingHuman = true;
+    result.type = 'atelier-pause';
+    result.atelier = true;
+    result.title = label || 'Modal';
+    result.instructions = String((config && config.instructions) || 'Renseignez les champs, puis validez.').trim();
+    result.draftHtml = html;
+    result.reviewUrl = runId
+      ? `pages/agent-human-review.php?runId=${encodeURIComponent(runId)}`
+      : null;
+  }
+
+  return result;
 }
 
 function toDataMessage(msg, provider, channel, extra = {}) {
@@ -267,23 +551,54 @@ function withIoDebug(output, request, response) {
   return next;
 }
 
+function looksLikeMailRows(list) {
+  return Array.isArray(list) && list.some((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return false;
+    return !!(row.to || row.body || row.subject || row.mail || row.liste_mail);
+  });
+}
+
 function tableFromCompose(prepared) {
   const src = prepared && typeof prepared === 'object' ? prepared : {};
   const rendered = String(src.rendered == null ? '' : src.rendered);
   const zones = src.zones && typeof src.zones === 'object' ? src.zones : {};
-  const emptyMode = src.mode === 'empty';
-  const error = emptyMode
-    ? 'Aucun champ à interpoler dans l’action.'
-    : (src.error || null);
-  const row = {
-    text: rendered,
-    body: rendered,
-    rendered,
-    ...zones
-  };
-  return asDataTable(error ? [] : [row], {
+  const rows = rowsFromComposeResult({ ...src, ...zones, zones });
+  const hasZoneValue = Object.keys(zones).some((k) => {
+    const v = zones[k];
+    if (Array.isArray(v)) return v.length > 0;
+    return v != null && String(v).trim() !== '';
+  });
+  const emptyNote = 'Aucun champ à interpoler : l’action laisse passer le flux.';
+  const emptyMode = src.mode === 'empty' && !rows.length;
+  const emptyError = !rows.length && src.error && /Aucun champ à interpoler/.test(String(src.error));
+  if (emptyMode || emptyError) {
+    return {
+      type: 'compose-result',
+      success: true,
+      mode: 'empty',
+      prepared: true,
+      result: src.result,
+      prompt: src.prompt || '',
+      rendered: '',
+      zones: {},
+      channel: src.channel,
+      note: emptyError ? emptyNote : (src.note || emptyNote),
+      __durable: Array.isArray(src.__durable) ? src.__durable : [],
+      debug: src.debug || {
+        request: { templates: src.prompt ? { prompt: src.prompt } : {} }
+      }
+    };
+  }
+  const error = src.error || null;
+  const fallback = (!rows.length && !error && hasZoneValue)
+    ? [{
+      ...zones,
+      rendered
+    }]
+    : rows;
+  const bag = asDataTable(error ? [] : fallback, {
     success: !error,
-    empty: !!error,
+    empty: !!error || !fallback.length,
     error,
     note: error || src.note || undefined,
     mode: src.mode,
@@ -291,15 +606,22 @@ function tableFromCompose(prepared) {
     result: src.result,
     prompt: src.prompt,
     rendered,
-    response: src.response,
     zones,
     channel: src.channel,
     __durable: Array.isArray(src.__durable) ? src.__durable : [],
     debug: src.debug || {
-      request: { templates: src.prompt ? { prompt: src.prompt } : {} },
-      response: { mode: src.mode || null, rendered }
+      request: { templates: src.prompt ? { prompt: src.prompt } : {} }
     }
   });
+  const mailRows = looksLikeMailRows(src.to) ? src.to : (looksLikeMailRows(fallback) ? fallback : null);
+  if (mailRows) {
+    bag.to = mailRows;
+    bag.items = mailRows;
+    bag.item = mailRows[0];
+    bag.itemsCount = mailRows.length;
+    bag.length = mailRows.length;
+  }
+  return bag;
 }
 
 async function fetchFromInstance(executor, context, config, provider) {
@@ -496,6 +818,7 @@ function mapCollectionModel(model, elements) {
         key: String((f && (f.name || f.key)) || ''),
         label: String((f && (f.label || f.name || f.key)) || ''),
         type: typeFromV3Field(f),
+        table: !!(f && f.table),
         unit: String((f && (f.unit || (f.validationOverrides && f.validationOverrides.unit))) || ''),
         required: !!(f && f.required)
       };
@@ -515,7 +838,7 @@ function mapCollectionModel(model, elements) {
   return {
     modelName: String(model.name || model.slug || model.namespace || ''),
     modelFields: fields,
-    modelRows: rawRows.map((row) => flattenV3Element(row, fields)),
+    modelRows: sortCollectionRows(rawRows).map((row) => flattenV3Element(row, fields)),
     collectionId: String(model._id || model.id || ''),
     collectionNamespace: String(model.slug || model.namespace || ''),
     referenceFields: Array.isArray(model.referenceFields) ? model.referenceFields : []
@@ -550,9 +873,30 @@ async function loadV3Collection(entrepriseId, config) {
         || await db.collection('collections').findOne({ name: slug });
     }
     if (!col) return null;
-    const colId = String(col._id);
-    const elements = await db.collection(`collection_data_${colId}`).find({}).toArray();
-    return mapCollectionModel(col, elements);
+    const colId = collectionIdOf(col) || String(col._id);
+    let elements = await db.collection(`collection_data_${colId}`).find({}).toArray();
+    let fieldsModel = col;
+    const parentId = parentIdOf(col);
+    if (parentId) {
+      let parent = null;
+      if (ObjectId.isValid(parentId) && String(parentId).length === 24) {
+        parent = await db.collection('collections').findOne({ _id: new ObjectId(parentId) });
+      }
+      if (!parent) {
+        parent = await db.collection('collections').findOne({ _id: parentId })
+          || await db.collection('collections').findOne({ slug: parentId })
+          || await db.collection('collections').findOne({ name: parentId });
+      }
+      if (parent) {
+        const parentColId = collectionIdOf(parent) || String(parent._id);
+        const parentElements = sortCollectionRows(
+          await db.collection(`collection_data_${parentColId}`).find({}).toArray()
+        );
+        fieldsModel = { ...col, fields: mergeCollectionFields(parent.fields, col.fields) };
+        elements = joinSatelliteElements(parentElements, elements, parent.fields, col.fields);
+      }
+    }
+    return mapCollectionModel(fieldsModel, elements);
   } catch (err) {
     console.warn('Collection V3:', err.message);
     return null;
@@ -585,7 +929,7 @@ function emitJsonModel(config) {
         ? firstRow.text
         : (firstKey && firstRow[firstKey] != null ? firstRow[firstKey] : ''))
       : '');
-  return asDataTable(items, {
+  const extra = {
     provider: 'json',
     channel: 'json',
     resourceType: asIntentions ? 'intentions' : undefined,
@@ -598,18 +942,22 @@ function emitJsonModel(config) {
     intentions: asIntentions ? items : undefined,
     modelFields: fields,
     modelName: String(config.modelName || ''),
-    collectionId: String(config.collectionId || ''),
-    collectionNamespace: String(config.collectionNamespace || ''),
     schemaSlug: String(config.schemaSlug || ''),
     payload: JSON.stringify(items, null, 2)
-  });
+  };
+  const colId = String(config.collectionId || '').trim();
+  if (colId) extra.collectionId = colId;
+  const colNs = String(config.collectionNamespace || '').trim();
+  if (colNs) extra.collectionNamespace = colNs;
+  return asDataTable(items, extra);
 }
 
 async function loadAtelierListCollection(entrepriseId, config) {
   const {
     getAtelierPreset,
     ensureAtelierCollection,
-    listAtelierRows
+    listAtelierRows,
+    hookScopeOf
   } = require('../atelierPresets');
   const presetId = String((config && config.presetId) || '').trim();
   const slug = String((config && config.collectionNamespace) || '').trim();
@@ -624,7 +972,11 @@ async function loadAtelierListCollection(entrepriseId, config) {
   if (!id || !entrepriseId) return null;
   const pack = await ensureAtelierCollection(entrepriseId, id);
   if (!pack) return null;
-  const rows = await listAtelierRows(entrepriseId, pack.collectionId);
+  let rows = await listAtelierRows(entrepriseId, pack.collectionId);
+  const scope = String((config && config.hookScope) || '').trim().toLowerCase();
+  if (scope === 'app' || scope === 'editor') {
+    rows = (rows || []).filter((row) => hookScopeOf(row && row.surface, row) === scope);
+  }
   return mapCollectionModel({
     _id: pack.collectionId,
     slug: pack.slug,
@@ -639,11 +991,30 @@ async function loadPresetAsCollection(entrepriseId, presetId) {
   return mapCollectionModel(bundle.collection, bundle.elements);
 }
 
-async function runJsonData(config, flow) {
+function applyCollectionReadFilter(mapped, config, executor, context) {
+  const src = mapped && typeof mapped === 'object' ? mapped : {};
+  const matchField = String((config && (config.matchField || config.keyField)) || '').trim();
+  const matchValue = resolveCollectionMatchValue(executor, config, context, matchField);
+  const rows = filterCollectionRows(
+    src.modelRows,
+    matchField,
+    matchValue,
+    config && config.readMode
+  );
+  return { ...src, modelRows: rows };
+}
+
+async function runJsonData(config, flow, executor, context) {
+  const bound = resolveJsonCollectionRef(flow, config);
+  const cfg = {
+    ...(config || {}),
+    collectionId: bound.collectionId || String((config && config.collectionId) || '').trim(),
+    collectionNamespace: bound.collectionNamespace || String((config && config.collectionNamespace) || '').trim()
+  };
   const entrepriseId = flow && flow.entrepriseId;
-  const presetId = String((config && config.presetId) || '').trim();
-  let schemaSlug = String((config && config.schemaSlug) || '').trim();
-  if (!schemaSlug && String((config && config.collectionNamespace) || '') === 'atelier-design-page-web') {
+  const presetId = String((cfg.presetId) || '').trim();
+  let schemaSlug = String((cfg.schemaSlug) || '').trim();
+  if (!schemaSlug && String(cfg.collectionNamespace || '') === 'atelier-design-page-web') {
     schemaSlug = 'design';
   }
   let mapped = null;
@@ -656,8 +1027,8 @@ async function runJsonData(config, flow) {
     }
   }
   if (!mapped) {
-    mapped = (entrepriseId && (await loadV3Collection(entrepriseId, config)))
-      || (await loadV1Collection(config.collectionNamespace));
+    mapped = (entrepriseId && (await loadV3Collection(entrepriseId, cfg)))
+      || (await loadV1Collection(cfg.collectionNamespace));
   }
   if (!mapped && entrepriseId) {
     mapped = await loadAtelierListCollection(entrepriseId, config);
@@ -665,12 +1036,18 @@ async function runJsonData(config, flow) {
   if (!mapped && entrepriseId && presetId) {
     mapped = await loadPresetAsCollection(entrepriseId, presetId);
   }
-  if (mapped) return emitJsonModel({ ...config, ...mapped });
+  if (mapped) return emitJsonModel(applyCollectionReadFilter({ ...cfg, ...mapped }, cfg, executor, context));
   const fields = Array.isArray(config.modelFields) ? config.modelFields : [];
   const rows = Array.isArray(config.modelRows) ? config.modelRows : [];
-  if (fields.length || rows.length) return emitJsonModel(config);
+  if (fields.length || rows.length) {
+    return emitJsonModel(applyCollectionReadFilter(config, config, executor, context));
+  }
   const parsed = parseJsonPayload(config.payload || config.rawText || '');
-  return asDataTable(parsed.items.length ? parsed.items : (parsed.text ? [{ text: parsed.text }] : []), {
+  const items = parsed.items.length ? parsed.items : (parsed.text ? [{ text: parsed.text }] : []);
+  const matchField = String((config && (config.matchField || config.keyField)) || '').trim();
+  const matchValue = resolveCollectionMatchValue(executor, config, context, matchField);
+  const filtered = filterCollectionRows(items, matchField, matchValue, config && config.readMode);
+  return asDataTable(filtered, {
     provider: 'json',
     channel: 'json',
     text: parsed.text,
@@ -740,11 +1117,36 @@ async function runDatabaseData(executor, config, flow) {
   });
 }
 
+function looksLikeJsonCollectionData(config) {
+  const cfg = config || {};
+  if (String(cfg.collectionId || '').trim()) return true;
+  if (String(cfg.collectionNamespace || '').trim()) return true;
+  if (String(cfg.presetId || '').trim()) return true;
+  if (String(cfg.schemaSlug || '').trim()) return true;
+  if (Array.isArray(cfg.modelFields) && cfg.modelFields.length) return true;
+  if (Array.isArray(cfg.modelRows) && cfg.modelRows.length) return true;
+  return false;
+}
+
+function resolveDataReadProvider(config) {
+  const raw = String((config && config.provider) || '').trim().toLowerCase();
+  const hasInstance = !!String((config && config.instanceId) || '').trim();
+  if (raw === 'collection') return 'json';
+  if (raw === 'json' || raw === 'flow' || raw === 'flux' || raw === 'database') return raw;
+  if (raw === 'mail' || raw === 'facebook' || raw === 'http') {
+    if (!hasInstance && looksLikeJsonCollectionData(config)) return 'json';
+    return raw;
+  }
+  if (!raw && hasInstance) return 'mail';
+  if (!raw || looksLikeJsonCollectionData(config)) return 'json';
+  return raw;
+}
+
 async function runData(executor, context, config, flow) {
-  const provider = String(config.provider || 'mail').toLowerCase();
+  const provider = resolveDataReadProvider(config);
 
   if (provider === 'json') {
-    return runJsonData(config, flow);
+    return runJsonData(config, flow, executor, context);
   }
   if (provider === 'flow' || provider === 'flux') {
     const { readFlowInput } = require('../flowImport');
@@ -816,14 +1218,14 @@ async function runData(executor, context, config, flow) {
   throw new Error(`Provider données inconnu : ${provider}`);
 }
 
-async function runIa(executor, flow, config, context) {
+async function runIa(executor, flow, config, context, extras) {
   const writeMode = String((config && config.writeMode) || 'merge').toLowerCase() === 'replace'
     ? 'replace'
     : 'merge';
-  const result = await executor.runIaExecute(flow, config || {}, context);
-    if (result && typeof result === 'object') result.__writeMode = writeMode;
-    return result;
-  }
+  const result = await executor.runIaExecute(flow, config || {}, context, extras || {});
+  if (result && typeof result === 'object') result.__writeMode = writeMode;
+  return result;
+}
 
 
 async function runSubAgent(executor, flow, config, context, extras = {}) {
@@ -831,29 +1233,62 @@ async function runSubAgent(executor, flow, config, context, extras = {}) {
   const flowService = new AgentFlowService(executor.database);
   const subFlowId = String((config && config.subFlowId) || '').trim();
   const subTemplateId = String((config && config.subTemplateId) || '').trim();
+  const envelope = extras.canvasNode || null;
   let sub = null;
+  let localInner = null;
   if (subFlowId) sub = await flowService.getFlowById(subFlowId);
   if (!sub && subTemplateId && flow.entrepriseId) {
     sub = await flowService.findByTemplateId(flow.entrepriseId, subTemplateId);
   }
-  if (!sub) throw new Error('Sous-agent introuvable. Créez-le depuis Agents IA (console).');
-  if (String(sub._id) === String(flow._id)) {
+  if (!sub) {
+    const {
+      isLocalInsertable,
+      innerNodesOf,
+      buildSyntheticSubFlow,
+      innerEntryNodeIds
+    } = require('../innerSubAgent');
+    if (!envelope || !isLocalInsertable(envelope)) {
+      throw new Error('Sous-agent introuvable. Créez-le depuis Agents IA (console).');
+    }
+    const canvas = (flow.canvas && Array.isArray(flow.canvas.nodes)) ? flow.canvas.nodes : [];
+    localInner = innerNodesOf(canvas, envelope.id);
+    if (!localInner.length) {
+      throw new Error('Sous-agent local vide. Dépliez-le et ajoutez des blocs, ou sauvez-le.');
+    }
+    sub = buildSyntheticSubFlow(flow, envelope, localInner);
+    sub.__localInner = true;
+    sub.__startNodeIds = innerEntryNodeIds(localInner);
+  }
+  if (!sub.__localInner && String(sub._id) === String(flow._id)) {
     throw new Error('Un agent ne peut pas s’importer lui-même.');
   }
-  const child = await executor.execute(sub, {
+  const { prepareSubAgentFlow, hookValueMap } = require('../hookValue');
+  const { visibleHooks, ensureFlowHooks } = require('../hookList');
+  const hookValues = (config && (config.hookValues || config.hook)) || {};
+  const target = sub.__localInner ? sub : prepareSubAgentFlow(sub, hookValues);
+  if (!sub.__localInner) applyChildChoices(target, config && config.childChoices);
+  ensureFlowHooks(flow);
+  ensureFlowHooks(target);
+  const familyHooks = visibleHooks(target, { parent: flow });
+  const child = await executor.execute(target, {
     triggerMode: 'subagent',
     triggeredBy: extras.triggeredBy || null,
     triggerPayload: {
       parentFlowId: String(flow._id || ''),
       parentRunId: extras.runId || '',
-      hookSurface: String((config && config.hookSurface) || '').trim(),
+      hookSurface: String((config && (config.executionSurface || config.hookSurface)) || '').trim(),
+      executionSurface: String((config && config.executionSurface) || '').trim(),
+      hookValues,
+      hook: hookValues,
+      hooks: familyHooks,
       blockEvent: 'run',
-      blockId: extras.nodeId || '',
+      blockId: extras.nodeId || (envelope && envelope.id) || '',
       message: context.message,
-      previous: context.previous
+      previous: context.previous,
+      startNodeIds: sub.__startNodeIds || undefined
     }
   });
-  const fresh = await flowService.getFlowById(sub._id);
+  const fresh = sub.__localInner ? null : await flowService.getFlowById(sub._id);
   const exportsMap = (fresh && fresh.exports) || (sub.exports) || {};
   const preferred = String((config && (config.exportName || config.name)) || '').trim();
   const names = Object.keys(exportsMap);
@@ -868,6 +1303,17 @@ async function runSubAgent(executor, flow, config, context, extras = {}) {
       extraExport[k] = first[k];
     });
   }
+  if (sub.__localInner) {
+    const steps = Array.isArray(child && child.steps) ? child.steps : [];
+    const last = steps.slice().reverse().find((s) => s && s.status === 'completed' && s.output && typeof s.output === 'object');
+    if (last && last.output) {
+      Object.keys(last.output).forEach((k) => {
+        if (k === 'type' || String(k).indexOf('__') === 0) return;
+        extraExport[k] = last.output[k];
+      });
+    }
+  }
+  const hook = hookValueMap(target);
   if (child && child.status === 'waiting_human') {
     const paused = (Array.isArray(child.steps) ? child.steps : [])
       .find((s) => s && s.status === 'waiting_human');
@@ -877,12 +1323,15 @@ async function runSubAgent(executor, flow, config, context, extras = {}) {
       type: 'subagent-pause',
       title: sub.name || 'Sous-agent',
       instructions: output.instructions || ('Validez le sous-agent « ' + (sub.name || '') + ' ».'),
-      subFlowId: String(sub._id),
+      subFlowId: sub.__localInner ? '' : String(sub._id),
+      local: !!sub.__localInner,
       subRunId: child._id ? String(child._id) : '',
       exportName: firstName || null,
       html: first && first.html,
       css: first && first.css,
       exports: exportsMap,
+      hook,
+      hooks: familyHooks,
       ...extraExport,
       ...output
     };
@@ -890,7 +1339,8 @@ async function runSubAgent(executor, flow, config, context, extras = {}) {
   return {
     type: 'subagent-result',
     success: !!(child && child.status === 'completed'),
-    subFlowId: String(sub._id),
+    subFlowId: sub.__localInner ? '' : String(sub._id),
+    local: !!sub.__localInner,
     subRunId: child && child._id ? String(child._id) : '',
     status: child && child.status,
       exportName: firstName || null,
@@ -900,6 +1350,8 @@ async function runSubAgent(executor, flow, config, context, extras = {}) {
       label: first && first.label,
       hookMounted: !!(first && first.surface),
       exports: exportsMap,
+      hook,
+      hooks: familyHooks,
       ...extraExport
     };
   }
@@ -912,7 +1364,9 @@ async function runAction(executor, flow, config, context, extras) {
 
   let result;
   if (op === 'ia.compose' || op === 'ia.generate' || op === 'ia.intention' || op === 'analyse-intention' || op === 'analyse.run') {
-    result = tableFromCompose(executor.prepareCompose(cfg, context));
+    const { foldVizMapsIntoCompose, vizNodesForAction } = require('../vizMapCompose');
+    const composeCfg = foldVizMapsIntoCompose(cfg, vizNodesForAction(flow, cfg, extras));
+    result = tableFromCompose(executor.prepareCompose(composeCfg, context));
     const vizId = String((cfg && (cfg.visualizationId || cfg.productionTemplateId)) || '').trim();
     if (vizId && result) {
       const { renderProductionTemplate, getProductionTemplate } = require('../productionTemplates');
@@ -939,6 +1393,12 @@ async function runAction(executor, flow, config, context, extras) {
     }
   } else if (op === 'route-intention' || op === 'route.resolve') {
     result = await executor.runRouteIntention(flow, cfg, context);
+  } else if (op === 'table.group' || op === 'table.group-by') {
+    const { runTableGroup } = require('../tableGroup');
+    result = await runTableGroup(executor, flow, cfg, context);
+  } else if (op === 'table.unique-to' || op === 'table.destinataires' || op === 'table.unique-destinataire') {
+    const { runTableUniqueTo } = require('../tableGroup');
+    result = await runTableUniqueTo(executor, flow, cfg, context);
   } else if (op === 'http' || op === 'emit.http') {
     result = await executor.runHttpEmit(entrepriseId, cfg, context);
   } else if (op === 'backup' || op === 'backup.run') {
@@ -979,7 +1439,10 @@ async function runAction(executor, flow, config, context, extras) {
   if (result && typeof result === 'object') {
     result.__writeMode = writeMode;
   }
-  return result;
+  if (isChoiceAction(config)) {
+    result = applyChoiceToResult(result, config);
+  }
+  return attachOutputFunctions(result, cfg);
 }
 
 async function hydrateOutputConfig(executor, context, config) {
@@ -1016,18 +1479,59 @@ async function hydrateOutputConfig(executor, context, config) {
   return next;
 }
 
-async function runOutput(executor, flow, config, context) {
-  const cfg = await hydrateOutputConfig(executor, context, config);
+function incomingMappedFunctionIds(flow, outputId, context) {
+  const want = String(outputId || '').trim();
+  if (!want) return [];
+  const nodes = flow && flow.canvas && Array.isArray(flow.canvas.nodes) ? flow.canvas.nodes : [];
+  const running = runningWriteAction(flow, outputId, context);
+  const ids = [];
+  nodes.forEach((n) => {
+    if (!n || n.brickId !== 'action') return;
+    if (running && String(n.id) !== String(running.id)) return;
+    const nexts = allOutgoingIds(n).map(String);
+    if (nexts.indexOf(want) < 0) return;
+    const fn = n.config && n.config.outputMaps && n.config.outputMaps[want]
+      ? String(n.config.outputMaps[want].functionId || '').trim()
+      : '';
+    if (fn) ids.push(fn);
+  });
+  return ids;
+}
+
+async function runOutput(executor, flow, config, context, extras = {}) {
+  const hydrated = await hydrateOutputConfig(executor, context, config);
+  const outputId = (extras && extras.canvasNode && extras.canvasNode.id)
+    || (extras && extras.nodeId)
+    || (config && config.id)
+    || '';
+  const cfg = applyResolvedOutputFunction(hydrated, context, {
+    outputId,
+    incomingFunctionIds: incomingMappedFunctionIds(flow, outputId, context)
+  });
   const connectorId = String(cfg.connectorId || '').toLowerCase();
-  const provider = String(cfg.provider || (connectorId === 'collection' ? 'collection' : 'mail')).toLowerCase();
+  let provider = String(cfg.provider || (connectorId === 'collection' ? 'collection' : '')).toLowerCase();
+  if (!provider) {
+    if (String(cfg.collectionId || '').trim()
+      || String(cfg.collectionNamespace || '').trim()
+      || (Array.isArray(cfg.modelFields) && cfg.modelFields.length)) {
+      provider = 'collection';
+    } else {
+      provider = 'mail';
+    }
+  }
   const entrepriseId = flow.entrepriseId;
 
   if (provider === 'collection' || connectorId === 'collection') {
-    return writeCollectionOutput(executor, flow, cfg, context);
+    return writeCollectionOutput(executor, flow, mergeIncomingWriteMap(flow, outputId, cfg, context), context);
   }
   if (provider === 'flow' || provider === 'flux' || connectorId === 'flow' || connectorId === 'flux') {
     const { writeFlowExport } = require('../flowExport');
     return writeFlowExport(executor, flow, cfg, context);
+  }
+  if (provider === 'parametre' || provider === 'parameter' || provider === 'self'
+      || connectorId === 'parametre' || connectorId === 'parameter' || connectorId === 'self') {
+    const { writeParameterExport } = require('../flowExport');
+    return writeParameterExport(executor, flow, cfg, context);
   }
   if (provider === 'mail') {
     return executor.runMailOut(entrepriseId, cfg, context);
@@ -1074,5 +1578,7 @@ module.exports = {
   FAMILIES,
   isFamilyBrick,
   dispatchFamily,
-  runData
+  tableFromCompose,
+  runData,
+  resolveDataReadProvider
 };

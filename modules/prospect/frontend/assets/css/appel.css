@@ -1,0 +1,89 @@
+/**
+ * FICHIER : modules/prospect/frontend/assets/css/appel.css
+ * RÔLE : Écran téléphone Relation, après un appel.
+ */
+
+.appel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+  max-width: 32rem;
+  margin: 0 auto;
+}
+
+.appel .prospect-hint {
+  margin: 0;
+  color: #475467;
+}
+
+.appel label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.appel textarea {
+  width: 100%;
+  font: inherit;
+}
+
+.appel-start,
+.appel-mic {
+  min-height: 3.2rem;
+  font-size: 1.05rem;
+}
+
+.appel-card {
+  background: #f4f7f5;
+  border-radius: 12px;
+  padding: 0.9rem 1rem;
+}
+
+.appel-card h2 {
+  margin: 0 0 0.35rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #475467;
+}
+
+.appel-card p {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.appel-live {
+  min-height: 3rem;
+  font-size: 1.05rem;
+}
+
+.appel-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.appel-choices button,
+.appel-actions button {
+  text-align: left;
+}
+
+.appel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.appel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.appel-list article {
+  border-top: 1px solid #e4e7ec;
+  padding-top: 0.45rem;
+}
+
+.appel-list p {
+  margin: 0.1rem 0;
+}

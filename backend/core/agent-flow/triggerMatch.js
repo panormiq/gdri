@@ -3,6 +3,9 @@
  */
 
 const { allOutgoingIds } = require('./flowGraph');
+const { isInnerNode, proxyTriggerNodes } = require('./innerSubAgent');
+const { isOpenMode, triggerMatchesOpen } = require('./triggerOpen');
+const { buttonTriggerTargetOf } = require('./vizOps');
 
 function isTriggerNode(node) {
   if (!node) return false;
@@ -19,7 +22,9 @@ function triggerModeOf(node) {
   const mode = String((node.config && node.config.mode) || 'button').toLowerCase();
   if (mode === 'http') return 'webhook';
   if (mode === 'block' || mode === 'select' || mode === 'import') return 'block';
+  if (isOpenMode(mode)) return 'open';
   if (mode === 'webhook' || mode === 'cron') return mode;
+  if (mode === 'chat' || mode === 'message') return 'chat';
   return 'button';
 }
 
@@ -29,7 +34,9 @@ function canvasNodes(flow) {
 
 function canvasTriggerNodes(flow) {
   const nodes = canvasNodes(flow);
-  const fromCanvas = nodes.filter(isTriggerNode);
+  const fromCanvas = nodes
+    .filter((n) => isTriggerNode(n) && !isInnerNode(n))
+    .concat(proxyTriggerNodes(nodes));
   if (fromCanvas.length) return fromCanvas;
   const list = Array.isArray(flow && flow.triggers) && flow.triggers.length
     ? flow.triggers
@@ -105,6 +112,9 @@ function normalizeLaunchMode(triggerMode) {
   if (m === 'cron') return 'cron';
   if (m === 'webhook' || m === 'http') return 'webhook';
   if (m === 'polling' || m === 'poll') return 'polling';
+  if (m === 'subagent' || m === 'inner') return 'subagent';
+  if (isOpenMode(m)) return 'open';
+  if (m === 'chat' || m === 'message') return 'chat';
   return 'button';
 }
 
@@ -131,8 +141,22 @@ function findStartTriggerNodes(flow, opts = {}) {
   const pageId = opts.pageId;
   const accountRef = opts.accountRef;
 
+  if (mode === 'open') {
+    return triggers.filter((t) => triggerMatchesOpen(t, opts));
+  }
+
+  if (mode === 'subagent') {
+    const buttons = triggers.filter((t) => triggerModeOf(t) === 'button');
+    if (buttons.length) return [buttons[0]];
+    return triggers[0] ? [triggers[0]] : [];
+  }
+
   if (mode === 'cron') {
     return triggers.filter((t) => triggerModeOf(t) === 'cron');
+  }
+
+  if (mode === 'chat') {
+    return triggers.filter((t) => triggerModeOf(t) === 'chat');
   }
 
   if (mode === 'webhook' || mode === 'polling') {
@@ -152,13 +176,17 @@ function findStartTriggerNodes(flow, opts = {}) {
     return [];
   }
 
-  const buttons = triggers.filter((t) => triggerModeOf(t) === 'button');
+  const buttons = triggers.filter((t) => triggerModeOf(t) === 'button' && !buttonTriggerTargetOf(t));
   if (buttons.length) return [buttons[0]];
-  const runnable = triggers.filter((t) => triggerModeOf(t) !== 'block');
+  const runnable = triggers.filter((t) => {
+    const m = triggerModeOf(t);
+    if (m === 'block' || m === 'open' || m === 'cron') return false;
+    if (m === 'button' && buttonTriggerTargetOf(t)) return false;
+    return true;
+  });
   if (runnable.length === 1) return runnable;
   if (runnable.length) return [runnable[0]];
-  if (triggers.length === 1) return triggers;
-  return triggers[0] ? [triggers[0]] : [];
+  return [];
 }
 
 function launchOptsFromPayload(triggerMode, payload = {}) {
@@ -167,7 +195,10 @@ function launchOptsFromPayload(triggerMode, payload = {}) {
     triggerMode,
     instanceId: payload.instanceId,
     pageId: payload.pageId,
-    accountRef: payload.accountRef
+    accountRef: payload.accountRef,
+    openScope: payload.openScope || payload.scope,
+    openTarget: payload.openTarget || payload.hook || payload.surface,
+    hook: payload.hook || payload.openTarget
   };
 }
 
@@ -179,5 +210,6 @@ module.exports = {
   subgraphNodes,
   webhookInstanceMatches,
   findStartTriggerNodes,
-  launchOptsFromPayload
+  launchOptsFromPayload,
+  normalizeLaunchMode
 };

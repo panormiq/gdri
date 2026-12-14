@@ -4,6 +4,8 @@
  * Sortie = format optionnel. Données d’entrée = champs {{}} intégrés (informatif).
  */
 
+import { keepPromptVars, appendVariableSection, appendVariableShape } from './promptVariables.js?v=variable-1';
+
 export const IA_CONTRACT_FALLBACK = {
   brickId: 'ia',
   version: '1.1.0',
@@ -452,6 +454,7 @@ export function configFromPreset(presetId) {
     outputFormat: preset.outputFormat || 'text',
     outputHint: preset.outputHint || '',
     variables: (preset.variables || []).slice(),
+    promptVars: [],
     fills: fillsFromValues(values),
     role: values.context,
     instruction: values.prompt
@@ -487,6 +490,7 @@ export function normalizePromptConfig(raw, fallbackContent) {
     outputFormat: src.outputFormat === 'json' ? 'json' : 'text',
     outputHint: src.outputHint != null ? String(src.outputHint) : '',
     variables,
+    promptVars: keepPromptVars(src.promptVars),
     fills: fillsFromValues(values),
     role: values.context,
     instruction: values.prompt
@@ -497,11 +501,13 @@ export function assemblePromptContent(config) {
   const cfg = normalizePromptConfig(config);
   const parts = [];
   if (cfg.values.context.trim()) parts.push(cfg.values.context.trim());
-  if (cfg.values.prompt.trim()) parts.push(cfg.values.prompt.trim());
+  const promptPart = appendVariableSection(cfg.values.prompt.trim(), cfg.promptVars).trim();
+  if (promptPart) parts.push(promptPart);
   if (cfg.values.rag.trim()) parts.push(cfg.values.rag.trim());
-  if (cfg.outputHint.trim()) {
+  const hintPart = appendVariableShape(cfg.outputHint.trim(), cfg.promptVars).trim();
+  if (hintPart) {
     const title = cfg.outputFormat === 'json' ? 'Réponds uniquement en JSON :' : 'Format de sortie :';
-    parts.push(`${title}\n${cfg.outputHint.trim()}`);
+    parts.push(`${title}\n${hintPart}`);
   }
   return parts.join('\n\n');
 }

@@ -86,8 +86,28 @@ class IAClient {
     return Number.isFinite(n) && n > 0 ? n : 120000;
   }
 
+  /** Aucun octet du serveur : il n'a pas ouvert le flux. */
   firstByteTimeoutMs() {
-    return Math.max(this.idleTimeoutMs(), 10 * 60 * 1000);
+    return 20000;
+  }
+
+  /** Octets reçus, mais toujours aucun token du modèle. */
+  tokenWaitMs() {
+    return 90000;
+  }
+
+  /** Silence entre deux tokens. */
+  streamIdleMs() {
+    return 45000;
+  }
+
+  waitMessage(kind, ms) {
+    const sec = Math.max(1, Math.round(Number(ms) / 1000));
+    if (kind === 'first') return `Le serveur IA n'a rien renvoyé pendant ${sec} s.`;
+    if (kind === 'token') {
+      return `Le modèle n'a rien généré pendant ${sec} s. Chargement bloqué ou modèle injoignable.`;
+    }
+    return `Flux IA interrompu : plus rien depuis ${sec} s.`;
   }
 
   async _viaServer(prompt, options = {}, cfg = {}) {
@@ -105,7 +125,7 @@ class IAClient {
       prompt,
       model,
       stream: true,
-      think: false
+      think: true
     };
     if (options.temperature !== undefined) bodyObj.temperature = options.temperature;
     if (options.max_tokens !== undefined) bodyObj.max_tokens = options.max_tokens;
@@ -121,13 +141,16 @@ class IAClient {
 
     const streamed = await this._httpStream(url, { method: 'POST', headers, body }, {
       kind: 'sse',
-      onChunk: options.onChunk
+      onChunk: options.onChunk,
+      onThinking: options.onThinking,
+      onStatus: options.onStatus
     });
     if (streamed.success) {
       return {
         success: true,
         data: {
           response: streamed.text,
+          thinking: streamed.thinking || '',
           model: streamed.model || model,
           processing_time: streamed.processing_time,
           created_at: streamed.created_at || new Date().toISOString()
@@ -156,14 +179,14 @@ class IAClient {
       top_p: options.top_p,
       top_k: options.top_k,
       stream: false,
-      think: false
+      think: true
     });
     const headers = {
       'Content-Type': 'application/json',
       'Content-Length': Buffer.byteLength(body, 'utf8')
     };
     if (serviceToken) headers.Authorization = `Bearer ${serviceToken}`;
-    return this._httpRequest(url, { method: 'POST', headers, body, timeout: this.firstByteTimeoutMs() }, (data) => {
+    return this._httpRequest(url, { method: 'POST', headers, body, timeout: this.timeout }, (data) => {
       try {
         const parsed = JSON.parse(data);
         return {
@@ -188,7 +211,7 @@ class IAClient {
       model,
       prompt,
       stream: true,
-      think: false,
+      think: true,
       options: {}
     };
     if (options.temperature !== undefined) payload.options.temperature = options.temperature;
@@ -205,7 +228,9 @@ class IAClient {
 
     const streamed = await this._httpStream(url, { method: 'POST', headers, body }, {
       kind: 'ndjson',
-      onChunk: options.onChunk
+      onChunk: options.onChunk,
+      onThinking: options.onThinking,
+      onStatus: options.onStatus
     });
     if (!streamed.success) {
       return { success: false, error: { message: streamed.error || 'Flux Ollama interrompu', details: streamed.details } };
@@ -214,6 +239,7 @@ class IAClient {
       success: true,
       data: {
         response: streamed.text,
+        thinking: streamed.thinking || '',
         model: streamed.model || model,
         processing_time: streamed.processing_time,
         created_at: new Date().toISOString()
@@ -377,12 +403,32 @@ class IAClient {
       acc.error = typeof event.error === 'string' ? event.error : JSON.stringify(event.error);
       return;
     }
+    if (event.status && event.token == null && event.thinking == null && (event.response == null || event.response === '')) {
+      acc.status = String(event.status);
+      if (typeof acc.onStatus === 'function') acc.onStatus(acc.status);
+      return;
+    }
+    if (event.token || event.thinking || event.response || (event.message && event.message.content)) {
+      acc.gotToken = true;
+    }
+    if (event.thinking != null && String(event.thinking)) {
+      const thought = String(event.thinking);
+      acc.thinking = (acc.thinking || '') + thought;
+      if (typeof acc.onThinking === 'function') acc.onThinking(thought);
+    }
     if (kind === 'sse') {
       if (event.token) {
         acc.text += String(event.token);
         if (typeof acc.onChunk === 'function') acc.onChunk(String(event.token));
       }
-      if (event.done === true && event.full != null) acc.text = String(event.full);
+      if (event.done === true && event.full != null) {
+        const full = String(event.full);
+        if (full && full !== acc.text) {
+          const extra = acc.text && full.startsWith(acc.text) ? full.slice(acc.text.length) : (acc.text ? '' : full);
+          acc.text = full;
+          if (extra && typeof acc.onChunk === 'function') acc.onChunk(extra);
+        }
+      }
       if (event.model) acc.model = event.model;
       if (event.processing_time != null) acc.processing_time = event.processing_time;
       return;
@@ -392,7 +438,7 @@ class IAClient {
         ? String(event.response)
         : (event.message && event.message.content != null
           ? String(event.message.content)
-          : (event.thinking != null ? String(event.thinking) : ''));
+          : '');
       if (piece) {
         acc.text += piece;
         if (typeof acc.onChunk === 'function') acc.onChunk(piece);
@@ -428,14 +474,19 @@ class IAClient {
     const lib = isHttps ? https : http;
     const kind = streamOpts.kind || 'sse';
     const firstByteMs = this.firstByteTimeoutMs();
-    const idleMs = this.idleTimeoutMs();
+    const tokenWaitMs = this.tokenWaitMs();
+    const idleMs = this.streamIdleMs();
     return new Promise((resolve) => {
       const acc = {
         text: '',
+        thinking: '',
         model: '',
         processing_time: null,
         error: null,
-        onChunk: streamOpts.onChunk
+        gotToken: false,
+        onChunk: streamOpts.onChunk,
+        onThinking: streamOpts.onThinking,
+        onStatus: streamOpts.onStatus
       };
       let buffer = '';
       let gotByte = false;
@@ -448,15 +499,15 @@ class IAClient {
         if (idleTimer) clearTimeout(idleTimer);
         resolve(payload);
       };
-      const armIdle = (ms) => {
+      const armIdle = (ms, kind) => {
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
           if (req) req.destroy();
           finish({
             success: false,
-            error: gotByte
-              ? `Flux IA interrompu (aucune donnée depuis ${ms}ms)`
-              : `Aucune réponse IA après ${ms}ms (chargement du modèle ?)`
+            error: this.waitMessage(kind, ms),
+            text: acc.text,
+            thinking: acc.thinking || ''
           });
         }, ms);
       };
@@ -494,10 +545,10 @@ class IAClient {
           const onEvent = (event) => this.applyStreamEvent(kind, event, acc);
           res.on('data', (chunk) => {
             gotByte = true;
-            armIdle(idleMs);
             buffer += chunk;
             if (kind === 'ndjson') buffer = this.consumeNdjsonLines(buffer, onEvent);
             else buffer = this.consumeSseBlocks(buffer, onEvent);
+            armIdle(acc.gotToken ? idleMs : tokenWaitMs, acc.gotToken ? 'idle' : 'token');
           });
           res.on('end', () => {
             if (kind === 'ndjson') this.consumeNdjsonLines(buffer + '\n', onEvent);
@@ -509,6 +560,7 @@ class IAClient {
             finish({
               success: true,
               text: acc.text,
+              thinking: acc.thinking || '',
               model: acc.model,
               processing_time: acc.processing_time,
               created_at: new Date().toISOString()
@@ -519,7 +571,7 @@ class IAClient {
           });
         }
       );
-      armIdle(firstByteMs);
+      armIdle(firstByteMs, 'first');
       req.on('error', (e) => {
         finish({ success: false, error: e.message || 'Connexion serveur IA impossible' });
       });

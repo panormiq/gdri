@@ -25,6 +25,16 @@
     clients = res.data || [];
   }
 
+  function lignesLivreesLabel(bl) {
+    const lines = Array.isArray(bl?.lignes) ? bl.lignes : [];
+    if (!lines.length) return '—';
+    return lines.map((line) => {
+      const qty = Number(line.quantite) || 0;
+      const name = String(line.libelle || line.reference || 'article').trim();
+      return qty + ' × ' + name;
+    }).join(', ');
+  }
+
   function renderActions(bl) {
     const blId = bl.bonLivraisonId || bl.id;
     const Menu = global.GderpiListActionsMenu;
@@ -50,7 +60,9 @@
       '<td><strong>' + esc(bl.numero || '—') + '</strong></td>' +
       '<td>' + fmtDate(bl.dateLivraison || bl.createdAt) + '</td>' +
       '<td>' + esc(clientLabel(bl.clientId)) + '</td>' +
+      (global.GderpiSuiviContact?.renderSuiviContactCell?.(bl) || '<td>—</td>') +
       '<td>' + cmdCell + '</td>' +
+      '<td>' + esc(lignesLivreesLabel(bl)) + '</td>' +
       '<td>' + esc(bl.objet || '—') + '</td>' +
       '<td class="gderpi-cmd-actions-cell">' + renderActions(bl) + '</td>' +
       '</tr>';
@@ -86,7 +98,7 @@
     if (!tbody) return;
 
     if (!bons.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="text-muted">Aucun bon de livraison. Créez-en un depuis Commandes client.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="text-muted">Aucun bon de livraison. Créez-en un depuis Commandes client.</td></tr>';
       return;
     }
 

@@ -1,0 +1,22 @@
+{
+  "name": "affaire",
+  "displayName": "Affaire",
+  "version": "0.1.0",
+  "description": "Gestion d'affaires multi-métiers. Premier métier : agent immobilier. Doc-Hub v1 reste à part.",
+  "author": "GDR-Innovation",
+  "icon": "🗂️",
+  "main": "index.js",
+  "enabled": true,
+  "routes": ["/api/affaire"],
+  "type": "commonjs",
+  "requiredServices": [],
+  "compatibleVersion": ">=1.0.0",
+  "app": {
+    "id": "affaire",
+    "label": "Affaire",
+    "description": "Un dossier par affaire, des pièces selon le public, une fiche visiteur depuis un texto.",
+    "category": "operations",
+    "tags": ["affaire", "immo", "dossier", "multi-metier"],
+    "entryPath": "/modules/affaire"
+  }
+}

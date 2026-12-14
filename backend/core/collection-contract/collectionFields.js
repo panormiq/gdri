@@ -123,6 +123,21 @@ function normalizeField(raw) {
     field.connectionSource = field.connectorId ? 'connector-instance' : 'mail-account';
   }
   if (raw.graph != null) field.graph = raw.graph;
+  if (raw.table === true) field.table = true;
+  const displayRaw = raw.display
+    || (raw.options && raw.options.display && (raw.options.display.widget || raw.options.display.value));
+  if (displayRaw) {
+    field.display = normalizeType(displayRaw);
+  } else {
+    const fromUi = normalizeType(raw.type || raw.uiType, {
+      enum: enumValues,
+      format: raw.format
+    });
+    if (fromUi && fromUi !== type) field.display = fromUi;
+  }
+  if (raw.options && typeof raw.options === 'object') field.options = raw.options;
+  if (raw.uiType) field.uiType = String(raw.uiType);
+  if (raw.group) field.group = String(raw.group).trim();
   return field;
 }
 
@@ -230,7 +245,7 @@ function parseValue(field, raw) {
     if (raw === 'false' || raw === false) return false;
     return null;
   }
-  if ((type === 'enum' && field.multiple) || type === 'array') {
+  if ((type === 'enum' && field.multiple) || type === 'array' || (field && field.table)) {
     if (Array.isArray(raw)) return raw.map((v) => String(v));
     if (typeof raw === 'string' && raw.trim()) {
       try {

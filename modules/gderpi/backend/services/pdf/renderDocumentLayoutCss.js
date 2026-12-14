@@ -4,7 +4,12 @@
 
 function renderDocumentLayoutCss() {
   return `
-    @page { size: A4; margin: 10mm 12mm 18mm 12mm; }
+    @page { size: A4; margin: 12mm 12mm 28mm 12mm; }
+    table.gderpi-devis-doc__lines thead { display: table-header-group; }
+    table.gderpi-devis-doc__lines tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
     body { padding: 12px; }
     .gderpi-devis-doc__sheet {
       padding: 8mm 14mm 10mm;
@@ -36,8 +41,8 @@ function renderDocumentLayoutCss() {
         max-width: none;
       }
       .gderpi-devis-doc__sheet {
-        min-height: calc(297mm - 28mm);
-        padding: 0 0 18mm;
+        min-height: calc(297mm - 40mm);
+        padding: 0 0 6mm;
       }
       .gderpi-devis-doc__page-footer {
         position: fixed;

@@ -149,6 +149,8 @@
     if (!onConfig) collapseNestedNavGroups();
   }
 
+  let placeReady = false;
+
   function navigate(tabId, options) {
     const id = String(tabId || 'dashboard').trim();
     const navOpts = options && typeof options === 'object' ? options : {};
@@ -158,6 +160,7 @@
     });
 
     updateNavState(id, navOpts);
+    if (placeReady || navOpts.remember) rememberNav(id, navOpts);
 
     const refresh = TAB_REFRESHERS[id];
     if (typeof refresh === 'function') {
@@ -173,9 +176,28 @@
     return Promise.resolve();
   }
 
+  function rememberNav(id, navOpts) {
+    const current = new URLSearchParams(window.location.search);
+    const next = new URLSearchParams();
+    if (current.get('from') === 'relation') {
+      next.set('from', 'relation');
+      ['fiche', 'contact', 'vue', 'q', 'dossier', 'onglet'].forEach((key) => {
+        const value = current.get(key);
+        if (value) next.set(key, value);
+      });
+    }
+    next.set('nav', id);
+    if (id === 'configuration') next.set('config', resolveConfigTab(navOpts));
+    const query = next.toString();
+    const url = window.location.pathname + (query ? '?' + query : '');
+    if (url !== window.location.pathname + window.location.search) {
+      window.history.replaceState(null, '', url);
+    }
+  }
+
   function openConfiguration(configTab, expandGroupFromBtn) {
     const tab = configTab || CONFIG_DEFAULT.configTab;
-    navigate('configuration', { configTab: tab });
+    navigate('configuration', { configTab: tab, remember: true });
     setConfigGroupOpen(true);
     if (expandGroupFromBtn) {
       expandNavGroup(expandGroupFromBtn.closest('.gderpi-nav-group'), '.gderpi-nav-btn--subparent');
@@ -220,7 +242,7 @@
         }
 
         collapseNestedNavGroups();
-        navigate(navId);
+        navigate(navId, { remember: true });
       });
     });
 
@@ -274,16 +296,56 @@
     try {
       await global.GderpiApi.apiCall('/health', { silent: true });
       global.GderpiLoading?.hide?.();
-      await navigate('dashboard');
+      const params = new URLSearchParams(window.location.search);
+      const devisId = params.get('devis');
+      const emailId = params.get('email');
+      const factureId = params.get('facture');
+      const commandeId = params.get('commande');
+      const savedNav = params.get('nav');
+      if (!devisId && !emailId && savedNav && TAB_REFRESHERS[savedNav]) {
+        await navigate(savedNav, { configTab: params.get('config') || undefined });
+      } else {
+        await navigate('dashboard');
+      }
       await global.GderpiNodesTab.reloadNodes();
       global.GderpiStatus.showStatus('GDERPI prêt.', 'success');
 
-      const params = new URLSearchParams(window.location.search);
-      const devisId = params.get('devis');
       if (devisId) {
         await navigate('devis');
         await global.GderpiDevisTab?.openDevis?.(devisId);
       }
+      if (commandeId && (factureId || params.get('nav') === 'facturation')) {
+        await navigate('facturation');
+        await global.GderpiFacturationTab?.previewFactureHtml?.(commandeId, factureId || null);
+      }
+      const commandeClientId = params.get('commandeClient');
+      if (commandeClientId) {
+        await navigate('commandes');
+        await global.GderpiCommandeClientEditor?.openCommande?.(commandeClientId);
+      }
+      const commandeFrsId = params.get('commandeFrs');
+      if (commandeFrsId) {
+        await navigate('achats');
+        await global.GderpiCommandeFournisseurEditor?.openCommandeFournisseur?.(commandeFrsId);
+      }
+      if (params.get('from') === 'relation') {
+        const back = document.getElementById('gderpi-back-relation');
+        if (back) {
+          const keep = new URLSearchParams();
+          ['fiche', 'contact', 'vue', 'q', 'dossier', 'onglet'].forEach((key) => {
+            const value = params.get(key);
+            if (value) keep.set(key, value);
+          });
+          const query = keep.toString();
+          back.href = 'prospect.php' + (query ? '?' + query : '');
+          back.hidden = false;
+        }
+      }
+      if (emailId) {
+        await navigate('emails');
+        await global.GderpiSentEmailsTab?.selectEmail?.(emailId);
+      }
+      placeReady = true;
     } catch (err) {
       global.GderpiStatus.showStatus(err.message || 'Erreur GDERPI', 'danger');
     } finally {

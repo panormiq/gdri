@@ -272,8 +272,8 @@ class MailService {
       subject,
       body: textBody,
       body_html: body_html || null,
-      attachments: attachments.length > 0 ? attachments.map(a => ({
-        filename: a.filename || a.path,
+      attachments: attachments.length > 0 ? attachments.map((a) => ({
+        filename: a.filename || a.path || 'document.pdf',
         path: a.path || null
       })) : [],
       status: 'pending',
@@ -291,10 +291,17 @@ class MailService {
         subject,
         text: textBody,
         html: body_html || null,
-        attachments: attachments.map(a => ({
-          filename: a.filename || a.path,
-          path: a.path || null
-        }))
+        attachments: attachments.map((a) => {
+          const file = { filename: a.filename || a.path || 'document.pdf' };
+          if (a.content) file.content = a.content;
+          else if (a.path) file.path = a.path;
+          if (a.contentType) file.contentType = a.contentType;
+          if (a.cid) {
+            file.cid = String(a.cid).replace(/^cid:/i, '');
+            file.contentDisposition = 'inline';
+          }
+          return file;
+        })
       };
       if (cc) mailOptions.cc = cc;
 

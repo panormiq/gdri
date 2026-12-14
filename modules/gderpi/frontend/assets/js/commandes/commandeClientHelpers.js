@@ -459,8 +459,10 @@
     if (!prodTotals.hasProducts && !devCount) return '—';
 
     const parts = [];
+    if (cmd?.bonLivraisonNumero) parts.push(String(cmd.bonLivraisonNumero));
     if (prodTotals.hasProducts && prodTotals.ordered > 0) {
-      let prodLabel = prodTotals.delivered + '/' + prodTotals.ordered;
+      const partial = prodTotals.delivered > 0 && prodTotals.remaining > 0;
+      let prodLabel = (partial ? 'Partiel ' : '') + prodTotals.delivered + '/' + prodTotals.ordered;
       if (prodTotals.dispo > 0 && prodTotals.remaining > 0) {
         prodLabel += ' · ' + prodTotals.dispo + ' dispo';
       }
@@ -489,6 +491,7 @@
   function facturePayeLabel(facture) {
     if (facture?.remboursementEnAttente) return { label: 'Remb. attente', tone: 'warn' };
     if (facture?.soldeeParAvoir) return { label: 'Soldée avoir', tone: 'muted' };
+    if (facture?.statutPaiement === 'partiellement_payee') return { label: 'Part. payée', tone: 'warn' };
     if (facture?.payee) return { label: 'Payée', tone: 'ok' };
     if (facture?.statutPaiement === 'partiellement_creditee') return { label: 'Part. créditée', tone: 'warn' };
     return { label: 'Non payée', tone: 'pending' };

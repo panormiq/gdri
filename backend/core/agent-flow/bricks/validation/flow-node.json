@@ -1,15 +1,32 @@
 {
   "id": "validation",
-  "name": "Sous-agent",
-  "version": "3.1.0",
+  "name": "Validation",
+  "version": "4.0.0",
   "family": "validation",
   "category": "human",
   "kind": "action",
   "interaction": "human",
   "visibility": "orchestrator-only",
-  "description": "Importe un agent GDRI (ex. Design page web) dans ce flux. Ce n’est pas une page cachée : l’agent existe dans Agents IA.",
+  "description": "Comment + quand : type de champ (checkbox, liste…) et moment de commit (changement ou bouton Terminer). Pas le quoi (Action) ni le où (Visualisation).",
+  "roleContract": {
+    "version": "1.0.0",
+    "purpose": "Comment + quand : type de champ et moment de commit.",
+    "does": [
+      "Fixe le widget (texte, liste, case…) et le commit (changement ou bouton Terminer).",
+      "Peut mettre le run en pause humaine (revue) sans inventer les champs métier."
+    ],
+    "doesNot": [
+      "Ne définit pas le quoi (Action).",
+      "Ne choisit pas le où (Visualisation).",
+      "N’exécute pas l’IA et n’émet pas vers l’extérieur."
+    ],
+    "constraints": [
+      "Couche « comment » (layerRoles).",
+      "Les champs affichés viennent de l’Action amont ; ce bloc ne fait que le mode d’interaction."
+    ]
+  },
   "canvas": {
-    "iconEmoji": "⧉",
+    "iconEmoji": "☑",
     "color": "#0d9488",
     "borderRadius": 12,
     "width": 220,
@@ -22,14 +39,30 @@
   },
   "operations": {
     "validation.pause": {
-      "label": "Importer / exécuter un sous-agent",
+      "label": "Comment / quand",
       "configSchema": {
         "type": "object",
         "properties": {
+          "fieldType": {
+            "type": "string",
+            "title": "Type de champ",
+            "enum": ["text", "textarea", "enum", "checkbox", "boolean", "number"],
+            "default": "checkbox"
+          },
+          "commitWhen": {
+            "type": "string",
+            "title": "Quand",
+            "enum": ["change", "finish"],
+            "enumLabels": {
+              "change": "À chaque changement",
+              "finish": "Bouton Terminer"
+            },
+            "default": "finish"
+          },
           "subTemplateId": {
             "type": "string",
-            "title": "Agent GDRI",
-            "default": "agent-design-page-web"
+            "title": "Sous-agent (optionnel, héritage)",
+            "default": ""
           },
           "subFlowId": {
             "type": "string",
@@ -39,9 +72,10 @@
         }
       },
       "outputMessage": {
-        "type": "subagent-result",
+        "type": "validation-how",
         "fields": [
-          { "key": "subFlowId", "label": "Sous-agent" },
+          { "key": "fieldType", "label": "Type" },
+          { "key": "commitWhen", "label": "Quand" },
           { "key": "decision", "label": "Décision" }
         ]
       }

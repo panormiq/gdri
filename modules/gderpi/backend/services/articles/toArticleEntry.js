@@ -12,6 +12,7 @@
  */
 
 const normalizeArticle = require('./normalizeArticle');
+const articleIsUnsourced = require('./articleIsUnsourced');
 
 function toArticleEntry(doc) {
   if (!doc) return null;
@@ -19,6 +20,7 @@ function toArticleEntry(doc) {
   return {
     ...normalized,
     articleId: normalized.id,
+    unsourced: articleIsUnsourced(normalized),
     createdAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : normalized.createdAt,
     updatedAt: doc.updatedAt instanceof Date ? doc.updatedAt.toISOString() : normalized.updatedAt
   };

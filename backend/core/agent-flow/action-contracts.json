@@ -135,6 +135,38 @@
           ]
         }
       ]
+    },
+    "table": {
+      "provider": "table",
+      "connectorId": "table",
+      "label": "Tableau",
+      "actions": [
+        {
+          "id": "table.group",
+          "label": "Grouper selon une liste",
+          "description": "Liste de valeurs inconnue + tableau de mails couplés : une table par valeur de la liste, mails rangés dedans.",
+          "writes": [
+            { "key": "intention", "label": "Intention" },
+            { "key": "couples", "label": "Mails du groupe" },
+            { "key": "couplesCount", "label": "Nombre de mails" },
+            { "key": "toList", "label": "Destinataires" },
+            { "key": "to", "label": "Destinataires (texte)" }
+          ],
+          "params": ["listSlug", "sourceSlug"]
+        },
+        {
+          "id": "table.unique-to",
+          "label": "Destinataires uniques",
+          "description": "Une ligne par adresse unique. Chaque ligne reprend tous les couples mail/intention qui lui sont rattachés (une intention peut viser plusieurs personnes). La Sortie mail envoie un mail par adresse (couples), sans boucle.",
+          "writes": [
+            { "key": "to", "label": "Destinataire" },
+            { "key": "destinataire", "label": "Destinataire" },
+            { "key": "couples", "label": "Mails rattachés" },
+            { "key": "couplesCount", "label": "Nombre de mails" },
+            { "key": "chapitres", "label": "Par intention" }
+          ]
+        }
+      ]
     }
   }
 }

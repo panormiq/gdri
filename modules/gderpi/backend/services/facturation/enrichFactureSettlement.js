@@ -10,13 +10,19 @@ function enrichFactureSettlement(facture) {
   const soldeeParAvoir = f.soldeeParAvoir === true
     || (!f.payee && settlement.fullyCredited && settlement.totalAvoirTtc > 0);
 
+  const paidInFull = settlement.resteAPayerTtc <= 0.0001
+    && (settlement.totalPayeTtc > 0.0001 || f.payee === true)
+    && !settlement.fullyCredited;
+
   let statutPaiement = 'non_payee';
   if (settlement.remboursementEnAttente) {
     statutPaiement = 'remboursement_en_attente';
-  } else if (f.payee === true) {
+  } else if (paidInFull) {
     statutPaiement = 'payee';
   } else if (soldeeParAvoir || settlement.fullyCredited) {
     statutPaiement = 'soldee_avoir';
+  } else if (settlement.totalPayeEnregistreTtc > 0.0001 && settlement.resteAPayerTtc > 0.0001) {
+    statutPaiement = 'partiellement_payee';
   } else if (settlement.totalAvoirTtc > 0 && settlement.resteDuTtc > 0) {
     statutPaiement = 'partiellement_creditee';
   }
@@ -24,6 +30,7 @@ function enrichFactureSettlement(facture) {
   return {
     ...f,
     ...settlement,
+    payee: statutPaiement === 'payee',
     soldeeParAvoir,
     soldeeParAvoirAt: f.soldeeParAvoirAt || null,
     statutPaiement

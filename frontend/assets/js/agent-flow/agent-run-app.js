@@ -16,17 +16,21 @@
     running: 'En cours',
     completed: 'OK',
     waiting_human: 'Validation',
+    waiting_app: 'App ouverte',
     failed: 'Erreur',
     rejected: 'Rejeté',
+    cancelled: 'Annulé',
     skipped: 'Non parcouru'
   };
 
   var RUN_LABEL = {
     running: 'Travail en cours…',
     waiting_human: 'En attente de validation',
+    waiting_app: 'App ouverte — câblez les boutons dans l’agent',
     completed: 'Terminé',
     failed: 'Échec',
-    rejected: 'Rejeté'
+    rejected: 'Rejeté',
+    cancelled: 'Annulé'
   };
 
   function headers() {
@@ -143,7 +147,10 @@
     });
     if (preview.debug) {
       html += '<details class="agent-run-io"><summary>Entrée — requête</summary><pre>' + esc(preview.debug.requestText || JSON.stringify(preview.debug.request || {}, null, 2) || '—') + '</pre></details>';
-      html += '<details class="agent-run-io"><summary>Sortie — réponse</summary><pre>' + esc(preview.debug.responseText || JSON.stringify(preview.debug.response || {}, null, 2) || '—') + '</pre></details>';
+      var rawReply = preview.debug.response && preview.debug.response.raw;
+      if (it && it.brickId === 'ia' && rawReply != null && String(rawReply).trim()) {
+        html += '<details class="agent-run-io"><summary>Sortie — réponse</summary><pre>' + esc(String(rawReply)) + '</pre></details>';
+      }
     }
     return html;
   }
@@ -222,6 +229,68 @@
     modalOpen = false;
   }
 
+  function fireVizOp(op, payload) {
+    if (!runId) return Promise.resolve({ success: false, error: 'Pas de run' });
+    return fetch(API + '/runs/' + encodeURIComponent(runId) + '/viz-op', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({
+        op: op,
+        values: (payload && payload.values) || {},
+        itemId: (payload && payload.itemId) || '',
+        nodeId: (payload && payload.nodeId) || '',
+        resumeToken: resumeToken
+      })
+    })
+      .then(parseJson)
+      .then(function(data) {
+        if (data && data.localCreate) return data;
+        if (!data.success) throw new Error(data.message || 'Échec');
+        applyView(data);
+        if (data.run && data.run.status === 'running') startPoll();
+        return data;
+      })
+      .catch(function(e) {
+        showMsg(e.message, 'err');
+        return { success: false, error: e.message };
+      });
+  }
+
+  function renderViz(progress) {
+    var host = document.getElementById('runVizHost');
+    if (!host) return;
+    var items = (progress && progress.items) || [];
+    var html = '';
+    var pageHtml = '';
+    for (var i = 0; i < items.length; i++) {
+      var prev = items[i] && items[i].preview;
+      if (!prev || !prev.html) continue;
+      html = prev.html;
+      if (/data-viz-page/.test(html) || /class="agent-viz-page"/.test(html)) pageHtml = html;
+    }
+    if (pageHtml) html = pageHtml;
+    if (!html) {
+      if (host.getAttribute('data-viz-live') === '1') return;
+      host.style.display = 'none';
+      host.innerHTML = '';
+      return;
+    }
+    host.style.display = '';
+    if (host.getAttribute('data-viz-live') === '1') return;
+    if (host.getAttribute('data-viz-snap') === html) return;
+    host.setAttribute('data-viz-snap', html);
+    host.innerHTML = html;
+    if (window.AgentVizNav && typeof window.AgentVizNav.bind === 'function') {
+      host._vizNavBound = false;
+      window.AgentVizNav.bind(host, {
+        apiBase: (window.AGENT_RUN_APP && window.AGENT_RUN_APP.apiBase) || '',
+        jwt: (window.AGENT_RUN_APP && window.AGENT_RUN_APP.jwt) || '',
+        onError: function (err) { showMsg(err, 'err'); },
+        onOp: fireVizOp
+      });
+    }
+  }
+
   function renderDone(run) {
     var box = document.getElementById('runDone');
     if (!box) return;
@@ -232,18 +301,30 @@
       ? 'Run terminé.'
       : (run.status === 'rejected'
         ? 'Run rejeté à la validation.'
-        : ('Échec : ' + (run.error || run.status || 'erreur')));
+        : (run.status === 'cancelled'
+          ? ('Annulé' + (run.error ? ' — ' + run.error : ''))
+          : ('Échec : ' + (run.error || run.status || 'erreur'))));
   }
 
   function applyView(data) {
     var run = data.run || {};
     applyFlow(data.flow);
     renderTimeline((data.progress && data.progress.items) || []);
+    renderViz(data.progress);
     var line = document.getElementById('runStatusLine');
     if (line) line.textContent = RUN_LABEL[run.status] || run.status || '';
 
+    if (run.resumeToken) resumeToken = run.resumeToken;
+    if (run.status === 'waiting_app') {
+      setHourglass(false);
+      setStopVisible(false);
+      stopPoll();
+      document.getElementById('runDone').style.display = 'none';
+      return;
+    }
     if (run.status === 'waiting_human') {
       setHourglass(false);
+      setStopVisible(false);
       stopPoll();
       openModal(run, data.progress);
       return;
@@ -253,11 +334,13 @@
     if (run.status === 'running') {
       setHourglass(true, 'Travail en cours…');
       document.getElementById('runDone').style.display = 'none';
+      setStopVisible(true);
       return;
     }
 
+    setStopVisible(false);
     setHourglass(false);
-    if (run.status === 'completed' || run.status === 'failed' || run.status === 'rejected') {
+    if (run.status === 'completed' || run.status === 'failed' || run.status === 'rejected' || run.status === 'cancelled') {
       stopPoll();
       renderDone(run);
     }
@@ -287,17 +370,40 @@
     }
   }
 
+  function openLaunchSpec() {
+    var scope = String(cfg.openScope || '').trim().toLowerCase();
+    if (!scope && typeof URL !== 'undefined') {
+      var u = new URL(window.location.href);
+      scope = String(u.searchParams.get('open') || u.searchParams.get('openScope') || '').trim().toLowerCase();
+    }
+    if (scope === 'load' || scope === 'mount' || scope === 'appear') scope = 'app';
+    if (scope !== 'app' && scope !== 'page' && scope !== 'hook') return null;
+    var target = String(cfg.openTarget || '').trim();
+    if (!target && typeof URL !== 'undefined') {
+      var q = new URL(window.location.href);
+      target = String(q.searchParams.get('target') || q.searchParams.get('hook') || q.searchParams.get('openTarget') || '').trim();
+    }
+    return { openScope: scope, openTarget: target };
+  }
+
   function startRun() {
     if (!flowId) {
       showMsg('Aucun agent à lancer (flowId manquant).', 'err');
       setHourglass(false);
       return;
     }
-    setHourglass(true, 'Démarrage…');
+    var open = openLaunchSpec();
+    var body = { async: true };
+    if (open) {
+      body.triggerMode = 'open';
+      body.openScope = open.openScope;
+      if (open.openTarget) body.openTarget = open.openTarget;
+    }
+    setHourglass(true, open ? 'Ouverture…' : 'Démarrage…');
     fetch(API + '/flows/' + encodeURIComponent(flowId) + '/run', {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify({ async: true })
+      body: JSON.stringify(body)
     })
       .then(parseJson)
       .then(function(data) {
@@ -375,8 +481,39 @@
       });
   }
 
+  function setStopVisible(on) {
+    var btn = document.getElementById('runBtnStop');
+    if (!btn) return;
+    btn.hidden = false;
+    btn.disabled = !on;
+  }
+
+  function cancelRun() {
+    if (!runId) return;
+    var btn = document.getElementById('runBtnStop');
+    if (btn) btn.disabled = true;
+    fetch(API + '/runs/' + encodeURIComponent(runId) + '/cancel', {
+      method: 'POST',
+      headers: headers(),
+      body: '{}'
+    })
+      .then(parseJson)
+      .then(function(data) {
+        if (!data.success) throw new Error(data.message || 'Échec de l’arrêt');
+        applyView(data);
+      })
+      .catch(function(e) {
+        if (btn) btn.disabled = false;
+        showMsg(e.message, 'err');
+      });
+  }
+
   document.getElementById('runBtnApprove').addEventListener('click', function() { decide('approve'); });
   document.getElementById('runBtnReject').addEventListener('click', function() { decide('reject'); });
+  var btnStop = document.getElementById('runBtnStop');
+  if (btnStop) {
+    btnStop.addEventListener('click', function() { cancelRun(); });
+  }
 
   if (runId) {
     pollOnce()

@@ -1,0 +1,154 @@
+{
+  "version": "1.0.0",
+  "description": "Fonctions d’émission par type de Sortie. L’Action (Mapper une sortie) choisit la fonction ; le contrat de champs en découle. Chaque provider a au moins une fonction.",
+  "providers": {
+    "mail": {
+      "label": "Mail",
+      "aliases": [],
+      "functions": [
+        {
+          "id": "mail.send",
+          "label": "Envoyer",
+          "description": "Envoie un mail (destinataire, sujet, corps, pièces jointes).",
+          "apply": {},
+          "fieldMode": "static",
+          "fields": [
+            { "key": "to", "label": "Destinataire", "required": true, "type": "text" },
+            { "key": "subject", "label": "Sujet", "required": false, "type": "text" },
+            { "key": "body", "label": "Corps", "required": true, "type": "textarea" },
+            { "key": "attachments", "label": "Pièces jointes", "required": false, "type": "file" }
+          ]
+        }
+      ]
+    },
+    "facebook": {
+      "label": "Facebook",
+      "aliases": [],
+      "functions": [
+        {
+          "id": "facebook.reply",
+          "label": "Répondre",
+          "description": "Répond à un commentaire ou un message.",
+          "apply": { "action": "reply" },
+          "fieldMode": "static",
+          "fields": [
+            { "key": "message", "label": "Message", "required": true, "type": "textarea" }
+          ]
+        },
+        {
+          "id": "facebook.publish",
+          "label": "Publier",
+          "description": "Publie un post sur la page.",
+          "apply": { "action": "publish" },
+          "fieldMode": "static",
+          "fields": [
+            { "key": "message", "label": "Message", "required": true, "type": "textarea" }
+          ]
+        }
+      ]
+    },
+    "http": {
+      "label": "HTTP",
+      "aliases": ["webhook"],
+      "functions": [
+        {
+          "id": "http.emit",
+          "label": "Émettre",
+          "description": "POST / PUT vers l’URL du connecteur.",
+          "apply": {},
+          "fieldMode": "static",
+          "fields": [
+            { "key": "body", "label": "Corps", "required": false, "type": "textarea" }
+          ]
+        }
+      ]
+    },
+    "collection": {
+      "label": "Collection",
+      "aliases": [],
+      "functions": [
+        {
+          "id": "collection.insert",
+          "label": "Créer une ligne",
+          "description": "Insert une ligne. Contrat = champs de la collection.",
+          "apply": { "writeMode": "insert" },
+          "fieldMode": "collection-model",
+          "fields": []
+        },
+        {
+          "id": "collection.update",
+          "label": "Mettre à jour",
+          "description": "Met à jour une ligne existante (clé + champs).",
+          "apply": { "writeMode": "update" },
+          "fieldMode": "collection-model+match",
+          "fields": []
+        },
+        {
+          "id": "collection.upsert",
+          "label": "Créer ou mettre à jour",
+          "description": "Crée la ligne si la clé est introuvable, sinon met à jour.",
+          "apply": { "writeMode": "upsert" },
+          "fieldMode": "collection-model+match",
+          "fields": []
+        },
+        {
+          "id": "collection.delete",
+          "label": "Supprimer",
+          "description": "Supprime la ligne identifiée par la clé.",
+          "apply": { "writeMode": "delete" },
+          "fieldMode": "collection-match",
+          "fields": []
+        }
+      ]
+    },
+    "flow": {
+      "label": "Flux nommé",
+      "aliases": ["flux"],
+      "functions": [
+        {
+          "id": "flow.publish",
+          "label": "Publier",
+          "description": "Publie les champs cochés sous un nom de flux.",
+          "apply": {},
+          "fieldMode": "static",
+          "fields": [
+            { "key": "exportName", "label": "Nom de la sortie", "required": true, "type": "text" }
+          ]
+        }
+      ]
+    },
+    "parametre": {
+      "label": "Paramètres (self)",
+      "aliases": ["parameter", "self"],
+      "functions": [
+        {
+          "id": "parametre.publish",
+          "label": "Publier",
+          "description": "Publie les paramètres sous hook.\"nom\".value.",
+          "apply": {},
+          "fieldMode": "static",
+          "fields": [
+            { "key": "exportName", "label": "Nom", "required": true, "type": "text" }
+          ]
+        }
+      ]
+    },
+    "disk": {
+      "label": "Fichier",
+      "aliases": [],
+      "functions": [
+        {
+          "id": "disk.write",
+          "label": "Écrire",
+          "description": "Écrit le contenu préparé dans un fichier.",
+          "apply": {},
+          "fieldMode": "static",
+          "fields": [
+            { "key": "path", "label": "Chemin", "required": true, "type": "text" },
+            { "key": "body", "label": "Contenu", "required": false, "type": "textarea" }
+          ]
+        }
+      ]
+    }
+  }
+}

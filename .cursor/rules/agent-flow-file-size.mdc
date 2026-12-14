@@ -1,0 +1,30 @@
+---
+description: Taille des fichiers agent-flow — ne plus gonfler le canvas
+globs: backend/core/agent-flow/**,frontend/assets/js/agent-flow/**,frontend/pages/entity-agent-editor.php
+alwaysApply: false
+---
+
+# Taille des fichiers agent-flow
+
+Cible projet : **300–400 lignes max** par fichier (`RECAP-PROJET.md`). Un fichier = un sujet.
+
+## Canvas (gel)
+
+`frontend/assets/js/agent-flow/agent-canvas.js` est un monolithe (~28k). **Ne plus y ajouter de feature.**
+
+- **Interdit** : nouvelle fonction, panneau, famille, mapping, viz, mail, compose dans ce fichier.
+- **Autorisé** : extraire du code existant vers un nouveau fichier ; coller un appel (1–5 lignes) vers ce module ; correctif d’un bug **dans une fonction déjà là**, sans en créer.
+
+## Où mettre le nouveau code
+
+1. Nouveau fichier `frontend/assets/js/agent-flow/<domaine>.js` (ex. `canvas-mail.js`, `canvas-viz-fields.js`).
+2. En-tête : rôle, ce qu’il expose (`window.AgentFlowMail = …`).
+3. Le charger dans `entity-agent-editor.php` (`$extra_scripts`), **avant** `agent-canvas.js` si le canvas l’appelle.
+4. Si le fichier dépasse ~400 lignes → découper encore, ne pas continuer à coller.
+
+Backend : même plafond. Nouveau domaine = nouveau fichier (`hookList.js`, `dataTable.js`), pas un append dans `FlowExecutor.js` / `AgentFlowService.js` déjà gros.
+
+```
+❌  +200 lignes dans agent-canvas.js
+✅  canvas-mail.js (~200 lignes) + 3 lignes de glue dans le canvas
+```

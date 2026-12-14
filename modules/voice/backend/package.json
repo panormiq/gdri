@@ -1,0 +1,27 @@
+{
+  "name": "voice",
+  "displayName": "Notes vocales",
+  "version": "0.1.0",
+  "description": "Mémo vocal transcrit, et compte-rendu de réunion avec reconnaissance des voix enregistrées.",
+  "icon": "🎙️",
+  "author": "GDR-Innovation",
+  "main": "index.js",
+  "enabled": true,
+  "routes": ["/api/voice"],
+  "type": "commonjs",
+  "requiredServices": ["ia"],
+  "compatibleVersion": ">=1.0.0",
+  "catalog": {
+    "type": "app",
+    "visibility": "public",
+    "entry_url": "pages/modules/voice.php"
+  },
+  "app": {
+    "id": "voice",
+    "label": "Notes vocales",
+    "description": "Dicter un mémo ou un compte-rendu de réunion.",
+    "category": "operations",
+    "tags": ["voix", "transcription", "réunion", "mémo"],
+    "entryPath": "/modules/voice"
+  }
+}

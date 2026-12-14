@@ -143,6 +143,8 @@ function normalizeClient(raw) {
     conditionsPaiementEcheance: ECHEANCES[echeanceRaw] ? echeanceRaw : '',
     conditionsPaiementComplement: String(c.conditionsPaiementComplement || '').trim(),
     afficherBonPourAccordParDefaut: c.afficherBonPourAccordParDefaut === true,
+    ventilerLivraisonClientParDefaut: c.ventilerLivraisonClientParDefaut === true,
+    devisEnvoiPieceJointe: c.devisEnvoiPieceJointe === true,
     notes: String(c.notes || '').trim(),
     documents: normalizeTierDocuments(c.documents),
     annuaireOrganisationId: c.annuaireOrganisationId != null

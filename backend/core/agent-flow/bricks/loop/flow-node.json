@@ -7,6 +7,22 @@
   "kind": "action",
   "visibility": "orchestrator-only",
   "description": "Répéter des actions : flux principal gauche → droite, corps de boucle en U en dessous.",
+  "roleContract": {
+    "version": "1.0.0",
+    "purpose": "Répéter le corps de boucle (lignes, N fois, ou jusqu’à un résultat).",
+    "does": [
+      "Parcourt un tableau, répète N fois, ou jusqu’à une condition, avec un plafond de sécurité.",
+      "Expose loopIteration / item / loopDone ; le métier reste dans les blocs du corps."
+    ],
+    "doesNot": [
+      "Ne contient pas le métier : le corps (Action, IA, Sortie…) le fait.",
+      "N’émet pas elle-même vers un connecteur."
+    ],
+    "constraints": [
+      "Canvas : flux principal gauche → droite, corps en U (sortie body / entrée return).",
+      "maxIterations est un garde-fou, pas une option métier à contourner."
+    ]
+  },
   "canvas": {
     "iconEmoji": "↻",
     "color": "#a855f7",

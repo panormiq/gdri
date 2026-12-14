@@ -37,6 +37,7 @@ renderConsoleLayoutStart(
         <button type="button" class="btn btn-outline" id="btnTplFacebook">Créer Agent Facebook</button>
         <button type="button" class="btn btn-outline" id="btnTplAssisted">Créer Agent avec validation</button>
         <button type="button" class="btn btn-outline" id="btnTplInvoices">Créer Agent factures mail</button>
+        <button type="button" class="btn btn-outline" id="btnTplAppCrud">Créer CRUD · collection</button>
         <span class="text-muted small" style="align-self:center;">Chaque modèle crée votre propre agent (modifiable).</span>
     </div>
 </div>
@@ -89,6 +90,8 @@ renderConsoleLayoutStart(
     if (btnTplAs) btnTplAs.addEventListener('click', function() { createFromTemplate('agent-assisted-doc'); });
     var btnTplInv = document.getElementById('btnTplInvoices');
     if (btnTplInv) btnTplInv.addEventListener('click', function() { createFromTemplate('agent-mail-invoices'); });
+    var btnTplApp = document.getElementById('btnTplAppCrud');
+    if (btnTplApp) btnTplApp.addEventListener('click', function() { createFromTemplate('agent-app-crud'); });
 })();
 
 window.AGENTS_LIST_APP = <?= json_encode([

@@ -117,7 +117,7 @@ ${renderDocumentEmailHead()}
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;padding:32px 16px;">
     <tr><td align="center">
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 24px rgba(15,23,42,.08);">
-        ${renderDocumentEmailHeader({ type: 'commande_confirmation', numero: vars.numero, boutique: vars.boutique })}
+        ${renderDocumentEmailHeader({ type: 'commande_confirmation', numero: vars.numero, boutique: vars.boutique, clientNumero: String(commande?.documentClient || commande?.referenceClient || devis?.documentClient || devis?.referenceClient || '').trim() })}
         ${renderDocumentEmailIntroRow(intro)}
         ${renderDocumentEmailMetaRow('Devis', vars.devisNumero)}
         ${renderDocumentEmailMetaRow('Montant TTC', vars.montantTtc)}

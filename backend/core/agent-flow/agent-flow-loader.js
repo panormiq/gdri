@@ -6,6 +6,7 @@
 const flowBrickRegistry = require('./FlowBrickRegistry');
 const { AgentFlowScheduler } = require('./AgentFlowScheduler');
 const createAgentFlowsRouter = require('../../routes/agent-flows');
+const createProjectsRouter = require('../../routes/projects');
 
 let scheduler = null;
 
@@ -27,9 +28,17 @@ async function loadAgentFlows(app, database) {
   }
 
   app.use('/api/agent-flows', createAgentFlowsRouter(database));
+  app.use('/api/projects', createProjectsRouter());
 
   scheduler = new AgentFlowScheduler(database);
   await scheduler.init();
+  try {
+    const { AgentFlowService } = require('./AgentFlowService');
+    const n = await new AgentFlowService(database).interruptOrphanRunning();
+    if (n) console.log(`🧩 ${n} run(s) orphelin(s) marqué(s) annulé(s) (redémarrage)`);
+  } catch (e) {
+    console.warn('  ⚠️ Nettoyage runs orphelins:', e.message);
+  }
   scheduler.start();
 }
 

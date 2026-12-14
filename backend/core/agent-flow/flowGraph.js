@@ -35,6 +35,10 @@ function isCasePort(port) {
   return p === 'default' || p.indexOf('case:') === 0;
 }
 
+function isStreamPort(port) {
+  return String(port || '') === 'stream';
+}
+
 function nodeNextPortMap(node) {
   if (!node || !node.nextPortIds || typeof node.nextPortIds !== 'object' || Array.isArray(node.nextPortIds)) {
     return {};
@@ -92,7 +96,7 @@ function syncNextAliases(node) {
 
 function addOutgoing(node, targetId, port) {
   if (!node || !targetId) return node;
-  if (isCasePort(port)) {
+  if (isCasePort(port) || isStreamPort(port)) {
     if (!node.nextPortIds || typeof node.nextPortIds !== 'object') node.nextPortIds = {};
     const list = nodeNextPortIds(node, port);
     if (list.indexOf(targetId) === -1) list.push(targetId);
@@ -115,7 +119,7 @@ function removeOutgoing(node, targetId, port) {
   if (!port || isFalsePort(port)) {
     node.nextFalseIds = nodeNextFalseIds(node).filter((id) => id !== targetId);
   }
-  if (!port || isCasePort(port)) {
+  if (!port || isCasePort(port) || isStreamPort(port)) {
     const map = nodeNextPortMap(node);
     Object.keys(map).forEach((p) => {
       if (port && p !== port) return;
@@ -269,6 +273,19 @@ function reachableNodes(seedIds, nodes) {
   return out;
 }
 
+function iaNotLaunched(nodes, completed) {
+  const done = completed && typeof completed === 'object' ? completed : {};
+  const list = Array.isArray(nodes) ? nodes : [];
+  return list.filter((node) => {
+    if (!node || node.brickId !== 'ia' || !node.id || done[node.id]) return false;
+    const parents = incomingNodes(list, node.id);
+    return parents.some((parent) => {
+      if (!parent || !parent.id || !done[parent.id]) return false;
+      return nodeNextIds(parent).indexOf(String(node.id)) >= 0;
+    });
+  });
+}
+
 function remainingConsumerNodes(nodes, queue, nextIds, completed, currentId) {
   const done = completed && typeof completed === 'object' ? completed : {};
   const current = String(currentId || '').trim();
@@ -287,6 +304,7 @@ module.exports = {
   isLoopNode,
   isFalsePort,
   isCasePort,
+  isStreamPort,
   nodeNextIds,
   nodeNextFalseIds,
   nodeNextPortIds,
@@ -305,5 +323,6 @@ module.exports = {
   resolveNextIds,
   descendantBranchNodes,
   reachableNodes,
-  remainingConsumerNodes
+  remainingConsumerNodes,
+  iaNotLaunched
 };

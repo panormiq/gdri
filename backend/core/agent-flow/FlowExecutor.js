@@ -23,11 +23,15 @@ const {
   parentsReadyToJoin,
   ancestorSlugs,
   descendantBranchNodes,
-  remainingConsumerNodes
+  remainingConsumerNodes,
+  iaNotLaunched
 } = require('./flowGraph');
 const { findStartTriggerNodes, launchOptsFromPayload } = require('./triggerMatch');
+const { isOpenMode } = require('./triggerOpen');
+const { isInnerNode, isInsertableNode, innerExitIds, envelopeParentsReady, continueInnerChain } = require('./innerSubAgent');
 const { ensureAllSlugs, namespaceBag, nsOrder, scopePreviousToSlugs, readFromNamespaces, readFromBag, normalizeNsPath } = require('./nodeNamespace');
 const { getMapping, resolveSlot, resolveSlotString, resolveSlotNonEmpty } = require('./inputMapping');
+const { collectMailEmitRows, listFromToValue } = require('./mailEmitRows');
 const { applyFlowConsume, neededPathsForNodes, projectPrevious } = require('./flowConsume');
 const { renderBound } = require('./blockTemplate');
 const {
@@ -39,11 +43,13 @@ const {
 } = require('./productionTemplates');
 const {
   collectItems,
+  itemsFromTableFields,
   projectCurrent,
   asDataTable,
   interpolateTable,
   readPath,
   isDataTableAlias,
+  tableSlugFromMappingPath,
   pickDataTable,
   readIndexedField,
   expandIndexTokens,
@@ -59,6 +65,7 @@ const {
   applyIaConfiance
 } = require('./dataTable');
 const { extractOutputError, snapshotIncomingTables, buildBlockIoDebug } = require('./runProgress');
+const liveRuns = require('./liveRuns');
 
 function attachmentsFromBag(bag) {
   if (!bag || typeof bag !== 'object') return null;
@@ -102,7 +109,7 @@ class FlowExecutor {
 
     const context = this.buildContext(flow, triggerMode, options.triggeredBy, triggerPayload);
 
-    return this.runSteps(flow, run, context, flowService, 0, []);
+    return this.runTracked(flow, run, context, flowService, 0, []);
   }
 
   /**
@@ -123,10 +130,10 @@ class FlowExecutor {
     const context = this.buildContext(flow, triggerMode, options.triggeredBy, triggerPayload);
 
     setImmediate(() => {
-      this.runSteps(flow, run, context, flowService, 0, []).catch(async (error) => {
+      this.runTracked(flow, run, context, flowService, 0, []).catch(async (error) => {
         try {
           const latest = await flowService.getRunById(run._id);
-          if (latest && (latest.status === 'completed' || latest.status === 'waiting_human' || latest.status === 'rejected')) {
+          if (latest && (latest.status === 'completed' || latest.status === 'waiting_human' || latest.status === 'rejected' || latest.status === 'cancelled')) {
             return;
           }
           await flowService.finishRun(run._id, {
@@ -140,6 +147,39 @@ class FlowExecutor {
       });
     });
     return run;
+  }
+
+  async withLiveRun(flow, run, fn) {
+    liveRuns.register(run, {
+      flowId: flow && flow._id,
+      flowName: flow && flow.name,
+      entrepriseId: flow && flow.entrepriseId
+    });
+    try {
+      return await fn();
+    } finally {
+      liveRuns.unregister(run && run._id);
+    }
+  }
+
+  async runTracked(flow, run, context, flowService, startIndex, stepResults) {
+    return this.withLiveRun(flow, run, () => this.runSteps(flow, run, context, flowService, startIndex, stepResults));
+  }
+
+  async stopIfCancelled(run, flowService, stepResults) {
+    const latest = await flowService.getRunById(run && run._id);
+    const flagged = liveRuns.isCancelled(run && run._id);
+    const mongoStopped = latest && latest.status && latest.status !== 'running';
+    if (!flagged && !mongoStopped) return null;
+    if (latest && latest.status === 'running') {
+      await flowService.finishRun(run._id, {
+        status: 'cancelled',
+        steps: stepResults || (latest.steps || []),
+        error: latest.error || 'Annulé'
+      });
+    }
+    liveRuns.requestCancel(run && run._id);
+    return flowService.getRunById(run._id);
   }
 
   /**
@@ -260,11 +300,179 @@ class FlowExecutor {
         { _id: run._id },
         { $set: { pendingNodeId: null, pendingNodeIds: [] } }
       );
-      return this.runGraph(flow, run, context, flowService, stepResults, nextIds);
+      return this.withLiveRun(flow, run, () => this.runGraph(flow, run, context, flowService, stepResults, nextIds));
     }
 
     const startIndex = Number.isFinite(pendingIdx) ? pendingIdx + 1 : 0;
-    return this.runLinearSteps(flow, run, context, flowService, startIndex, stepResults);
+    return this.withLiveRun(flow, run, () => this.runLinearSteps(flow, run, context, flowService, startIndex, stepResults));
+  }
+
+  /**
+   * Bouton câblé d’une visualisation (créer / sauver / supprimer).
+   * Liste Créer sans câble = formulaire vide côté client.
+   * Formulaire Créer = chaîne insert (pas Modifier).
+   */
+  async fireVizOp(runId, { op, values, itemId, nodeId, resumeToken, resumedBy = null } = {}) {
+    const {
+      vizOpFireTargets,
+      vizOpTargets,
+      isVizOpPort,
+      itemFromVizOp,
+      vizButtonTriggers,
+      triggerEventOutput,
+      isCreateWrite
+    } = require('./vizOps');
+    const { AgentFlowService } = require('./AgentFlowService');
+    const flowService = new AgentFlowService(this.database);
+    const run = await flowService.getRunById(runId);
+    if (!run) throw new Error('Run introuvable');
+    if (run.status !== 'waiting_app') {
+      throw new Error('L’app n’attend plus un bouton');
+    }
+    if (!resumeToken || resumeToken !== run.resumeToken) {
+      throw new Error('Jeton de reprise invalide');
+    }
+    const rawOp = String(op || '').trim();
+    if (!isVizOpPort(rawOp)) throw new Error('Bouton inconnu');
+    const rawId = String(itemId || (values && typeof values === 'object' && (values.id || values._id)) || '').trim();
+    const extras = {
+      itemId: rawId,
+      values,
+      submit: rawOp === 'save' && !rawId
+    };
+    const kind = (rawOp === 'save' && !rawId) ? 'create' : rawOp;
+    const writing = kind === 'delete' || kind === 'save' || isCreateWrite(extras);
+
+    const flow = await flowService.getFlowById(run.flowId);
+    if (!flow) throw new Error('Flow introuvable');
+    const canvasNodes = this.getCanvasNodes(flow);
+    ensureAllSlugs(canvasNodes);
+    const wantViz = String(nodeId || '').trim();
+    const vizNode = (wantViz && canvasNodes.find((n) => n && String(n.id) === wantViz))
+      || canvasNodes.find((n) => n && (n.id === run.pendingStepId || n.id === run.pendingNodeId)
+        && n.brickId === 'visualization' && vizOpFireTargets(flow, n, kind, extras).length)
+      || canvasNodes.find((n) => n && n.brickId === 'visualization' && vizOpFireTargets(flow, n, kind, extras).length)
+      || (!writing && canvasNodes.find((n) => n && n.brickId === 'visualization' && vizOpTargets(n, kind).length))
+      || null;
+    if (!vizNode) throw new Error('Bloc visualisation introuvable');
+
+    const nexts = vizOpFireTargets(flow, vizNode, kind, extras);
+    if (!nexts.length) {
+      const err = new Error(
+        kind === 'create' && !writing
+          ? 'SHOW_CREATE_FORM'
+          : ('Câblez « ' + (kind === 'create' ? 'Créer' : (kind === 'save' ? 'Modifier' : 'Supprimer'))
+            + ' » : déclencheur bouton (ou port d’action).')
+      );
+      err.code = kind === 'create' && !writing ? 'LOCAL_CREATE' : 'UNWIRED';
+      throw err;
+    }
+
+    const context = run.pausedContext || this.buildContext(flow, run.triggerMode, resumedBy, {});
+    const bag = itemFromVizOp(values, kind === 'create' ? '' : rawId, kind);
+    context.previous = {
+      ...(context.previous && typeof context.previous === 'object' ? context.previous : {}),
+      ...bag.values,
+      item: bag.item,
+      values: bag.values,
+      id: bag.id || bag.item.id,
+      _id: bag.id || bag.item._id,
+      __vizOp: kind
+    };
+    context.__keepAppOpen = true;
+    context.__vizNodeId = vizNode.id;
+
+    const stepResults = Array.isArray(run.steps) ? [...run.steps] : [];
+    const triggerOut = triggerEventOutput(bag, kind);
+    const stampedAt = new Date();
+    if (writing) {
+      const fired = {};
+      nexts.forEach((id) => { fired[String(id)] = true; });
+      vizButtonTriggers(flow, vizNode, kind).forEach((tr) => {
+        if (!tr || !tr.id) return;
+        const hits = nodeNextIds(tr).some((id) => fired[String(id)]);
+        if (!hits) return;
+        stepResults.push({
+          stepId: tr.id,
+          brickId: tr.brickId || 'trigger',
+          operation: null,
+          status: 'completed',
+          error: null,
+          startedAt: stampedAt,
+          completedAt: stampedAt,
+          output: triggerOut
+        });
+      });
+      this.applyVizClickToSteps(stepResults, vizNode, triggerOut, kind, stampedAt);
+    }
+
+    await flowService.runsCol().updateOne(
+      { _id: run._id },
+      {
+        $set: {
+          status: 'running',
+          resumeToken: null,
+          pendingStepIndex: null,
+          pendingStepId: vizNode.id,
+          pendingNodeId: null,
+          pendingNodeIds: [],
+          pausedContext: context
+        }
+      }
+    );
+    return this.withLiveRun(flow, run, () => this.runGraph(flow, run, context, flowService, stepResults, nexts));
+  }
+
+  applyVizClickToSteps(stepResults, vizNode, event, kind, stampedAt) {
+    const id = String((vizNode && vizNode.id) || '').trim();
+    if (!id || !Array.isArray(stepResults)) return;
+    const fromValues = (event && event.values && typeof event.values === 'object') ? event.values : {};
+    const out = {
+      type: 'visualization',
+      success: true,
+      __vizOp: kind,
+      values: fromValues,
+      item: event && event.item,
+      id: event && event.id,
+      items: event && event.items,
+      itemsCount: event && event.itemsCount
+    };
+    let idx = -1;
+    for (let i = stepResults.length - 1; i >= 0; i -= 1) {
+      if (String(stepResults[i] && stepResults[i].stepId) === id) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx >= 0) {
+      const prev = stepResults[idx].output && typeof stepResults[idx].output === 'object'
+        ? stepResults[idx].output
+        : {};
+      stepResults[idx] = {
+        ...stepResults[idx],
+        status: 'completed',
+        completedAt: stampedAt,
+        output: {
+          ...prev,
+          ...out,
+          html: prev.html,
+          css: prev.css,
+          vizNav: prev.vizNav,
+          __incomingTables: prev.__incomingTables
+        }
+      };
+      return;
+    }
+    stepResults.push({
+      stepId: id,
+      brickId: 'visualization',
+      operation: null,
+      status: 'completed',
+      error: null,
+      startedAt: stampedAt,
+      completedAt: stampedAt,
+      output: out
+    });
   }
 
   /**
@@ -276,7 +484,7 @@ class FlowExecutor {
     const starts = findStartTriggerNodes(flow, launchOptsFromPayload(triggerMode, triggerPayload));
     if (!starts.length) {
       const m = String(triggerMode || '').toLowerCase();
-      if (m === 'webhook' || m === 'http' || m === 'polling' || m === 'poll' || m === 'cron') {
+      if (m === 'webhook' || m === 'http' || m === 'polling' || m === 'poll' || m === 'cron' || isOpenMode(m)) {
         return null;
       }
       return undefined;
@@ -364,7 +572,13 @@ class FlowExecutor {
         ...context.message
       };
     }
+    if (context.previous && Object.prototype.hasOwnProperty.call(payload, 'suite')) {
+      context.previous.suite = payload.suite ? 'oui' : '';
+    }
     context.__compose = this.composeValueIndex(flow);
+    const { seedHookContext } = require('./hookValue');
+    const hookOverrides = payload.hookValues || payload.hook || null;
+    context.previous = seedHookContext(flow, context.previous, hookOverrides);
     return context;
   }
 
@@ -422,17 +636,23 @@ class FlowExecutor {
     if (preferredNodeId) return [String(preferredNodeId)];
 
     const payload = (context && context.trigger && context.trigger.payload) || {};
+    if (Array.isArray(payload.startNodeIds) && payload.startNodeIds.length) {
+      const wanted = payload.startNodeIds.map((id) => String(id || '').trim()).filter(Boolean);
+      if (wanted.length) return wanted;
+    }
     const starts = findStartTriggerNodes(flow, {
+      ...launchOptsFromPayload(
+        context && context.trigger && context.trigger.mode,
+        payload
+      ),
       triggerNodeId: payload.triggerNodeId || payload.nodeId || (context.trigger && context.trigger.nodeId),
-      triggerMode: context && context.trigger && context.trigger.mode,
-      instanceId: payload.instanceId || (context.message && context.message.instanceId),
-      pageId: payload.pageId,
-      accountRef: payload.accountRef
+      instanceId: payload.instanceId || (context.message && context.message.instanceId)
     });
     if (starts.length) return starts.map((t) => String(t.id)).filter(Boolean);
 
-    const triggers = nodes.filter((n) => n.kind === 'trigger' || n.brickId === 'trigger');
-    if (!triggers.length && nodes[0] && nodes[0].id) return [String(nodes[0].id)];
+    const top = nodes.filter((n) => n && n.id && !isInnerNode(n));
+    const triggers = top.filter((n) => n.kind === 'trigger' || n.brickId === 'trigger');
+    if (!triggers.length && top[0]) return [String(top[0].id)];
     return [];
   }
 
@@ -459,6 +679,19 @@ class FlowExecutor {
       const s = id == null ? '' : String(id).trim();
       if (!s || queue.indexOf(s) !== -1) return;
       const n = byId && byId[s];
+      if (n && isInnerNode(n) && !continueInnerChain(n, byId, completed)) {
+        const envId = String(n.innerOf || '').trim();
+        if (!envId || queue.indexOf(envId) !== -1) return;
+        const env = byId && byId[envId];
+        if (env && env.brickId === 'loop') {
+          delete seen[envId];
+          if (completed) delete completed[envId];
+        } else if (seen[envId]) {
+          return;
+        }
+        queue.push(envId);
+        return;
+      }
       if (n && n.brickId === 'loop') {
         delete seen[s];
         if (completed) delete completed[s];
@@ -493,7 +726,7 @@ class FlowExecutor {
       const s = String(id || '').trim();
       if (!s || !byId[s]) return;
       if (seen[s] && !(byId[s] && byId[s].brickId === 'loop')) return;
-      if (parentsReadyToJoin(s, nodes, snapshot, completed, byId)) ready.push(s);
+      if (envelopeParentsReady(s, nodes, snapshot, completed, byId)) ready.push(s);
       else queue.push(s);
     });
     return ready;
@@ -527,6 +760,8 @@ class FlowExecutor {
 
     try {
       while (queue.length && guard < 2000) {
+        const stopped = await this.stopIfCancelled(run, flowService, stepResults);
+        if (stopped) return stopped;
         guard += 1;
         const ready = this.pickReadyGraphBatch(queue, seen, completed, nodes, byId);
         if (!ready.length) {
@@ -553,7 +788,10 @@ class FlowExecutor {
         const batch = await Promise.all(ready.map((id) => this.executeGraphNode(byId[id], context, flow, run, byId)));
         batch.sort((a, b) => ready.indexOf(a.node.id) - ready.indexOf(b.node.id));
 
-        const failed = batch.find((item) => item && item.error);
+        const cancelledBatch = await this.stopIfCancelled(run, flowService, stepResults);
+        if (cancelledBatch) return cancelledBatch;
+
+        const failed = batch.find((item) => item && item.error && !item.cancelled);
         if (failed) {
           const node = failed.node;
           stepResults.push({
@@ -575,8 +813,8 @@ class FlowExecutor {
           return flowService.runsCol().findOne({ _id: run._id });
         }
 
-        const waiting = batch.filter((item) => item && item.waitingHuman);
-        const ok = batch.filter((item) => item && !item.waitingHuman);
+        const waiting = batch.filter((item) => item && (item.waitingHuman || item.waitingApp));
+        const ok = batch.filter((item) => item && !item.waitingHuman && !item.waitingApp);
 
         for (let i = 0; i < ok.length; i += 1) {
           const item = ok[i];
@@ -588,6 +826,16 @@ class FlowExecutor {
           const nexts = node.kind === 'trigger' || node.brickId === 'trigger'
             ? nodeNextIds(node)
             : resolveNextIds(node, output);
+          if (node.brickId === 'ia') {
+            nodeNextPortIds(node, 'stream').forEach((id) => {
+              if (nexts.indexOf(id) === -1) nexts.push(id);
+            });
+          }
+          if (isInsertableNode(node)) {
+            innerExitIds(nodes, node.id).forEach((id) => {
+              if (nexts.indexOf(id) === -1) nexts.push(id);
+            });
+          }
           if (output && output.__clearLoopBody) {
             this.clearLoopBodySeen(node, seen, byId, completed);
           }
@@ -629,11 +877,12 @@ class FlowExecutor {
         if (waiting.length) {
           const item = waiting[0];
           const node = item.node;
+          const waitStatus = item.waitingApp ? 'waiting_app' : 'waiting_human';
           stepResults.push({
             stepId: node.id,
             brickId: node.brickId,
             operation: node.operation || null,
-            status: 'waiting_human',
+            status: waitStatus,
             startedAt: item.startedAt,
             completedAt: null,
             output: item.output
@@ -641,8 +890,10 @@ class FlowExecutor {
           const pendingIds = nodeNextIds(node);
           if (context && typeof context === 'object') {
             context.__graphQueue = queue.slice();
+            context.__vizNodeId = node.id;
           }
           const paused = await flowService.pauseRun(run._id, {
+            status: waitStatus,
             steps: stepResults,
             pendingStepIndex: stepResults.length - 1,
             pendingStepId: node.id,
@@ -662,10 +913,55 @@ class FlowExecutor {
         });
       }
 
+      if (context && context.__keepAppOpen && context.__vizNodeId) {
+        const { stampVizTriggerWithWrite } = require('./vizOps');
+        stampVizTriggerWithWrite(stepResults);
+        const vizId = String(context.__vizNodeId);
+        const paused = await flowService.pauseRun(run._id, {
+          status: 'waiting_app',
+          steps: stepResults,
+          pendingStepIndex: stepResults.length - 1,
+          pendingStepId: vizId,
+          pendingNodeId: null,
+          pendingNodeIds: [],
+          pausedContext: context,
+          output: (stepResults[stepResults.length - 1] && stepResults[stepResults.length - 1].output) || null
+        });
+        await this.markFlowTriggered(flowService, flow, context);
+        return paused;
+      }
+
+      const missedIa = iaNotLaunched(nodes, completed);
+      if (missedIa.length) {
+        const missed = missedIa[0];
+        const message = 'Le flux s’arrête avant « ' + (missed.name || 'Exécuter l’IA') + ' ». Ce bloc n’a pas été lancé.';
+        stepResults.push({
+          stepId: missed.id,
+          brickId: missed.brickId,
+          operation: missed.operation || null,
+          status: 'failed',
+          error: message,
+          startedAt: new Date(),
+          completedAt: new Date(),
+          output: null
+        });
+        await flowService.finishRun(run._id, {
+          status: 'failed',
+          steps: stepResults,
+          error: message
+        });
+        await this.markFlowTriggered(flowService, flow, context);
+        return flowService.runsCol().findOne({ _id: run._id });
+      }
+
       await flowService.finishRun(run._id, { status: 'completed', steps: stepResults });
       await this.markFlowTriggered(flowService, flow, context);
       return flowService.runsCol().findOne({ _id: run._id });
     } catch (error) {
+      if (liveRuns.isCancelled(run && run._id)) {
+        const stopped = await this.stopIfCancelled(run, flowService, stepResults);
+        if (stopped) return stopped;
+      }
       stepResults.push({ status: 'failed', error: error.message });
       await flowService.finishRun(run._id, {
         status: 'failed',
@@ -679,11 +975,17 @@ class FlowExecutor {
   async executeGraphNode(node, context, flow, run, byId) {
     const startedAt = new Date();
     if (!node) return { node: { id: '' }, startedAt, output: null, error: 'Nœud introuvable' };
+    if (liveRuns.isCancelled(run && run._id)) {
+      return { node, startedAt, output: null, cancelled: true, error: null };
+    }
     if (node.kind === 'trigger' || node.brickId === 'trigger') {
+      const { triggerEventOutput } = require('./vizOps');
+      const prev = (context && context.previous) || {};
+      const vizOp = String(prev.__vizOp || '').trim();
       return {
         node,
         startedAt,
-        output: { type: 'trigger-event' },
+        output: vizOp ? triggerEventOutput(prev, vizOp) : { type: 'trigger-event' },
         waitingHuman: false,
         error: null
       };
@@ -700,10 +1002,11 @@ class FlowExecutor {
     }
     try {
       const nodes = this.getCanvasNodes(flow);
-      const scoped = this.scopeContextToNode(context, node, nodes);
+      const scoped = this.scopeContextToNode(context, node, nodes, flow);
       const output = this.stampOutputPreview(
         await this.executeStep(step, scoped, flow, {
           runId: run._id,
+          nodeId: node.id,
           canvasNode: node,
           nextNodes: nodeNextIds(node).map((id) => byId[id]).filter(Boolean)
         }),
@@ -715,10 +1018,27 @@ class FlowExecutor {
         startedAt,
         output,
         waitingHuman: !!(output && output.__waitingHuman),
+        waitingApp: !!(output && output.__waitingApp),
         error: null
       };
     } catch (err) {
-      return { node, startedAt, output: null, error: err && err.message ? err.message : String(err) };
+      const message = err && err.message ? err.message : String(err);
+      const sent = err && err.iaSent ? String(err.iaSent) : '';
+      const output = sent
+        ? {
+          type: 'ia-result',
+          success: false,
+          error: message,
+          rendered: sent,
+          prompt: sent,
+          stream: '',
+          debug: {
+            request: { prompt: sent },
+            response: { error: message }
+          }
+        }
+        : null;
+      return { node, startedAt, output, error: message };
     }
   }
 
@@ -727,6 +1047,8 @@ class FlowExecutor {
 
     try {
       for (let i = startIndex; i < steps.length; i++) {
+        const stopped = await this.stopIfCancelled(run, flowService, stepResults);
+        if (stopped) return stopped;
         const step = steps[i];
         const stepId = step.id || `step-${i + 1}`;
         const brick = flowBrickRegistry.get(step.brickId);
@@ -824,6 +1146,10 @@ class FlowExecutor {
       await this.markFlowTriggered(flowService, flow, context);
       return flowService.runsCol().findOne({ _id: run._id });
     } catch (error) {
+      if (liveRuns.isCancelled(run && run._id)) {
+        const stopped = await this.stopIfCancelled(run, flowService, stepResults);
+        if (stopped) return stopped;
+      }
       stepResults.push({
         status: 'failed',
         error: error.message
@@ -871,6 +1197,16 @@ class FlowExecutor {
     output.__incomingTables = isSource ? [] : snapshotIncomingTables(context && context.previous, slugs);
     const mapped = this.snapshotMappedInputs(node, context);
     if (mapped) output.__mapped = mapped;
+    if (node && node.brickId === 'ia' && mapped && mapped.prompt) {
+      const sent = String(output.rendered || output.prompt || '').trim();
+      if (sent) {
+        const cfg = node.config || {};
+        mapped.prompt = {
+          from: String(cfg.templateSlug || cfg.templateId || mapped.prompt.from || ''),
+          value: sent.length > 800 ? `${sent.slice(0, 800)}…` : sent
+        };
+      }
+    }
     const brickId = node && node.brickId;
     if (output.debug && typeof output.debug === 'object') {
       if (mapped) {
@@ -915,15 +1251,46 @@ class FlowExecutor {
       order = order.filter((s) => s !== slug);
       order.push(slug);
     }
+    ['collectionId', 'collectionNamespace'].forEach((key) => {
+      if (data[key] === '' && base[key]) delete data[key];
+    });
+    if (data.hook && typeof data.hook === 'object') {
+      const { mergeHookBags } = require('./hookValue');
+      nextNs.hook = mergeHookBags(nextNs.hook, data.hook);
+      if (order.indexOf('hook') === -1) order.unshift('hook');
+    } else if (node && String(node.brickId || '') === 'visualization' && slug) {
+      const { mergeHookBags } = require('./hookValue');
+      const entry = {
+        name: String(node.name || slug),
+        slug,
+        surface: data.surface,
+        label: data.label,
+        value: data.value && typeof data.value === 'object' ? data.value : ((nextNs.hook && nextNs.hook[slug] && nextNs.hook[slug].value) || {})
+      };
+      nextNs.hook = mergeHookBags(nextNs.hook, { [slug]: entry });
+      if (order.indexOf('hook') === -1) order.unshift('hook');
+    }
     const merged = { ...base, ...data, __ns: nextNs, __nsOrder: order };
+    if (nextNs.hook) merged.hook = nextNs.hook;
+    if (output.__outputFunctions && typeof output.__outputFunctions === 'object') {
+      merged.__outputFunctions = output.__outputFunctions;
+    }
+    if (output.__outputFunction) merged.__outputFunction = output.__outputFunction;
     return applyFlowConsume(merged, output, node, data, remainingNodes);
   }
 
-  scopeContextToNode(context, node, nodes) {
+  scopeContextToNode(context, node, nodes, flow) {
     if (!context || !node || !Array.isArray(nodes) || !nodes.length) return context;
     const slugs = ancestorSlugs(node.id, nodes);
     let previous = scopePreviousToSlugs(context.previous, slugs);
     const branch = descendantBranchNodes(node.id, nodes);
+    try {
+      const { hookChildNodes } = require('./vizMount');
+      const flowLike = flow && flow.canvas ? flow : { canvas: { nodes } };
+      hookChildNodes(flowLike, node).forEach((child) => {
+        if (child && branch.indexOf(child) < 0) branch.push(child);
+      });
+    } catch (_) { /* page sans hook : branche inchangée */ }
     previous = projectPrevious(previous, neededPathsForNodes(branch));
     return {
       ...context,
@@ -943,6 +1310,11 @@ class FlowExecutor {
     if (!pathStr) return undefined;
     const prev = context && context.previous;
     const fromNs = readFromNamespaces(prev, pathStr);
+    if (fromNs !== undefined && fromNs !== null && fromNs !== '') return fromNs;
+    if (prev && (prev.__vizOp || prev.values || prev.item)) {
+      const fromPrev = readFromBag(prev, pathStr);
+      if (fromPrev !== undefined && fromPrev !== null && fromPrev !== '') return fromPrev;
+    }
     if (fromNs !== undefined) return fromNs;
     const extras = [context && context.message, context && context.options, context];
     for (const bag of extras) {
@@ -981,11 +1353,21 @@ class FlowExecutor {
     return [];
   }
 
+  promptExpectsIntention(text) {
+    const body = String(text || '');
+    if (body.indexOf('--- Intentions autorisées ---') >= 0) return true;
+    if (/\{\{\s*intentions\s*\}\}/i.test(body)) return true;
+    if (/liste d['’]intentions/i.test(body)) return true;
+    if (/"intention"\s*:/i.test(body)) return true;
+    return false;
+  }
+
   injectIntentionCatalog(rendered, catalog) {
     const list = Array.isArray(catalog) ? catalog : [];
     if (!list.length) return String(rendered || '');
     const marker = '--- Intentions autorisées ---';
     const body = String(rendered || '');
+    if (!this.promptExpectsIntention(body)) return body;
     if (body.indexOf(marker) >= 0) return body;
     const entries = list.map(intentionEntry).filter(Boolean);
     const ids = entries.map((it) => it.id);
@@ -1014,9 +1396,10 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     if (want && !isDataTableAlias(want)) {
       const direct = readFromNamespaces(prev, want);
       if (Array.isArray(direct)) return { items: direct };
-      if (direct && typeof direct === 'object' && (Array.isArray(direct.items) || direct.type === 'data-message' || direct.type === 'ia-result')) {
+      if (direct && typeof direct === 'object' && (Array.isArray(direct.items) || Array.isArray(direct.modelRows) || direct.type === 'data-message' || direct.type === 'ia-result')) {
         return direct;
       }
+      return null;
     }
     if (prev && Array.isArray(prev.items) && !isDataTableAlias(want)) return prev;
     if (context && context.message && typeof context.message === 'object') return context.message;
@@ -1477,7 +1860,8 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       title,
       instructions,
       fields: pack.fields,
-      values
+      values,
+      shell: String((config && config.surface) || '').trim() === 'tab' ? 'tab' : 'modal'
     });
     const runId = extras.runId != null ? String(extras.runId) : '';
     const reviewUrl = runId
@@ -1948,6 +2332,50 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     const renderField = (v, locals) => {
       const key = String((v && v.key) || '').trim();
       if (!key) return;
+      if (v && v.table) {
+        const sourceSlug = String(v.tableSource || '').trim();
+        const cols = Array.isArray(v.tableColumns) ? v.tableColumns : [];
+        if (sourceSlug && cols.some((c) => c && (c.key || c.name))) {
+          const { projectTableFromContext } = require('./tableProject');
+          const projected = projectTableFromContext(this, context, v);
+          templates[key] = projected;
+          rendered[key] = projected;
+          return;
+        }
+        if (sourceSlug) return;
+        const rawVal = values[key];
+        const list = Array.isArray(rawVal)
+          ? rawVal
+          : (rawVal == null || rawVal === '' ? [] : [rawVal]);
+        templates[key] = list;
+        if (copySource && !list.length) {
+          const copied = valueFromCopySource(copySource, key);
+          if (Array.isArray(copied)) {
+            rendered[key] = copied;
+            return;
+          }
+        }
+        rendered[key] = list.map((item) => {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const next = { ...item };
+            ['to', 'destinataire', 'mail', 'email', 'subject', 'sujet', 'body', 'text', 'message', 'html', 'attachments'].forEach((k) => {
+              if (typeof next[k] === 'string') {
+                next[k] = this.interpolateCompose(next[k], context, locals);
+              }
+            });
+            return next;
+          }
+          const raw = item == null ? '' : String(item);
+          return this.interpolateCompose(raw, context, locals);
+        }).filter((item) => {
+          if (item && typeof item === 'object' && !Array.isArray(item)) {
+            const dest = item.to || item.destinataire || item.mail || item.email || '';
+            return String(dest == null ? '' : dest).trim() !== '';
+          }
+          return String(item == null ? '' : item).trim() !== '';
+        });
+        return;
+      }
       const raw = values[key] != null
         ? String(values[key])
         : (key === 'prompt' ? String(cfg.prompt || '') : '');
@@ -1975,10 +2403,21 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     variables.forEach((v) => renderField(v, rendered));
     variables.forEach((v) => renderField(v, rendered));
 
+    const { mergeOutputMapMailRows } = require('./mailMapRows');
+    mergeOutputMapMailRows(this, cfg, context, rendered);
+
     const zones = applyCopyFrom(this, cfg, context, rendered);
     Object.keys(zones).forEach((k) => { rendered[k] = zones[k]; });
 
     const durable = variables.filter((v) => v && v.durable && v.key).map((v) => String(v.key));
+    const tableItems = itemsFromTableFields(variables, rendered);
+    if (tableItems && tableItems.length) {
+      rendered.items = tableItems;
+      rendered.item = tableItems[0];
+      rendered.itemsCount = tableItems.length;
+      rendered.length = tableItems.length;
+    }
+
     const filled = Object.keys(rendered).filter((key) => {
       const val = rendered[key];
       if (val == null || val === '') return false;
@@ -1986,6 +2425,26 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       return String(val).trim() !== '';
     });
     if (!filled.length) {
+      if (variables.length) {
+        return {
+          type: 'compose-result',
+          success: true,
+          mode: 'prompt',
+          prepared: true,
+          result: null,
+          prompt: '',
+          rendered: '',
+          zones: rendered,
+          ...rendered,
+          __durable: durable,
+          channel: detectChannel(context),
+          note: 'Aucun élément projeté (source introuvable ou where sans correspondance).',
+          debug: {
+            request: { templates },
+            response: { mode: 'prompt', rendered: '', zones: rendered }
+          }
+        };
+      }
       return {
         type: 'compose-result',
         success: true,
@@ -1997,6 +2456,7 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
         zones: {},
         __durable: durable,
         channel: detectChannel(context),
+        note: 'Aucun champ à interpoler : l’action laisse passer le flux.',
         debug: {
           request: { templates },
           response: { mode: 'empty', rendered: '' }
@@ -2014,6 +2474,30 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
 
     const promptRaw = templates.prompt != null ? templates.prompt : templates[filled[0]];
     const promptRendered = rendered.prompt != null ? rendered.prompt : rendered[filled[0]];
+    const missingPrompt = require('./iaPrompt').unfilledTokens(promptRaw, promptRendered);
+    if (templates.prompt != null && String(templates.prompt).trim() && missingPrompt.length) {
+      const message = 'Prompt non rempli ('
+        + missingPrompt.map((token) => '{{' + token + '}}').join(', ')
+        + '). Le flux s’arrête avant l’IA.';
+      return {
+        type: 'compose-result',
+        success: false,
+        mode: 'prompt',
+        prepared: true,
+        result: null,
+        prompt: promptRaw || '',
+        rendered: promptRendered || '',
+        zones: rendered,
+        ...rendered,
+        error: message,
+        __durable: durable,
+        channel: detectChannel(context),
+        debug: {
+          request: { templates },
+          response: { mode: 'prompt', rendered: promptRendered || '', error: message }
+        }
+      };
+    }
 
     return {
       type: 'compose-result',
@@ -2102,7 +2586,7 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
         value = this.readComposeStoredValue(context, path);
       }
       return value;
-    });
+    }, extra);
   }
 
   isNumberFieldType(type) {
@@ -2137,10 +2621,10 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     }
   }
 
-  async runIaCompose(flow, config, context) {
+  async runIaCompose(flow, config, context, extras) {
     const prepared = this.prepareCompose(config, context);
     if (prepared.mode === 'formula') return prepared;
-    return this.runIaExecute(flow, { ...config, prompt: prepared.rendered }, context);
+    return this.runIaExecute(flow, { ...config, prompt: prepared.rendered }, context, extras);
   }
 
   assembleIaPrompt(parts) {
@@ -2311,7 +2795,7 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
   enrichIaResult(base, parsed) {
     const reserved = {
       response: true, rendered: true, success: true, model: true, type: true,
-      mode: true, prompt: true, channel: true, metadata: true, result: true
+      mode: true, prompt: true, channel: true, metadata: true, result: true, stream: true
     };
     if (parsed == null) return base;
     if (Array.isArray(parsed)) {
@@ -2341,7 +2825,53 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     return base;
   }
 
-  sourceItemsForIa(context) {
+  iaInsideActiveLoop(context) {
+    const loops = context && context.__loops;
+    if (!loops || typeof loops !== 'object') return false;
+    return Object.keys(loops).some((id) => {
+      const s = loops[id];
+      return s && s.started && !s.finished && Array.isArray(s.items) && s.items.length && s.n;
+    });
+  }
+
+  currentLoopItemIndex(context) {
+    const loops = context && context.__loops;
+    if (!loops || typeof loops !== 'object') return null;
+    let found = null;
+    Object.keys(loops).forEach((id) => {
+      const s = loops[id];
+      if (s && s.started && !s.finished && s.n) found = s.i;
+    });
+    return found;
+  }
+
+  /**
+   * Hors boucle : les N mails mappés (même si le slot est `slug.item`).
+   * Dans une boucle : uniquement la ligne courante.
+   */
+  sourceItemsForIa(context, config) {
+    if (this.iaInsideActiveLoop(context)) {
+      const idx = this.currentLoopItemIndex(context);
+      const loops = context.__loops;
+      const active = Object.keys(loops || {}).map((id) => loops[id]).find((s) => (
+        s && s.started && !s.finished && Array.isArray(s.items) && s.items.length
+      ));
+      if (active && active.items.length) {
+        const i = idx != null ? idx : 0;
+        const row = active.items[i] || active.items[0];
+        return row != null ? collectItems([row]) : [];
+      }
+    }
+    const mapping = getMapping(config);
+    const from = String(
+      (mapping && (mapping.mail || mapping.message || mapping.items || mapping.item)) || ''
+    ).trim();
+    const slug = tableSlugFromMappingPath(normalizeNsPath(from) || from);
+    if (slug) {
+      const mapped = this.readDataTable(context, slug);
+      const items = mapped ? collectItems(mapped) : [];
+      if (items.length) return items;
+    }
     const table = this.readDataTable(context);
     return table ? collectItems(table) : [];
   }
@@ -2485,14 +3015,14 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
   /**
    * Appel modèle. Un tableau de N mails → un JSON tableau de N sorties (un seul appel).
    */
-  async runIaExecute(flow, config, context) {
-    return this.runIaExecuteOnce(flow, config, context);
+  async runIaExecute(flow, config, context, extras) {
+    return this.runIaExecuteOnce(flow, config, context, extras);
   }
 
   /**
    * Un appel modèle (une ligne). Prompt = mapping d’entrée, sinon champs namespacés.
    */
-  async runIaExecuteOnce(flow, config, context) {
+  async runIaExecuteOnce(flow, config, context, extras) {
     const source = String((config && config.source) || 'previous').toLowerCase();
     const custom = String((config && config.prompt) || '').trim();
     const nsPrompt = this.ctxStr(context, 'rendered') || this.ctxStr(context, 'prompt');
@@ -2505,11 +3035,13 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     const mappedContext = resolveSlotString(this, config, 'context', context);
     const mappedRag = resolveSlotString(this, config, 'rag', context);
     const hasMapping = mappedPrompt !== undefined || mappedContext !== undefined || mappedRag !== undefined;
-    let bound = await this.boundTemplate(flow, config, context);
-    if (!bound || !(bound.iaParts || String(bound.text || '').trim())) {
-      const prodBound = this.bindProductionPrompt(config, context);
-      if (prodBound) bound = { ...(bound || {}), ...prodBound };
+    if (mappedPrompt !== undefined && !String(mappedPrompt).trim()) {
+      const from = String((config && config.mapping && config.mapping.prompt) || 'prompt').trim();
+      throw new Error(
+        'Le slot Prompt est relié à « ' + from + ' », mais cette valeur est vide. Le modèle n’est pas appelé.'
+      );
     }
+    const bound = await this.boundTemplate(flow, config, context);
 
     if (source !== 'custom' && !hasMapping && !bound && nsMode === 'formula' && nsResult != null) {
       return {
@@ -2519,6 +3051,7 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
         mode: 'formula',
         result: nsResult,
         response: nsResponse != null ? nsResponse : String(nsResult),
+      stream: '',
         prompt: this.ctxStr(context, 'prompt'),
         rendered: this.ctxStr(context, 'rendered'),
         channel: detectChannel(context)
@@ -2532,9 +3065,9 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       : ((bound && bound.fills) || {});
     if (bound && bound.iaParts) {
       const parts = bound.iaParts;
-      let prompt = fills.prompt
-        ? parts.prompt
-        : (mappedPrompt != null ? String(mappedPrompt) : nsPrompt);
+      let prompt = mappedPrompt !== undefined
+        ? String(mappedPrompt)
+        : (fills.prompt ? parts.prompt : nsPrompt);
       if (String(parts.outputHint || '').trim()) {
         const title = parts.outputFormat === 'json' ? 'Réponds uniquement en JSON :' : 'Format de sortie :';
         prompt = [String(prompt || '').trim(), `${title}\n${String(parts.outputHint).trim()}`]
@@ -2544,8 +3077,12 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       promptTemplate = prompt;
       rendered = this.assembleIaPrompt({
         prompt,
-        context: fills.context ? parts.context : (mappedContext != null ? mappedContext : nsContext),
-        rag: fills.rag ? parts.rag : (mappedRag != null ? mappedRag : nsRag)
+        context: mappedContext !== undefined
+          ? String(mappedContext)
+          : (fills.context ? parts.context : nsContext),
+        rag: mappedRag !== undefined
+          ? String(mappedRag)
+          : (fills.rag ? parts.rag : nsRag)
       });
     } else if (bound && String(bound.text || '').trim()) {
       promptTemplate = bound.text;
@@ -2577,11 +3114,13 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       });
     }
 
+    rendered = require('./iaPrompt').fillMissingIaPrompt(this, rendered, config, context);
+
     if (!rendered) {
       throw new Error('Aucun prompt à exécuter. Mappez un champ sur le slot Prompt de ce bloc IA, ou saisissez une valeur libre.');
     }
 
-    const list = this.sourceItemsForIa(context);
+    const list = this.sourceItemsForIa(context, config);
     const hint = (bound && bound.iaParts && bound.iaParts.outputHint)
       || (config && (config.outputHint || (config.values && config.values.outputHint)))
       || '';
@@ -2589,7 +3128,19 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       rendered = this.injectSourceTable(rendered, list);
       rendered = this.ensureArrayOutputContract(rendered, list.length, hint);
     }
-    rendered = this.injectIntentionCatalog(rendered, this.readIntentionCatalog(context));
+    const catalog = this.promptExpectsIntention(rendered)
+      ? this.readIntentionCatalog(context)
+      : [];
+    rendered = this.injectIntentionCatalog(rendered, catalog);
+    const leftovers = require('./iaPrompt').leftoverTokens(rendered);
+    if (leftovers.length) {
+      const fail = new Error(
+        'Prompt non rempli (' + leftovers.map((token) => '{{' + token + '}}').join(', ')
+        + '). Le modèle n’est pas appelé.'
+      );
+      fail.iaSent = rendered;
+      throw fail;
+    }
 
     const PromptService = require(path.resolve(
       __dirname,
@@ -2603,20 +3154,38 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
         call.options.max_tokens = floor;
       }
     }
+    const runId = extras && extras.runId != null ? String(extras.runId) : '';
+    if (runId) {
+      const node = extras && extras.canvasNode;
+      liveRuns.bindGenerate(runId, {
+        nodeId: String((extras && extras.nodeId) || (node && node.id) || ''),
+        name: String((node && (node.name || node.slug)) || 'IA'),
+        sent: rendered
+      }, call.options);
+    }
     const service = await PromptService.forEntity(flow.entrepriseId, call.llmId);
-    const result = await service.generate(rendered, call.options);
+    let result;
+    try {
+      result = await service.generate(rendered, call.options);
+    } catch (err) {
+      if (err && typeof err === 'object') err.iaSent = rendered;
+      throw err;
+    }
     if (!result.success) {
-      throw new Error((result.error && result.error.message) || 'Échec génération IA');
+      const fail = new Error((result.error && result.error.message) || 'Échec génération IA');
+      fail.iaSent = rendered;
+      throw fail;
     }
     let response = String(result.raw || '').trim();
     if (!response) {
       const used = (result.meta && result.meta.model) || call.options.model || call.llmId || 'modèle';
-      throw new Error(
+      const fail = new Error(
         'L’IA (' + used + ') n’a renvoyé aucun texte. Le modèle a peut-être tout utilisé en « réflexion ». Réessayez, ou choisissez un autre modèle.'
       );
+      fail.iaSent = rendered;
+      throw fail;
     }
     const usedModel = (result.meta && result.meta.model) || call.options.model || '';
-    const catalog = this.readIntentionCatalog(context);
     let parsedRaw = this.parseIaStructuredResponse(response, list.length);
     let got = this.iaRowsFromParsed(parsedRaw).length;
     if (list.length > 1 && got < list.length) {
@@ -2640,15 +3209,22 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       }
     }
     const parsed = this.normalizeParsedIaItems(parsedRaw, list, catalog);
+    const parts = require('./iaStream').splitIaAnswer(response, result.thinking);
+    response = parts.response;
     return this.enrichIaResult({
       type: 'ia-result',
       success: true,
       mode: 'ia',
       response,
+      stream: parts.stream,
       result: null,
       prompt: promptTemplate || rendered,
       rendered,
       model: usedModel,
+      debug: {
+        request: { prompt: rendered },
+        response: { raw: response }
+      },
       channel: detectChannel(context),
       metadata: {
         ...(result.meta || {}),
@@ -3069,7 +3645,10 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       return '';
     }
     if (typeof value === 'object') {
-      return this.extractEmail(value.email || value.address || value.mail || value.from || '');
+      return this.extractEmail(
+        value.to || value.liste_mail || value.destinataire
+        || value.email || value.address || value.mail || value.from || ''
+      );
     }
     const text = String(value).trim();
     if (!text || text === '{{to}}' || text === '{{from}}') return '';
@@ -3127,6 +3706,9 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       && this.readContextField(context, 'type') === 'route-result';
     const targetType = this.readContextField(context, 'targetType');
 
+    const toSlot = resolveSlot(this, config, 'to', context);
+    const rawTo = toSlot && toSlot.mapped ? toSlot.value : null;
+    const isTableTo = !!listFromToValue(rawTo);
     const mappedTo = resolveSlotNonEmpty(this, config, 'to', context);
     const literalTo = config.literals && String(config.literals.to || '').trim()
       ? this.interpolateCompose(String(config.literals.to), context).trim()
@@ -3135,7 +3717,8 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
       ? this.interpolateCompose(String(config.to), context).trim()
       : '';
     const hasLocalTo = Boolean(
-      this.extractEmail(mappedTo)
+      isTableTo
+      || this.extractEmail(mappedTo)
       || this.extractEmail(literalTo)
       || this.extractEmail(fixedTo)
       || String(literalTo || mappedTo || fixedTo || '').trim()
@@ -3148,20 +3731,23 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     }
 
     let accountRef = String(config.accountRef || '').trim();
-    let to = this.resolveMailRecipient(config, context, useRoute);
-    if (!to) {
-      const mapping = (config && config.mapping) || {};
-      const mappedPath = String(mapping.to || '').trim();
-      const fromNode = mappedPath && mappedPath !== '__literal__'
-        ? this.readComposeStoredValue(context, mappedPath)
-        : '';
-      to = this.extractEmail(fromNode);
+    let to = '';
+    if (!isTableTo) {
+      to = this.resolveMailRecipient(config, context, useRoute);
+      if (!to) {
+        const mappingEarly = (config && config.mapping) || {};
+        const mappedPathEarly = String(mappingEarly.to || '').trim();
+        const fromNode = mappedPathEarly && mappedPathEarly !== '__literal__'
+          ? this.readComposeStoredValue(context, mappedPathEarly)
+          : '';
+        to = this.extractEmail(fromNode);
+      }
     }
 
     if (!accountRef) {
       throw new Error('Compte mail (accountRef) requis — configurez un compte dans Connecteurs > Mail');
     }
-    if (!to) {
+    if (!isTableTo && !to) {
       const mapping = (config && config.mapping) || {};
       const mappedPath = String(mapping.to || '').trim();
       if (mappedPath && mappedPath !== '__literal__') {
@@ -3260,24 +3846,77 @@ Le champ "resume" résume CE message (expéditeur, sujet, contenu) en une phrase
     const mail = mailModule.getMailService();
     await mail.init();
 
-    const result = await mail.send({
-      to,
-      subject,
-      body: body || subject || ' ',
-      body_html: htmlBody || null,
-      attachments,
-      profile: accountRef,
-      module_name: 'mail',
-      entity_id: entrepriseId
-    });
+    const sendOne = async (row) => {
+      const result = await mail.send({
+        to: row.to,
+        subject: row.subject,
+        body: row.body || row.subject || ' ',
+        body_html: htmlBody || null,
+        attachments: Array.isArray(row.attachments) ? row.attachments : attachments,
+        profile: accountRef,
+        module_name: 'mail',
+        entity_id: entrepriseId
+      });
+      if (!result.success) {
+        throw new Error(result.error || 'Échec envoi mail');
+      }
+      return result;
+    };
 
-    if (!result.success) {
-      throw new Error(result.error || 'Échec envoi mail');
+    const tableRows = collectMailEmitRows(this, rawTo, { subject, body, attachments });
+    if (isTableTo) {
+      if (!tableRows.length) {
+        const mapping = (config && config.mapping) || {};
+        const mappedPath = String(mapping.to || '').trim();
+        throw new Error(
+          mappedPath && mappedPath !== '__literal__'
+            ? 'Destinataire (to) requis — le tableau {{' + mappedPath + '}} n’a aucune adresse.'
+            : 'Destinataire (to) requis — le tableau à envoyer est vide.'
+        );
+      }
+      const results = [];
+      for (let i = 0; i < tableRows.length; i += 1) {
+        const result = await sendOne(tableRows[i]);
+        results.push({
+          success: true,
+          email_id: result.email_id || null,
+          to: tableRows[i].to,
+          subject: tableRows[i].subject
+        });
+      }
+      const last = results[results.length - 1];
+      return {
+        type: 'mail-result',
+        success: true,
+        sent: results.length,
+        email_id: last.email_id || null,
+        to: tableRows.map((row) => row.to).join(', '),
+        subject: tableRows[0].subject,
+        html: htmlBody || undefined,
+        templateId: bound && bound.templateId ? bound.templateId : undefined,
+        attachmentCount: attachments.length,
+        items: results,
+        debug: {
+          request: {
+            accountRef,
+            to: tableRows.map((row) => row.to),
+            sent: results.length
+          },
+          response: {
+            success: true,
+            sent: results.length,
+            email_id: last.email_id || null
+          }
+        }
+      };
     }
+
+    const result = await sendOne({ to, subject, body, attachments });
 
     return {
       type: 'mail-result',
       success: true,
+      sent: 1,
       email_id: result.email_id || null,
       to,
       subject,

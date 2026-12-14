@@ -37,8 +37,8 @@ if (!empty($GLOBALS['gdri_admin_shell_open'])) {
                 <h3>Liens rapides</h3>
                 <ul class="footer-links">
                     <li><a href="<?php echo url('index.php'); ?>">Accueil</a></li>
-                    <li><a href="<?php echo url('pages/agents.php'); ?>">Nos Agents</a></li>
-                    <li><a href="<?php echo url('pages/contact.php'); ?>">Contact</a></li>
+                    <li><a href="<?php echo url('pages/agents.php'); ?>">Cas concrets</a></li>
+                    <li><a href="<?php echo url('pages/audit.php'); ?>">Contact</a></li>
                     <li><a href="<?php echo url('pages/privacy-policy.php'); ?>">Politique de confidentialité</a></li>
                 </ul>
             </div>
@@ -65,6 +65,20 @@ if (!empty($GLOBALS['gdri_admin_shell_open'])) {
     <?php endforeach; ?>
 <?php endif; ?>
 
+<script>
+(function() {
+    var endpoint = <?php echo json_encode(url('auth/site-visit.php')); ?>;
+    fetch(endpoint, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            path: window.location.pathname,
+            page: document.title
+        })
+    }).catch(function() {});
+})();
+</script>
 <?php if (function_exists('isLoggedIn') && isLoggedIn()): ?>
 <script>
 (function() {

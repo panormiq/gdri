@@ -1,5 +1,5 @@
 import Router from './Router.js?v=tpl-contract-1';
-import routes from './Routes.js?v=tpl-loop-4';
+import routes from './Routes.js?v=tpl-prospect-5';
 import loadCSS from '../utils/loadCSS.js';
 
 console.log('📦 app.js chargé');

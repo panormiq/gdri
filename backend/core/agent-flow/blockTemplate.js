@@ -5,6 +5,7 @@
 
 const { ObjectId } = require('mongodb');
 const { resolveSlot, resolveSlotString } = require('./inputMapping');
+const { appendVariableSection, appendVariableShape, readyPromptVars } = require('./promptVariables');
 
 const USAGE_KINDS = {
   ia: ['prompt'],
@@ -590,6 +591,9 @@ function serializeTemplate(doc, slots) {
     fills: contractOverlayFromTemplate(doc, slots || []),
     outputFormat: values ? values.outputFormat : '',
     outputHint: values ? values.outputHint : '',
+    prompt: values ? values.prompt : '',
+    context: values ? values.context : '',
+    rag: values ? values.rag : '',
     outputs,
     includes: extractIncludeHoles(contentForIncludes(doc))
   };
@@ -608,12 +612,22 @@ async function listTemplates(database, entrepriseId, usage, provider) {
   const kinds = kindsForUsage(usage, provider);
   if (!kinds || !kinds.length) return [];
   const entrepriseDb = await getEntrepriseDb(database, entrepriseId);
+  if (String(usage || '').toLowerCase() === 'ia') {
+    try {
+      const { ensure } = require('./agentTemplates');
+      await ensure(entrepriseDb, entrepriseId);
+    } catch (err) {
+      console.warn('agentTemplates:', err && err.message);
+    }
+  }
   const rows = await entrepriseDb.collection('templates')
     .find({})
     .project({
       name: 1,
       kind: 1,
       type: 1,
+      slug: 1,
+      section: 1,
       promptConfig: 1,
       blockContract: 1,
       fills: 1,
@@ -633,6 +647,8 @@ async function listTemplates(database, entrepriseId, usage, provider) {
       id: packed.id,
       name: packed.name,
       kind: packed.kind,
+      slug: String(doc.slug || ''),
+      section: String(doc.section || ''),
       contract: packed.contract,
       fills: packed.fills
     };
@@ -641,13 +657,22 @@ async function listTemplates(database, entrepriseId, usage, provider) {
 
 async function loadTemplateDoc(entrepriseDb, templateId) {
   const id = String(templateId || '').trim();
-  if (!id || !ObjectId.isValid(id) || String(id).length !== 24) return null;
-  return entrepriseDb.collection('templates').findOne({ _id: new ObjectId(id) });
+  if (!id) return null;
+  if (ObjectId.isValid(id) && id.length === 24) {
+    return entrepriseDb.collection('templates').findOne({ _id: new ObjectId(id) });
+  }
+  return entrepriseDb.collection('templates').findOne({ section: 'agents', slug: id });
 }
 
 async function getTemplateWithSlots(database, entrepriseId, templateId) {
   const entrepriseDb = await getEntrepriseDb(database, entrepriseId);
-  const doc = await loadTemplateDoc(entrepriseDb, templateId);
+  let doc = await loadTemplateDoc(entrepriseDb, templateId);
+  const id = String(templateId || '').trim();
+  if (!doc && id && !(ObjectId.isValid(id) && id.length === 24)) {
+    const { ensure } = require('./agentTemplates');
+    await ensure(entrepriseDb, entrepriseId);
+    doc = await loadTemplateDoc(entrepriseDb, templateId);
+  }
   if (!doc) return null;
   const slots = await slotsFromTemplate(entrepriseDb, doc);
   return { template: serializeTemplate(doc, slots), slots, raw: doc };
@@ -803,8 +828,18 @@ async function renderCanvasHtml(templateId, variables) {
   return HtmlRenderService.renderTemplate(canvas, flat);
 }
 
+function boundTemplateId(config) {
+  const direct = String((config && config.templateId) || '').trim();
+  if (direct) return direct;
+  const slug = String((config && config.templateSlug) || '').trim();
+  if (slug) return slug;
+  const prod = String((config && config.productionTemplateId) || '').trim();
+  if (prod.indexOf('prompt-') === 0) return prod;
+  return '';
+}
+
 async function renderBound(executor, flow, config, context) {
-  const templateId = String((config && config.templateId) || '').trim();
+  const templateId = boundTemplateId(config);
   if (!templateId) return null;
   const entrepriseId = flow && flow.entrepriseId;
   const packed = await getTemplateWithSlots(executor.database, entrepriseId, templateId);
@@ -826,15 +861,21 @@ async function renderBound(executor, flow, config, context) {
       }
       return interpolatePrompt(chunk, variables);
     };
-    const promptSrc = String(values.prompt || '').trim()
-      ? values.prompt
-      : String((packed.raw && packed.raw.content) || '');
+    const promptVars = packed.raw.promptConfig && packed.raw.promptConfig.promptVars;
+    const readyVars = readyPromptVars(promptVars);
+    const principal = String(values.prompt || '').trim() ? values.prompt : '';
+    const promptSrc = principal
+      ? appendVariableSection(principal, promptVars)
+      : (readyVars.length
+        ? appendVariableSection('', promptVars)
+        : String((packed.raw && packed.raw.content) || ''));
+    const sendPrompt = fills.prompt || readyVars.length;
     iaParts = {
-      fills,
-      prompt: fills.prompt ? interp(promptSrc) : '',
+      fills: readyVars.length ? { ...fills, prompt: true } : fills,
+      prompt: sendPrompt ? interp(promptSrc) : '',
       context: fills.context ? interp(values.context) : '',
       rag: fills.rag ? interp(values.rag) : '',
-      outputHint: interp(values.outputHint),
+      outputHint: interp(appendVariableShape(values.outputHint, promptVars)),
       outputFormat: values.outputFormat
     };
     text = interp(packed.raw.content);

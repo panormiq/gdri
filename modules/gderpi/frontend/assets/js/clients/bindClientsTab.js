@@ -103,13 +103,19 @@
 
   function getClientDevisDefaultsFromDom() {
     return {
-      afficherBonPourAccordParDefaut: document.getElementById('gderpi-client-afficher-bon-pour-accord-par-defaut')?.checked === true
+      afficherBonPourAccordParDefaut: document.getElementById('gderpi-client-afficher-bon-pour-accord-par-defaut')?.checked === true,
+      ventilerLivraisonClientParDefaut: document.getElementById('gderpi-client-ventiler-livraison')?.checked === true,
+      devisEnvoiPieceJointe: document.getElementById('gderpi-client-devis-piece-jointe')?.checked === true
     };
   }
 
   function fillClientDevisDefaults(item) {
-    const el = document.getElementById('gderpi-client-afficher-bon-pour-accord-par-defaut');
-    if (el) el.checked = item?.afficherBonPourAccordParDefaut === true;
+    const accord = document.getElementById('gderpi-client-afficher-bon-pour-accord-par-defaut');
+    if (accord) accord.checked = item?.afficherBonPourAccordParDefaut === true;
+    const ventiler = document.getElementById('gderpi-client-ventiler-livraison');
+    if (ventiler) ventiler.checked = item?.ventilerLivraisonClientParDefaut === true;
+    const piece = document.getElementById('gderpi-client-devis-piece-jointe');
+    if (piece) piece.checked = item?.devisEnvoiPieceJointe === true;
   }
 
   function syncTypeFields() {

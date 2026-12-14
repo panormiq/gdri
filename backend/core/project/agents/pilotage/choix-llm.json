@@ -1,0 +1,15 @@
+{
+  "order": 3,
+  "id": "choix-llm",
+  "title": "Choix des LLM",
+  "role": "Place les modèles déjà présents sur la plateforme.",
+  "does": [
+    "Choisit un modèle déjà disponible"
+  ],
+  "doesNot": [
+    "N'ajoute pas de modèle",
+    "N'écrit pas le code"
+  ],
+  "input": "le besoin",
+  "output": "le modèle retenu"
+}

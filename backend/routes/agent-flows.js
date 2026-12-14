@@ -9,11 +9,14 @@ const path = require('path');
 const { authenticateJWT } = require('../config/jwt');
 const flowBrickRegistry = require('../core/agent-flow/FlowBrickRegistry');
 const { AgentFlowService } = require('../core/agent-flow/AgentFlowService');
+const { ProgramBlueprintService } = require('../core/agent-flow/ProgramBlueprintService');
 const { FlowExecutor } = require('../core/agent-flow/FlowExecutor');
 const { AgentBrickConfigService } = require('../core/agent-flow/AgentBrickConfigService');
 const { describeSchedule } = require('../core/agent-flow/CronEvaluator');
-const { TEMPLATES, TEMPLATE_CATALOG, isSystemAgentFlow, isSystemTemplateId } = require('../core/agent-flow/flowTemplates');
+const { TEMPLATES, TEMPLATE_CATALOG, isSystemAgentFlow, isPoolAgentFlow, isSystemTemplateId, hookEditorMetaFromFlow, ensureHookParametreCanvas } = require('../core/agent-flow/flowTemplates');
 const { buildRunProgress, flowSnapshot } = require('../core/agent-flow/runProgress');
+const liveRuns = require('../core/agent-flow/liveRuns');
+const { isOpenMode } = require('../core/agent-flow/triggerOpen');
 const { runData } = require('../core/agent-flow/families/FamilyDispatch');
 const {
   listPresetCollectionMeta,
@@ -101,6 +104,7 @@ function sanitizeDataPreview(table, meta = {}) {
 function createAgentFlowsRouter(database) {
   const router = express.Router();
   const flowService = new AgentFlowService(database);
+  const blueprintService = new ProgramBlueprintService(database);
   const executor = new FlowExecutor(database);
   const brickConfigService = new AgentBrickConfigService(database);
 
@@ -153,7 +157,8 @@ function createAgentFlowsRouter(database) {
       enabled: flow.enabled !== false,
       entrepriseId: flow.entrepriseId,
       exports: flow.exports && typeof flow.exports === 'object' ? flow.exports : {},
-      imageUrl: flow.imageUrl || ''
+      imageUrl: flow.imageUrl || '',
+      hookEditor: hookEditorMetaFromFlow(flow)
     };
   }
 
@@ -169,6 +174,8 @@ function createAgentFlowsRouter(database) {
     if (isSystemAgentFlow(flow) && !isGdriAdmin(req)) {
       return redactSystemFlow(flow);
     }
+    if (!flow || typeof flow !== 'object') return flow;
+    flow.hookEditor = hookEditorMetaFromFlow(flow);
     return flow;
   }
 
@@ -183,6 +190,15 @@ function createAgentFlowsRouter(database) {
     return String(flow.createdBy) === uid;
   }
 
+  function canManageBlueprint(req, blueprint) {
+    if (!blueprint) return false;
+    if (isEntityAdmin(req)) return true;
+    const uid = resolveUserId(req);
+    if (!uid) return false;
+    if (blueprint.createdBy == null || blueprint.createdBy === '') return true;
+    return String(blueprint.createdBy) === uid;
+  }
+
   function resolveEntrepriseId(req) {
     const fromQuery = req.query.entrepriseId || req.query.entityId;
     const fromBody = req.body && (req.body.entrepriseId || req.body.entityId);
@@ -195,6 +211,191 @@ function createAgentFlowsRouter(database) {
 
   router.get('/health', (req, res) => {
     res.json({ success: true, service: 'agent-flows', version: '1.0.0' });
+  });
+
+  /** Scripts déclaratifs du mode program-blueprint. */
+  router.get('/program-scripts', authenticateJWT, requireEntityMember, (req, res) => {
+    try {
+      const { listProgramScripts } = require('../core/agent-flow/programScripts');
+      res.json({ success: true, scripts: listProgramScripts() });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  });
+
+  /**
+   * Route une demande vers un script publié. Si aucun ne convient, l'agent
+   * peut proposer un script draft non persisté et soumis à confirmation.
+   */
+  router.post('/program-scripts/route', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const body = req.body || {};
+      const message = String(body.message || '').trim();
+      if (!message) {
+        return res.status(400).json({ success: false, message: 'Demande requise' });
+      }
+
+      let promptService = null;
+      try {
+        const PromptService = require(path.resolve(
+          __dirname,
+          '../../modules/prompt/backend/services/PromptService'
+        ));
+        const entrepriseId = resolveEntrepriseId(req);
+        promptService = entrepriseId
+          ? await PromptService.forEntity(String(entrepriseId))
+          : PromptService.global();
+      } catch (_error) {
+        // Le classement lexical reste disponible si aucun modèle n'est configuré.
+      }
+
+      const { routeProgramRequest } = require('../core/agent-flow/programScriptRouter');
+      const result = await routeProgramRequest({
+        message,
+        context: body.context || {},
+        promptService
+      });
+      return res.json({ success: true, data: result });
+    } catch (error) {
+      return res.status(500).json({ success: false, message: error.message });
+    }
+  });
+
+  /** CRUD du mode program-blueprint (collection non exécutable séparée). */
+  router.get('/program-blueprints', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (!entrepriseId) {
+        return res.status(400).json({ success: false, message: 'Entité non définie' });
+      }
+      const blueprints = await blueprintService.list(entrepriseId);
+      return res.json({
+        success: true,
+        blueprints: blueprints.map((blueprint) => ({
+          ...blueprint,
+          canManage: canManageBlueprint(req, blueprint)
+        }))
+      });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+  });
+
+  router.post('/program-blueprints', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (!entrepriseId) {
+        return res.status(400).json({ success: false, message: 'Entité non définie' });
+      }
+      const blueprint = await blueprintService.create(
+        entrepriseId,
+        req.body || {},
+        resolveUserId(req)
+      );
+      return res.status(201).json({ success: true, blueprint, canManage: true });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+  });
+
+  router.get('/program-blueprints/:id', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (!entrepriseId) {
+        return res.status(400).json({ success: false, message: 'Entité non définie' });
+      }
+      const blueprint = await blueprintService.getById(req.params.id, entrepriseId);
+      if (!blueprint) {
+        return res.status(404).json({ success: false, message: 'Blueprint introuvable' });
+      }
+      res.set('Cache-Control', 'no-store');
+      return res.json({
+        success: true,
+        blueprint,
+        canManage: canManageBlueprint(req, blueprint)
+      });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+  });
+
+  router.put('/program-blueprints/:id', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (!entrepriseId) {
+        return res.status(400).json({ success: false, message: 'Entité non définie' });
+      }
+      const current = await blueprintService.getById(req.params.id, entrepriseId);
+      if (!current) {
+        return res.status(404).json({ success: false, message: 'Blueprint introuvable' });
+      }
+      if (!canManageBlueprint(req, current)) {
+        return res.status(403).json({ success: false, message: 'Vous ne pouvez modifier que vos propres blueprints' });
+      }
+      const body = req.body || {};
+      const blueprint = await blueprintService.replace(
+        req.params.id,
+        entrepriseId,
+        body.blueprint || body,
+        body.expectedRevision
+      );
+      return res.json({ success: true, blueprint, canManage: true });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+  });
+
+  router.post('/program-blueprints/:id/operations', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (!entrepriseId) {
+        return res.status(400).json({ success: false, message: 'Entité non définie' });
+      }
+      const current = await blueprintService.getById(req.params.id, entrepriseId);
+      if (!current) {
+        return res.status(404).json({ success: false, message: 'Blueprint introuvable' });
+      }
+      if (!canManageBlueprint(req, current)) {
+        return res.status(403).json({ success: false, message: 'Vous ne pouvez modifier que vos propres blueprints' });
+      }
+      const body = req.body || {};
+      const operations = Array.isArray(body.operations) ? body.operations : [];
+      if (!operations.length || operations.length > 100) {
+        return res.status(400).json({
+          success: false,
+          message: 'operations doit contenir entre 1 et 100 éléments'
+        });
+      }
+      const applied = await blueprintService.applyOperations(
+        req.params.id,
+        entrepriseId,
+        operations,
+        body.expectedRevision
+      );
+      return res.json({ success: true, ...applied, canManage: true });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
+  });
+
+  router.delete('/program-blueprints/:id', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (!entrepriseId) {
+        return res.status(400).json({ success: false, message: 'Entité non définie' });
+      }
+      const current = await blueprintService.getById(req.params.id, entrepriseId);
+      if (!current) {
+        return res.status(404).json({ success: false, message: 'Blueprint introuvable' });
+      }
+      if (!canManageBlueprint(req, current)) {
+        return res.status(403).json({ success: false, message: 'Vous ne pouvez supprimer que vos propres blueprints' });
+      }
+      await blueprintService.remove(req.params.id, entrepriseId);
+      return res.json({ success: true });
+    } catch (error) {
+      return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+    }
   });
 
   /** Catalogue briques — orchestrateur uniquement */
@@ -299,8 +500,15 @@ function createAgentFlowsRouter(database) {
 
   router.get('/block-contracts', authenticateJWT, requireEntityMember, (req, res) => {
     try {
-      const { listBlockInputContracts } = require('../core/agent-flow/blockContracts');
-      res.json({ success: true, contracts: listBlockInputContracts(flowBrickRegistry) });
+      const {
+        listBlockInputContracts,
+        listBlockRoleContracts
+      } = require('../core/agent-flow/blockContracts');
+      res.json({
+        success: true,
+        contracts: listBlockInputContracts(flowBrickRegistry),
+        roles: listBlockRoleContracts(flowBrickRegistry)
+      });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
     }
@@ -324,12 +532,16 @@ function createAgentFlowsRouter(database) {
 
   router.get('/block-contracts/:brickId', authenticateJWT, requireEntityMember, (req, res) => {
     try {
-      const { getBlockInputContract } = require('../core/agent-flow/blockContracts');
+      const {
+        getBlockInputContract,
+        getBlockRoleContract
+      } = require('../core/agent-flow/blockContracts');
       const contract = getBlockInputContract(flowBrickRegistry, req.params.brickId);
-      if (!contract) {
+      const role = getBlockRoleContract(flowBrickRegistry, req.params.brickId);
+      if (!contract && !role) {
         return res.status(404).json({ success: false, message: 'Contrat introuvable' });
       }
-      res.json({ success: true, contract });
+      res.json({ success: true, contract: contract || { brickId: req.params.brickId, fields: [], output: { fields: [] }, role }, role });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
     }
@@ -357,10 +569,12 @@ function createAgentFlowsRouter(database) {
     try {
       const { loadActionContracts } = require('../core/agent-flow/actionContracts');
       const { loadZoneContracts } = require('../core/agent-flow/zoneContracts');
+      const { loadOutputContracts } = require('../core/agent-flow/outputContracts');
       res.json({
         success: true,
         contracts: loadActionContracts(),
-        zones: loadZoneContracts()
+        zones: loadZoneContracts(),
+        outputs: loadOutputContracts()
       });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
@@ -426,6 +640,7 @@ function createAgentFlowsRouter(database) {
   router.get('/production-templates/:id', authenticateJWT, requireEntityMember, (req, res) => {
     try {
       const { getProductionTemplate, summarize } = require('../core/agent-flow/productionTemplates');
+      const { previewProductionTemplate } = require('../core/agent-flow/productionPreview');
       const doc = getProductionTemplate(req.params.id);
       if (!doc) {
         return res.status(404).json({ success: false, message: 'Modèle de production introuvable' });
@@ -434,6 +649,7 @@ function createAgentFlowsRouter(database) {
         success: true,
         template: summarize(doc),
         html: doc.kind === 'html' ? doc.html : '',
+        previewHtml: previewProductionTemplate(doc),
         values: doc.values || null,
         outputHint: doc.outputHint || '',
         outputFormat: doc.outputFormat || ''
@@ -525,11 +741,14 @@ function createAgentFlowsRouter(database) {
       let listed = enriched;
       if (scope === 'gdri' || scope === 'system') {
         listed = enriched.filter((f) => isSystemAgentFlow(f));
+      } else if (scope === 'pool') {
+        listed = enriched.filter((f) => isPoolAgentFlow(f));
       } else if (scope === 'all' && isGdriAdmin(req)) {
         listed = enriched;
       } else {
-        listed = enriched.filter((f) => !isSystemAgentFlow(f));
+        listed = enriched.filter((f) => !isSystemAgentFlow(f) && !isPoolAgentFlow(f));
       }
+      res.set('Cache-Control', 'no-store');
       res.json({ success: true, flows: listed });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
@@ -554,6 +773,10 @@ function createAgentFlowsRouter(database) {
           flow: redactSystemFlow(flow)
         });
       }
+      if (ensureHookParametreCanvas(flow)) {
+        await flowService.updateFlow(flow._id, { canvas: flow.canvas });
+      }
+      res.set('Cache-Control', 'no-store');
       res.json({ success: true, flow, canManage: canManageFlow(req, flow) });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
@@ -593,6 +816,21 @@ function createAgentFlowsRouter(database) {
     }
     return { matched, modified };
   }
+
+  router.post('/pool-flows', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (!entrepriseId) {
+        return res.status(400).json({ success: false, message: 'Entité non définie' });
+      }
+      const { catalog } = require('../core/project/poolCatalog');
+      const { ensure } = require('../core/agent-flow/poolChatFlow');
+      const result = await ensure(flowService, entrepriseId, catalog(), resolveUserId(req));
+      res.json({ success: true, ...result });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  });
 
   router.post('/flows', authenticateJWT, requireEntityMember, async (req, res) => {
     try {
@@ -681,6 +919,12 @@ function createAgentFlowsRouter(database) {
         return res.status(403).json({ success: false, message: 'Vous ne pouvez supprimer que vos propres agents' });
       }
       await flowService.deleteFlow(req.params.id);
+      try {
+        const { removePaletteRowsForFlow } = require('../core/agent-flow/atelierPresets');
+        await removePaletteRowsForFlow(flow.entrepriseId, flow._id);
+      } catch (paletteErr) {
+        console.warn('removePaletteRowsForFlow:', paletteErr.message);
+      }
       res.json({ success: true });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
@@ -704,6 +948,18 @@ function createAgentFlowsRouter(database) {
         (triggerPayload && triggerPayload.triggerNodeId) ||
         ''
       ).trim();
+      const requestedMode = String((req.body && req.body.triggerMode) || '').trim().toLowerCase();
+      const openScope = String(
+        (req.body && req.body.openScope)
+        || (triggerPayload && triggerPayload.openScope)
+        || ''
+      ).trim();
+      const openTarget = String(
+        (req.body && req.body.openTarget)
+        || (triggerPayload && triggerPayload.openTarget)
+        || ''
+      ).trim();
+      const isOpen = isOpenMode(requestedMode);
       const wantsLatestPost =
         req.body && (req.body.fetchLatestPost === true || req.body.fetchLatestPost === '1');
       const hasFacebookData =
@@ -711,8 +967,14 @@ function createAgentFlowsRouter(database) {
         flow.templateId === 'agent-facebook' ||
         String(flow.name || '').toLowerCase().includes('facebook');
 
-      // Agent Facebook : lancer manuel = récupérer le dernier post de la page
-      if ((wantsLatestPost || hasFacebookData) && !(triggerPayload && triggerPayload.message)) {
+      if (isOpen) {
+        triggerPayload = {
+          ...(triggerPayload && typeof triggerPayload === 'object' ? triggerPayload : {}),
+          triggerBrickId: 'trigger',
+          openScope: openScope || 'app',
+          openTarget
+        };
+      } else if ((wantsLatestPost || hasFacebookData) && !(triggerPayload && triggerPayload.message)) {
         const { fetchLatestFacebookPost } = require('../core/connectors/fetchLatestFacebookPost');
         const { extractFacebookConfigFromFlow } = require('../core/connectors/syncFacebookAgentSettings');
         const fbCfg = extractFacebookConfigFromFlow(flow) || {};
@@ -731,7 +993,9 @@ function createAgentFlowsRouter(database) {
       if (triggerPayload && triggerNodeId) triggerPayload.triggerNodeId = triggerNodeId;
 
       const execOpts = {
-        triggerMode: triggerPayload && triggerPayload.source ? 'facebook-latest-post' : 'manual',
+        triggerMode: isOpen
+          ? 'open'
+          : (triggerPayload && triggerPayload.source ? 'facebook-latest-post' : 'manual'),
         triggeredBy: req.user.user_id || req.user.email || null,
         triggerPayload
       };
@@ -739,6 +1003,12 @@ function createAgentFlowsRouter(database) {
       const run = asyncMode
         ? await executor.start(flow, execOpts)
         : await executor.execute(flow, execOpts);
+      if (isOpen && !run) {
+        return res.status(400).json({
+          success: false,
+          message: 'Aucun déclencheur Ouverture pour ce périmètre (app / page / hook).'
+        });
+      }
       res.json({
         success: true,
         run,
@@ -821,6 +1091,21 @@ function createAgentFlowsRouter(database) {
     }
   });
 
+  router.get('/runs/live', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const entrepriseId = resolveEntrepriseId(req);
+      if (req.user.role !== 'ADMIN_GDRI' && !entrepriseId) {
+        return res.json({ success: true, runs: [] });
+      }
+      const runs = liveRuns.list({
+        entrepriseId: req.user.role === 'ADMIN_GDRI' ? (entrepriseId || null) : entrepriseId
+      });
+      res.json({ success: true, runs });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message });
+    }
+  });
+
   router.get('/runs', authenticateJWT, requireEntityMember, async (req, res) => {
     try {
       const entrepriseId = resolveEntrepriseId(req);
@@ -830,7 +1115,14 @@ function createAgentFlowsRouter(database) {
         status: req.query.status || null,
         limit: req.query.limit
       });
-      res.json({ success: true, runs });
+      const liveIds = new Set(liveRuns.list({ includeCancelled: true }).map((e) => e.runId));
+      res.json({
+        success: true,
+        runs: runs.map((run) => ({
+          ...run,
+          live: liveIds.has(String(run._id))
+        }))
+      });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
     }
@@ -849,10 +1141,69 @@ function createAgentFlowsRouter(database) {
         success: true,
         run,
         flow: flowSnapshot(flow),
-        progress: buildRunProgress(flow, run)
+        progress: buildRunProgress(flow, run),
+        iaStream: liveRuns.iaStreamOf(run._id)
       });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message });
+    }
+  });
+
+  router.post('/runs/:id/cancel', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const run = await flowService.getRunById(req.params.id);
+      if (!run) return res.status(404).json({ success: false, message: 'Run introuvable' });
+      const entrepriseId = resolveEntrepriseId(req);
+      if (req.user.role !== 'ADMIN_GDRI' && String(run.entrepriseId) !== String(entrepriseId)) {
+        return res.status(403).json({ success: false, message: 'Accès refusé' });
+      }
+      const updated = await flowService.cancelRun(req.params.id, {
+        cancelledBy: req.user.user_id || req.user.email || null
+      });
+      const flow = await flowService.getFlowById(updated.flowId || run.flowId);
+      res.json({
+        success: true,
+        run: updated,
+        flow: flowSnapshot(flow),
+        progress: buildRunProgress(flow, updated)
+      });
+    } catch (error) {
+      const code = error && error.code === 'NOT_RUNNING' ? 400 : 500;
+      res.status(code).json({ success: false, message: error.message });
+    }
+  });
+
+  /** Bouton câblé d’une visualisation (créer / sauver / supprimer). */
+  router.post('/runs/:id/viz-op', authenticateJWT, requireEntityMember, async (req, res) => {
+    try {
+      const run = await flowService.getRunById(req.params.id);
+      if (!run) return res.status(404).json({ success: false, message: 'Run introuvable' });
+      const entrepriseId = resolveEntrepriseId(req);
+      if (req.user.role !== 'ADMIN_GDRI' && String(run.entrepriseId) !== String(entrepriseId)) {
+        return res.status(403).json({ success: false, message: 'Accès refusé' });
+      }
+      const body = req.body || {};
+      const updated = await executor.fireVizOp(req.params.id, {
+        op: body.op,
+        values: body.values,
+        itemId: body.itemId,
+        nodeId: body.nodeId,
+        resumeToken: body.resumeToken || run.resumeToken,
+        resumedBy: req.user.user_id || req.user.email || null
+      });
+      const flow = await flowService.getFlowById(updated.flowId || run.flowId);
+      res.json({
+        success: true,
+        run: updated,
+        flow: flowSnapshot(flow),
+        progress: buildRunProgress(flow, updated)
+      });
+    } catch (error) {
+      if (error && error.code === 'LOCAL_CREATE') {
+        return res.json({ success: true, localCreate: true });
+      }
+      const code = error && error.code === 'UNWIRED' ? 400 : 400;
+      res.status(code).json({ success: false, message: error.message });
     }
   });
 
@@ -1072,7 +1423,12 @@ function createAgentFlowsRouter(database) {
       if (!entrepriseId) {
         return res.status(400).json({ success: false, message: 'Entité non définie' });
       }
-      const { ensureAtelierCollection, latestAtelierRecord, listAtelierRows } = require('../core/agent-flow/atelierPresets');
+      const {
+        ensureAtelierCollection,
+        latestAtelierRecord,
+        listAtelierRows,
+        pruneDeadPaletteRows
+      } = require('../core/agent-flow/atelierPresets');
       const presetId = (req.body && (req.body.presetId || req.body.schemaSlug)) || 'design';
       const pack = await ensureAtelierCollection(entrepriseId, presetId);
       if (!pack) return res.status(400).json({ success: false, message: 'Schéma atelier inconnu' });
@@ -1084,6 +1440,13 @@ function createAgentFlowsRouter(database) {
       const isListPack = listSlug.indexOf('atelier-hook') === 0 || listSlug.indexOf('atelier-palette') === 0;
       if (pack.collectionId && (isListPack || !pack.schemaSlug || !rows.length)) {
         rows = await listAtelierRows(entrepriseId, pack.collectionId);
+      }
+      if (String(presetId) === 'palette' || listSlug.indexOf('atelier-palette') === 0) {
+        const flows = await flowService.listFlows(entrepriseId);
+        rows = await pruneDeadPaletteRows(
+          entrepriseId,
+          flows.map((f) => String(f._id))
+        );
       }
       res.json({ success: true, ...pack, record: record || null, rows });
     } catch (error) {
@@ -1253,6 +1616,9 @@ function createAgentFlowsRouter(database) {
       if (!force) {
         const existing = await flowService.findByTemplateId(entrepriseId, templateId, ownerKey);
         if (existing) {
+          if (ensureHookParametreCanvas(existing)) {
+            await flowService.updateFlow(existing._id, { canvas: existing.canvas });
+          }
           return res.json({ success: true, flow: flowPayloadForClient(req, existing), created: false });
         }
       }
@@ -1296,7 +1662,8 @@ function createAgentFlowsRouter(database) {
             if (!n || !n.config) return;
             const wantsHook = n.config.presetId === 'hook'
               || n.config.collectionNamespace === 'atelier-hook'
-              || n.slug === 'liste_hooks';
+              || n.slug === 'liste_hooks'
+              || n.slug === 'liste_hooks_param';
             if (!wantsHook) return;
             n.config.collectionId = hookPack.collectionId;
             n.config.collectionNamespace = hookPack.slug;

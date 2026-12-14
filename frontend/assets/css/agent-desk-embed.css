@@ -1,0 +1,69 @@
+body.agent-desk-embed {
+  overflow: hidden;
+  background: #0b1120;
+}
+
+body.agent-desk-embed .header,
+body.agent-desk-embed .header-spacer,
+body.agent-desk-embed > .footer {
+  display: none !important;
+}
+
+body.agent-desk-embed .agent-editor-app {
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+}
+
+body.agent-embed-canvas .agent-editor-context,
+body.agent-embed-canvas .agent-editor-tabs,
+body.agent-embed-canvas .agent-palette,
+body.agent-embed-canvas .agent-config,
+body.agent-embed-canvas .agent-brick-config-panel {
+  display: none !important;
+}
+
+body.agent-embed-canvas .agent-editor-toolbar > *:not(.agent-editor-actions),
+body.agent-embed-canvas .agent-editor-actions > *:not(#agentRunStatus) {
+  display: none !important;
+}
+
+body.agent-embed-canvas .agent-editor-app {
+  padding: 0;
+}
+
+body.agent-embed-canvas .agent-editor-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body.agent-embed-canvas .agent-node-delete {
+  display: none !important;
+}
+
+body.agent-embed-canvas .agent-canvas .agent-node {
+  pointer-events: auto !important;
+  cursor: pointer !important;
+}
+
+body.agent-embed-canvas .agent-canvas .agent-node .agent-node-port {
+  pointer-events: auto !important;
+  opacity: 1 !important;
+  cursor: pointer !important;
+}
+
+body.agent-embed-canvas .agent-canvas svg.connections .connection-hit {
+  pointer-events: stroke !important;
+  cursor: pointer !important;
+}
+
+body.agent-embed-canvas .agent-canvas .agent-node .agent-node-delete,
+body.agent-embed-canvas .agent-canvas .agent-node .agent-node-refresh,
+body.agent-embed-canvas .agent-canvas .agent-node .agent-subagent-resize,
+body.agent-embed-canvas .agent-canvas .agent-link-debug {
+  pointer-events: none !important;
+  cursor: default !important;
+}
+
+body.agent-embed-canvas .agent-canvas .agent-subagent-resize {
+  display: none !important;
+}

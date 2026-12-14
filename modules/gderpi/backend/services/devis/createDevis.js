@@ -14,6 +14,7 @@
 const ensureDevisIndexes = require('./ensureDevisIndexes');
 const normalizeDevis = require('./normalizeDevis');
 const calculateDevisTotals = require('./calculateDevisTotals');
+const { normalizeLivraison } = require('./normalizeDevisLivraison');
 const nextSequenceNumber = require('../sequences/nextSequenceNumber');
 const getBoutiqueById = require('../boutiques/getBoutiqueById');
 const toDevisEntry = require('./toDevisEntry');
@@ -28,9 +29,10 @@ async function createDevis(db, entrepriseId, data) {
   if (!boutique) throw new Error('Boutique introuvable');
 
   const numero = await nextSequenceNumber(db, entrepriseId, normalized.boutiqueId, 'devis');
+  const livraison = normalizeLivraison(normalized);
   const totaux = calculateDevisTotals(normalized.lignes, {
-    fraisPortHt: normalized.fraisPortHt,
-    fraisPortTauxTva: normalized.fraisPortTauxTva
+    fraisPortHt: livraison.fraisPortAfficheHt,
+    fraisPortTauxTva: livraison.fraisPortAfficheHt > 0 ? normalized.fraisPortTauxTva : 0
   });
   const now = new Date();
   const validiteJours = Number(boutique.validiteDevisJours) || 30;
@@ -68,6 +70,9 @@ async function createDevis(db, entrepriseId, data) {
     dateValidite,
     fraisPortHt: normalized.fraisPortHt,
     fraisPortTauxTva: normalized.fraisPortTauxTva,
+    livraisonFrsHt: normalized.livraisonFrsHt,
+    ventilerLivraisonFrs: normalized.ventilerLivraisonFrs,
+    ventilerLivraisonClient: normalized.ventilerLivraisonClient,
     lignes: normalized.lignes,
     totaux,
     historique: [{ statut: 'brouillon', date: now }],

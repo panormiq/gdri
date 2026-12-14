@@ -10,7 +10,10 @@ function matchesSearch(entry, q) {
     entry.devisNumero,
     entry.referenceClient,
     entry.documentClient,
-    entry.adresseLivraison
+    entry.adresseLivraison,
+    entry.contactNom,
+    entry.contactTelephone,
+    entry.contactEmail
   ].join(' ').toLowerCase();
   return hay.includes(q);
 }

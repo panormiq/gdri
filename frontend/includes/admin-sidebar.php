@@ -38,6 +38,7 @@ $entityNavItems = getEntityConsoleNavItems();
         if (!canAccessDeployConsoleOnly()) {
             $platformNavItems = array_merge($platformNavItems, [
                 ['label' => 'Suivi', 'url' => url('pages/user-activity.php'), 'path' => '/pages/user-activity.php', 'icon' => '📊'],
+                ['label' => 'Statistiques', 'url' => url('pages/site-stats.php'), 'path' => '/pages/site-stats.php', 'icon' => '📈'],
             ]);
         }
         $platformNavLabel = canAccessDeployConsoleOnly() ? 'Déploiement' : 'Plateforme GDRI';

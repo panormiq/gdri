@@ -51,6 +51,7 @@
 }
 
 .prompt-editor-field textarea,
+.prompt-editor-field input,
 .prompt-editor-field select {
   width: 100%;
   padding: 0.5rem 0.6rem;
@@ -116,17 +117,19 @@
 
 .prompt-editor-field-row {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.35rem 0.5rem;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem 0.75rem;
+  padding: 0.55rem 0.7rem;
   border: 1px solid var(--color-light);
   border-radius: var(--border-radius-sm);
   background: #f8fafc;
 }
 
 .prompt-editor-field-row span {
-  flex: 1;
-  font-size: 0.9rem;
+  flex: 1 1 8rem;
+  font-size: 0.95rem;
+  font-weight: 600;
 }
 
 .prompt-editor-field-row em {
@@ -135,15 +138,18 @@
   font-size: 0.8rem;
 }
 
-.prompt-editor-token {
+.prompt-editor-token,
+.prompt-editor-field-row code {
   font-family: ui-monospace, monospace;
-  font-size: 0.8rem;
-  padding: 0.15rem 0.4rem;
+  font-size: 0.85rem;
+  padding: 0.2rem 0.45rem;
   cursor: pointer;
   background: #e0f2fe;
   border: 1px solid #7dd3fc;
   border-radius: 4px;
   color: #0369a1;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .prompt-editor-field-del {
@@ -178,7 +184,7 @@
 }
 
 .prompt-editor--contract {
-  max-width: 1180px;
+  max-width: 1480px;
 }
 
 .prompt-editor-tabs {
@@ -206,8 +212,8 @@
 
 .prompt-editor-main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
-  gap: 1.25rem;
+  grid-template-columns: minmax(0, 1fr) minmax(420px, 46%);
+  gap: 1.5rem;
   align-items: start;
 }
 
@@ -309,15 +315,90 @@
   background: #ccfbf1;
 }
 .prompt-compose-source-loop {
-  font-size: 0.68rem;
+  font-size: 0.8rem;
   color: #0f766e;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.prompt-compose-source-insert {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #38bdf8;
+  border-radius: 8px;
+  background: #0c4a6e;
+  color: #e0f2fe;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+.prompt-compose-source-insert:hover {
+  background: #075985;
+}
+
+.prompt-compose-source-insert.is-selected {
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.85);
+}
+
+.prompt-object-inspect h4 {
+  margin: 0.7rem 0 0.3rem;
+  font-size: 0.75rem;
+}
+
+.prompt-object-modes,
+.prompt-object-field {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.2rem 0;
+  font-size: 0.85rem;
+}
+
+.prompt-object-where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0.3rem 0;
+}
+
+.prompt-object-where select,
+.prompt-object-where input {
+  flex: 1 1 6rem;
+  min-width: 0;
+  padding: 0.3rem 0.4rem;
+}
+
+.prompt-compose-insert-kind {
+  flex: 0 0 auto;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+
+.prompt-compose-ns-fields {
+  margin-top: 6px;
+  padding-left: 10px;
+  border-left: 2px solid #bae6fd;
+}
+
+.prompt-compose-source:not(.is-open) .prompt-compose-ns-fields {
+  display: none;
 }
 
 .prompt-compose-source-name {
   flex: 1;
   min-width: 0;
-  font-weight: 600;
+  font-weight: 650;
+  color: inherit;
 }
 
 .prompt-compose-source-btn {
@@ -421,18 +502,17 @@
 .prompt-editor-side-list {
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  max-height: 28rem;
-  overflow: auto;
+  gap: 0.45rem;
+  max-height: none;
 }
 
 .prompt-editor-side-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.35rem 0.6rem;
   width: 100%;
-  padding: 0.4rem 0.5rem;
+  padding: 0.55rem 0.7rem;
   border: 1px solid var(--color-light);
   border-radius: var(--border-radius-sm);
   background: #fff;
@@ -458,8 +538,12 @@
 }
 
 .prompt-editor-side-item code {
-  font-size: 0.75rem;
+  flex: 1 1 100%;
+  font-size: 0.85rem;
+  line-height: 1.4;
   color: #0369a1;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .prompt-editor-modal {
@@ -503,6 +587,20 @@
 .prompt-editor-pack:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.prompt-var-card {
+  border: 1px solid var(--color-light, #e2e8f0);
+  border-radius: 8px;
+  padding: 0.75rem 0.9rem;
+  margin: 0 0 0.75rem;
+}
+
+.prompt-var-path {
+  display: inline-block;
+  margin: 0 0 0.35rem;
+  color: #0369a1;
+  font-size: 0.85rem;
 }
 
 @media (max-width: 900px) {

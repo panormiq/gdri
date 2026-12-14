@@ -1,12 +1,29 @@
 {
   "id": "trigger",
   "name": "Déclencher",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "family": "trigger",
   "category": "trigger",
   "kind": "trigger",
   "visibility": "orchestrator-only",
-  "description": "Quand démarrer l'agent : bouton, cron, webhook, ou à la sélection / import d’un bloc (mise à jour des hooks).",
+    "description": "Quand démarrer l'agent : message du chat, bouton (carte ou bouton de visualisation), ouverture (app / page / hook), cron, ou webhook.",
+  "roleContract": {
+    "version": "1.1.0",
+    "purpose": "Quand démarrer l’agent.",
+    "does": [
+      "Déclare le mode de démarrage : message du chat, bouton (carte ou bouton de visualisation), ouverture (app / page / hook), cron, webhook connecteur, ou événement de bloc (sélection / import).",
+      "Écrit le contexte de déclenchement (triggeredAt, mode, payload webhook / bloc / visualisation)."
+    ],
+    "doesNot": [
+      "Ne lit pas de données métier.",
+      "N’exécute pas le graphe : il le déclenche seulement.",
+      "N’envoie rien vers l’extérieur."
+    ],
+    "constraints": [
+      "Aucun connecteur d’entrée sur le canvas.",
+      "Un seul rôle : le calendrier / l’événement, pas le métier."
+    ]
+  },
   "canvas": {
     "iconEmoji": "▶",
     "color": "#16a34a",
@@ -25,14 +42,40 @@
         "mode": {
           "type": "string",
           "title": "Mode",
-          "enum": ["button", "cron", "webhook", "block"],
+          "enum": ["chat", "button", "open", "cron", "webhook"],
           "enumLabels": {
+            "chat": "Message du chat",
             "button": "Bouton (manuel)",
+            "open": "Ouverture (app / page / hook)",
             "cron": "Planifié (cron)",
             "webhook": "Webhook connecteur",
             "block": "Bloc (sélection / import)"
           },
           "default": "button"
+        },
+        "openScope": {
+          "type": "string",
+          "title": "Où ça s’ouvre",
+          "enum": ["app", "page", "hook"],
+          "enumLabels": {
+            "app": "App",
+            "page": "Page",
+            "hook": "Hook / zone"
+          },
+          "description": "App = chargement de l’application. Page = une page du layout. Hook = un trou (data, nav…).",
+          "default": "app"
+        },
+        "openTarget": {
+          "type": "string",
+          "title": "Laquelle",
+          "description": "Vide = toutes. Page : id ou nom. Hook : data, nav…",
+          "default": ""
+        },
+        "buttonTarget": {
+          "type": "string",
+          "title": "Bouton visualisation",
+          "description": "Quel bouton de visualisation lance ce déclencheur. Vide = bouton Lancer de la carte agent. L’item et les champs du formulaire sont rattachés au déclenchement, sans câble sur le canvas.",
+          "default": ""
         },
         "webhookInstanceId": {
           "type": "string",
@@ -73,7 +116,7 @@
     },
     "outputContext": {
       "type": "trigger-event",
-      "fields": ["triggeredAt", "entrepriseId", "flowId", "mode", "webhookInstanceId", "blockEvent", "blockId"]
+      "fields": ["triggeredAt", "entrepriseId", "flowId", "mode", "webhookInstanceId", "blockEvent", "blockId", "openScope", "openTarget", "buttonTarget", "item", "values", "id", "__vizOp"]
     }
   },
   "permissions": [],

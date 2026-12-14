@@ -64,6 +64,9 @@ async function duplicateDevis(db, entrepriseId, devisId) {
     afficherBonPourAccord: source.afficherBonPourAccord,
     fraisPortHt: source.fraisPortHt,
     fraisPortTauxTva: source.fraisPortTauxTva,
+    livraisonFrsHt: source.livraisonFrsHt,
+    ventilerLivraisonFrs: source.ventilerLivraisonFrs,
+    ventilerLivraisonClient: source.ventilerLivraisonClient,
     lignes: cloneLignes(source.lignes)
   });
 }

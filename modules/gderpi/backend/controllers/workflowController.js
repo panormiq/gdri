@@ -19,6 +19,8 @@ const updateCommandeClientStatus = require('../services/commande-client/updateCo
 const updateCommandeClient = require('../services/commande-client/updateCommandeClient');
 const facturerCommandeClient = require('../services/commande-client/facturerCommandeClient');
 const setFacturePayee = require('../services/commande-client/setFacturePayee');
+const addFacturePaiement = require('../services/facturation/addFacturePaiement');
+const deleteFacturePaiement = require('../services/facturation/deleteFacturePaiement');
 const getFactureHtml = require('../services/commande-client/getFactureHtml');
 const generateFacturePdf = require('../services/commande-client/generateFacturePdf');
 const sendFactureToClient = require('../services/commande-client/sendFactureToClient');
@@ -160,6 +162,42 @@ async function setFacturePayeeHandler(req, res) {
     console.error('GDERPI workflow setFacturePayee:', error);
     const status = error.message === 'Commande client introuvable' ? 404 : 400;
     res.status(status).json({ success: false, message: error.message || 'Erreur mise à jour paiement' });
+  }
+}
+
+async function addFacturePaiementHandler(req, res) {
+  try {
+    const item = await addFacturePaiement(
+      req.entrepriseDb,
+      req.entrepriseId,
+      req.params.id,
+      req.params.factureId,
+      req.body || {}
+    );
+    res.status(201).json({ success: true, data: item });
+  } catch (error) {
+    console.error('GDERPI workflow addFacturePaiement:', error);
+    const status = error.message === 'Commande client introuvable' || error.message === 'Facture introuvable' ? 404 : 400;
+    res.status(status).json({ success: false, message: error.message || 'Erreur enregistrement paiement' });
+  }
+}
+
+async function deleteFacturePaiementHandler(req, res) {
+  try {
+    const item = await deleteFacturePaiement(
+      req.entrepriseDb,
+      req.entrepriseId,
+      req.params.id,
+      req.params.factureId,
+      req.params.paiementId
+    );
+    res.json({ success: true, data: item });
+  } catch (error) {
+    console.error('GDERPI workflow deleteFacturePaiement:', error);
+    const known = error.message === 'Commande client introuvable'
+      || error.message === 'Facture introuvable'
+      || error.message === 'Paiement introuvable';
+    res.status(known ? 404 : 400).json({ success: false, message: error.message || 'Erreur suppression paiement' });
   }
 }
 
@@ -687,6 +725,8 @@ module.exports = {
   updateCommandeClientStatus: updateCommandeClientStatusHandler,
   facturerCommandeClient: facturerCommandeClientHandler,
   setFacturePayee: setFacturePayeeHandler,
+  addFacturePaiement: addFacturePaiementHandler,
+  deleteFacturePaiement: deleteFacturePaiementHandler,
   renderFactureHtml: renderFactureHtmlHandler,
   downloadFacturePdf,
   sendFactureToClient: sendFactureToClientHandler,

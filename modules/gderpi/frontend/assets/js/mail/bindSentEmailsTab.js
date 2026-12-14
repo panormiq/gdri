@@ -122,6 +122,8 @@
               esc(statusLabel(email.status)) +
             '</span>' +
             (email.documentNumero ? '<strong>' + esc(email.documentNumero) + '</strong>' : '') +
+            (email.commandeNumero ? '<strong>Commande ' + esc(email.commandeNumero) + '</strong>' : '') +
+            (email.clientCommandeNumero ? '<strong>N° cmd client ' + esc(email.clientCommandeNumero) + '</strong>' : '') +
             '<span class="gderpi-mailbox__meta-date">' + esc(formatDateTime(email.sentAt)) + '</span>' +
           '</div>' +
           '<h4 class="gderpi-mailbox__subject">' + esc(email.subject || '(sans objet)') + '</h4>' +

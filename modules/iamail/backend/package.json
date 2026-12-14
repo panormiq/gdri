@@ -1,0 +1,27 @@
+{
+  "name": "iamail",
+  "displayName": "IaMail",
+  "version": "0.1.0",
+  "description": "Catégories par utilisateur, fiches Doc Hub, événements et relances. Brouillon par mail ou dossier partagé.",
+  "icon": "✉️",
+  "author": "GDR-Innovation",
+  "main": "index.js",
+  "enabled": true,
+  "routes": ["/api/iamail"],
+  "type": "commonjs",
+  "requiredServices": ["doc-hub", "mail"],
+  "compatibleVersion": ">=1.0.0",
+  "catalog": {
+    "type": "app",
+    "visibility": "public",
+    "entry_url": "pages/modules/iamail.php"
+  },
+  "app": {
+    "id": "iamail",
+    "label": "IaMail",
+    "description": "Préparer les mails d'un dossier et relancer les pièces manquantes.",
+    "category": "operations",
+    "tags": ["mail", "dossier", "notaire", "relance"],
+    "entryPath": "/modules/iamail"
+  }
+}

@@ -180,7 +180,7 @@
 
   function goToCommandes(commandeId) {
     global.GderpiAppNav?.('commandes');
-    global.GderpiCommandesClientTab?.openList?.({ highlightId: commandeId, actives: true });
+    global.GderpiCommandesClientTab?.openList?.({ highlightId: commandeId, showAll: true });
   }
 
   function markDirty() {

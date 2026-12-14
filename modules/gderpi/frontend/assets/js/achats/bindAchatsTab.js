@@ -50,6 +50,26 @@
     return f ? (f.raisonSociale || f.nom || id) : id;
   }
 
+  function supplierContact(cmd) {
+    if (cmd?.fournisseurBoutiqueId) {
+      const b = boutiques.find((x) => String(x.boutiqueId || x.id) === String(cmd.fournisseurBoutiqueId));
+      return {
+        contactNom: b?.contactNom || '',
+        contactFonction: b?.contactFonction || '',
+        contactTelephone: b?.telephone || '',
+        contactEmail: b?.email || ''
+      };
+    }
+    const id = cmd?.fournisseurId;
+    const f = fournisseurs.find((x) => String(x.fournisseurId || x.id) === String(id));
+    return {
+      contactNom: f?.contactNom || '',
+      contactFonction: f?.contactFonction || '',
+      contactTelephone: f?.telephone || '',
+      contactEmail: f?.email || ''
+    };
+  }
+
   function statutBadge(statut) {
     const s = String(statut || 'brouillon');
     return '<span class="gderpi-badge-statut gderpi-badge-statut--' + esc(s) + '">' + esc(STATUT_LABELS[s] || s) + '</span>';
@@ -109,7 +129,7 @@
       const frs = supplierLabel(cmd);
       const modalResult = await global.GderpiSendEmail?.prompt?.({
         title: 'Valider et envoyer au fournisseur',
-        description: 'Un e-mail avec lien de consultation sera envoyé au contact principal (' + frs + ').',
+        description: 'Un e-mail avec lien de consultation sera envoyé au contact principal (' + frs + '). Les plans PDF et DWG des articles sont joints.',
         recipientContext: { type: 'commande_fournisseur', id }
       });
       if (!modalResult) return;
@@ -170,7 +190,7 @@
     if (!tbody) return;
 
     if (!commandes.length) {
-      tbody.innerHTML = '<tr><td colspan="7" class="text-muted">Aucune commande fournisseur. Elles sont créées en brouillon depuis une commande client validée.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="text-muted">Aucune commande fournisseur. Elles sont créées en brouillon depuis une commande client validée.</td></tr>';
       return;
     }
 
@@ -216,6 +236,7 @@
       return '<tr data-gderpi-achats-row data-id="' + esc(id) + '">' +
         '<td><strong>' + esc(c.numero) + '</strong>' + origineTag + '</td>' +
         '<td>' + esc(supplierLabel(c)) + '</td>' +
+        (global.GderpiSuiviContact?.renderSuiviContactCell?.(supplierContact(c)) || '<td>—</td>') +
         '<td>' + esc(c.objet || '—') + '</td>' +
         '<td>' + statutBadge(c.statut) + '</td>' +
         '<td>' + regleeBadge(c) + '</td>' +

@@ -752,6 +752,8 @@ router.post('/reset-password', async (req, res) => {
   }
 });
 
+router.use(require('./userProfile'));
+
 /**
  * GET /api/users/me/entreprises
  * Récupère les entreprises de l'utilisateur connecté avec vérification
@@ -1053,6 +1055,93 @@ router.put('/me/current-entreprise', authenticateJWT, async (req, res) => {
   } catch (error) {
     console.error('Erreur route PUT /api/users/me/current-entreprise:', error);
     res.status(500).json({
+      success: false,
+      message: error.message || 'Erreur serveur'
+    });
+  }
+});
+
+const PLATFORM_ASSIGNABLE_ROLES = ['USER_ENTITY', 'ADMIN_ENTITY', 'ADMIN_GDRI', 'DEV'];
+
+/**
+ * PUT /api/users/:userId/platform-role
+ * Définit le rôle plateforme GDRI d'un compte.
+ * Réservé à un ADMIN_GDRI. Ne change pas le rôle dans chaque entité.
+ */
+router.put('/:userId/platform-role', authenticateJWT, async (req, res) => {
+  try {
+    if (req.user.role !== 'ADMIN_GDRI') {
+      return res.status(403).json({
+        success: false,
+        message: 'Seul un administrateur plateforme peut modifier ce rôle'
+      });
+    }
+
+    const { userId } = req.params;
+    if (!ObjectId.isValid(userId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'ID utilisateur invalide'
+      });
+    }
+
+    const role = String(req.body?.role || '').trim();
+    if (!PLATFORM_ASSIGNABLE_ROLES.includes(role)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Rôle plateforme inconnu'
+      });
+    }
+
+    if (String(req.user.user_id) === String(userId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Vous ne pouvez pas modifier votre propre rôle plateforme'
+      });
+    }
+
+    const db = await database.connect();
+    const usersCollection = db.collection('users');
+    const userObjectId = new ObjectId(userId);
+    const user = await usersCollection.findOne({ _id: userObjectId });
+    if (!user) {
+      return res.status(404).json({
+        success: false,
+        message: 'Utilisateur non trouvé'
+      });
+    }
+
+    if (user.role === role) {
+      return res.json({
+        success: true,
+        message: 'Ce rôle est déjà attribué',
+        data: { userId, email: user.email || '', role }
+      });
+    }
+
+    if (user.role === 'ADMIN_GDRI' && role !== 'ADMIN_GDRI') {
+      const adminCount = await usersCollection.countDocuments({ role: 'ADMIN_GDRI' });
+      if (adminCount <= 1) {
+        return res.status(409).json({
+          success: false,
+          message: 'Impossible de retirer le dernier administrateur plateforme'
+        });
+      }
+    }
+
+    await usersCollection.updateOne(
+      { _id: userObjectId },
+      { $set: { role, updated_at: new Date() } }
+    );
+
+    return res.json({
+      success: true,
+      message: 'Rôle plateforme enregistré. La personne doit se déconnecter puis se reconnecter.',
+      data: { userId, email: user.email || '', role }
+    });
+  } catch (error) {
+    console.error('Erreur route PUT /api/users/:userId/platform-role:', error);
+    return res.status(500).json({
       success: false,
       message: error.message || 'Erreur serveur'
     });

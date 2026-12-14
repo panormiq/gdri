@@ -1,8 +1,8 @@
 /**
- * Surfaces user d'un agent (du plus léger au plus lourd) :
+ * Surfaces user d'un agent :
  * - Play : déclencheur bouton → Lancer sur la carte agent
- * - Run : page sablier + progression du flux ; validation = modal dans ce run
- * - App : seulement s'il y a plusieurs pages user (pas juste Play + validation)
+ * - Ouverture : déclencheur open → Lancer l’app sur la carte agent (l’app existe)
+ * - Applications : liste Mon espace seulement si publish=yes (ou auto + plusieurs pages)
  */
 
 const PUBLISH_MODES = new Set(['auto', 'yes', 'no']);
@@ -68,8 +68,24 @@ function isButtonTriggerNode(node) {
   return mode === 'button' || mode === 'manual';
 }
 
+function isOpenTriggerNode(node) {
+  if (!node) return false;
+  const id = String(node.brickId || '');
+  if (id === 'manual-trigger' || id === 'cron-trigger') return false;
+  if (id !== 'trigger' && node.kind !== 'trigger') return false;
+  const mode = String((node.config && node.config.mode) || '').toLowerCase();
+  return mode === 'open' || mode === 'load' || mode === 'mount' || mode === 'appear';
+}
+
 function flowHasButtonTrigger(flow) {
-  return collectNodes(flow).some(isButtonTriggerNode);
+  return collectNodes(flow).some((n) => {
+    if (!isButtonTriggerNode(n)) return false;
+    return !String((n.config && n.config.buttonTarget) || '').trim();
+  });
+}
+
+function flowHasOpenTrigger(flow) {
+  return collectNodes(flow).some(isOpenTriggerNode);
 }
 
 function flowHasValidation(flow) {
@@ -79,9 +95,9 @@ function flowHasValidation(flow) {
   });
 }
 
-/** Play / Lancer ou validation — run léger, pas une App. */
+/** Play / Lancer, ouverture app, ou validation. */
 function hasUserSurface(flow) {
-  return flowHasButtonTrigger(flow) || flowHasValidation(flow);
+  return flowHasButtonTrigger(flow) || flowHasOpenTrigger(flow) || flowHasValidation(flow);
 }
 
 function countAppPages(flow) {
@@ -93,11 +109,10 @@ function hasAppSurface(flow) {
   return countAppPages(flow) > 1;
 }
 
+/** App listée dans Applications : publication explicite seulement. */
 function resolveAppPublished(flow) {
   const app = normalizeAppConfig(flow && flow.app);
-  if (app.publish === 'yes') return true;
-  if (app.publish === 'no') return false;
-  return hasAppSurface(flow);
+  return app.publish === 'yes';
 }
 
 const PALETTE_FAMILIES = new Set(['action', 'data', 'ia', 'output']);
@@ -127,6 +142,7 @@ function enrichFlowApp(flow) {
     hasAppSurface: hasAppSurface(flow),
     appPageCount: countAppPages({ ...flow, app }),
     hasButtonTrigger: flowHasButtonTrigger(flow),
+    hasOpenTrigger: flowHasOpenTrigger(flow),
     hasValidation: flowHasValidation(flow),
     appPublished: resolveAppPublished({ ...flow, app }),
     palettePublished: !!palette.publish
@@ -137,7 +153,10 @@ module.exports = {
   normalizeAppConfig,
   normalizeAppPage,
   normalizePaletteConfig,
+  isButtonTriggerNode,
+  isOpenTriggerNode,
   flowHasButtonTrigger,
+  flowHasOpenTrigger,
   flowHasValidation,
   hasUserSurface,
   hasAppSurface,

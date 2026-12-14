@@ -37,9 +37,12 @@ const { createGderpiImageUpload } = require('./middleware/createGderpiImageUploa
 const { handleGderpiImageUploadError } = require('./middleware/handleGderpiImageUploadError');
 const { createGderpiDocumentUpload } = require('./middleware/createGderpiDocumentUpload');
 const { handleGderpiDocumentUploadError } = require('./middleware/handleGderpiDocumentUploadError');
+const { createGderpiPlanUpload } = require('./middleware/createGderpiPlanUpload');
+const { handleGderpiPlanUploadError } = require('./middleware/handleGderpiPlanUploadError');
 
 const gderpiImageUpload = handleGderpiImageUploadError(createGderpiImageUpload().single('file'));
 const gderpiDocumentUpload = handleGderpiDocumentUploadError(createGderpiDocumentUpload().single('file'));
+const gderpiPlanUpload = handleGderpiPlanUploadError(createGderpiPlanUpload().single('file'));
 
 router.get(
   '/public/cgv/:entrepriseId/:boutiqueSlug',
@@ -162,6 +165,21 @@ router.get('/articles', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRol
 router.get('/articles/:id', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(readRoles), articlesController.getById);
 router.post('/articles', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), articlesController.create);
 router.put('/articles/:id', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), articlesController.update);
+router.post(
+  '/articles/:id/plans',
+  authenticateJWT,
+  useGderpiEntrepriseDb,
+  requireGderpiRole(writeRoles),
+  gderpiPlanUpload,
+  articlesController.addPlan
+);
+router.delete(
+  '/articles/:id/plans/:planId',
+  authenticateJWT,
+  useGderpiEntrepriseDb,
+  requireGderpiRole(writeRoles),
+  articlesController.removePlan
+);
 router.delete('/articles/:id', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), articlesController.remove);
 
 // Unités de mesure (configuration catalogue)
@@ -270,6 +288,8 @@ router.get('/bons-livraison/:id/pdf', authenticateJWT, useGderpiEntrepriseDb, re
 router.post('/commandes-client/:id/facturer', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), workflowController.facturerCommandeClient);
 router.patch('/commandes-client/:id/facture/payee', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), workflowController.setFacturePayee);
 router.patch('/commandes-client/:id/factures/:factureId/payee', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), workflowController.setFacturePayee);
+router.post('/commandes-client/:id/factures/:factureId/paiements', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), workflowController.addFacturePaiement);
+router.delete('/commandes-client/:id/factures/:factureId/paiements/:paiementId', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(writeRoles), workflowController.deleteFacturePaiement);
 router.get('/commandes-client/:id/facture/html', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(readRoles), workflowController.renderFactureHtml);
 router.get('/commandes-client/:id/factures/:factureId/html', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(readRoles), workflowController.renderFactureHtml);
 router.get('/commandes-client/:id/facture/pdf', authenticateJWT, useGderpiEntrepriseDb, requireGderpiRole(readRoles), workflowController.downloadFacturePdf);

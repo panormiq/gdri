@@ -19,7 +19,9 @@ const MIME_BY_EXT = {
   '.xls': 'application/vnd.ms-excel',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.txt': 'text/plain',
-  '.csv': 'text/csv'
+  '.csv': 'text/csv',
+  '.dwg': 'application/acad',
+  '.dxf': 'application/dxf'
 };
 
 const INLINE_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg', '.pdf']);

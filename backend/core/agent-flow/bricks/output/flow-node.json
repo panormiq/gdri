@@ -1,14 +1,32 @@
 {
   "id": "output",
   "name": "Sortie",
-  "version": "2.5.0",
+  "version": "2.9.0",
   "family": "output",
   "category": "output",
   "kind": "action",
   "visibility": "orchestrator-only",
   "description": "Émettre une sortie : flux nommé (données choisies dans le run), collection client, ou connecteur sortant (mail, Facebook, HTTP).",
+  "roleContract": {
+    "version": "1.2.0",
+    "purpose": "Émettre : flux nommé, collection, ou connecteur sortant.",
+    "does": [
+      "Envoie via mail, Facebook, HTTP, ou écrit une collection, ou publie un flux nommé.",
+      "Consomme les champs déjà préparés (to, body, mapping) ; un template habille le corps.",
+      "Si le destinataire préparé est un tableau, envoie une fois par adresse (couples), sans brique Boucle."
+    ],
+    "doesNot": [
+      "N’invente pas le métier : le mapper (Action) prépare les champs.",
+      "N’exécute pas le prompt IA.",
+      "Ne choisit pas l’UI (Visualisation)."
+    ],
+    "constraints": [
+      "Seule famille autorisée à émettre hors du graphe (réseau / secrets).",
+      "Contrat d’entrée selon la fonction du provider (output-contracts). Lecture = bloc Entrées."
+    ]
+  },
   "inputContract": {
-    "version": "1.0.0",
+    "version": "1.1.0",
     "fields": [
       { "key": "to", "label": "Destinataire", "required": true, "type": "text", "providers": ["mail"] },
       { "key": "subject", "label": "Sujet", "required": false, "type": "text", "providers": ["mail"] },
@@ -100,12 +118,26 @@
           "writeMode": {
             "type": "string",
             "title": "Écriture",
-            "enum": ["insert", "upsert"],
+            "enum": ["insert", "update", "upsert", "delete"],
             "enumLabels": {
-              "insert": "Toujours créer une ligne",
-              "upsert": "Mettre à jour si même événement"
+              "insert": "Créer une ligne",
+              "update": "Mettre à jour",
+              "upsert": "Créer ou mettre à jour",
+              "delete": "Supprimer"
             },
             "default": "insert"
+          },
+          "matchField": {
+            "type": "string",
+            "title": "Clé de ligne",
+            "description": "id, sourceRef (même événement), ou un champ métier (ex. name).",
+            "default": ""
+          },
+          "matchValue": {
+            "type": "string",
+            "title": "Valeur de clé",
+            "description": "Valeur ou {{slug.champ}}. Vide = id / champ mappé / événement courant.",
+            "default": ""
           },
           "exportName": {
             "type": "string",
@@ -130,7 +162,7 @@
       },
       "outputMessage": {
         "type": "output-result",
-        "fields": ["success", "provider", "exportName", "html", "css", "collectionId", "elementId", "writeMode"]
+        "fields": ["success", "provider", "exportName", "html", "css", "collectionId", "elementId", "writeMode", "found", "deleted"]
       }
     }
   },

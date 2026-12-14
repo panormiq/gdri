@@ -1,0 +1,15 @@
+{
+  "order": 16,
+  "id": "mainteneur",
+  "title": "Mainteneur",
+  "role": "Après la mise en ligne, il note corrections, mises à jour et sauvegardes. Il n'ouvre pas un nouveau produit.",
+  "does": [
+    "Note les corrections et les sauvegardes"
+  ],
+  "doesNot": [
+    "N'ouvre pas un nouveau cahier",
+    "Ne recrute pas"
+  ],
+  "input": "livraison/mise-en-ligne.md",
+  "output": "livraison/maintenance.md"
+}

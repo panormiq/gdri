@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "Relation — Li-Loo",
+  "version": "1.0.0",
+  "description": "Saisit sur Li-Loo le contact envoyé depuis Relation.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://app.li-loo.fr/*",
+    "https://*.gdri.fr/*",
+    "https://gdri.fr/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Relation — Li-Loo",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.gdri.fr/*",
+        "https://gdri.fr/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://app.li-loo.fr/*"],
+      "js": ["contact-map.js", "fill-liloo.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

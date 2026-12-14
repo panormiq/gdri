@@ -12,6 +12,7 @@ const {
   enrichFlowModes
 } = require('./interactionMode');
 const { normalizeAppConfig, normalizePaletteConfig, enrichFlowApp } = require('./appSurface');
+const { ensureFlowHooks, hooksOfFlow } = require('./hookList');
 const { providerFromConnectorId } = require('./channelFromConnector');
 const { canvasTriggerNodes } = require('./triggerMatch');
 
@@ -61,6 +62,8 @@ class AgentFlowService {
     doc.derivedInteractionMode = deriveInteractionMode(doc);
     doc.app = normalizeAppConfig(payload.app !== undefined ? payload.app : doc.app);
     doc.palette = normalizePaletteConfig(payload.palette !== undefined ? payload.palette : doc.palette);
+    if (payload.hooks !== undefined) doc.hooks = hooksOfFlow({ ...doc, hooks: payload.hooks });
+    else ensureFlowHooks(doc);
     return doc;
   }
 
@@ -77,7 +80,10 @@ class AgentFlowService {
 
   async getFlowById(flowId) {
     const flow = await this.flowsCol().findOne({ _id: new ObjectId(String(flowId)) });
-    return flow ? enrichFlowModes(flow) : null;
+    if (!flow) return null;
+    const enriched = enrichFlowModes(flow);
+    ensureFlowHooks(enriched);
+    return enriched;
   }
 
   isCronTrigger(trigger) {
@@ -223,6 +229,9 @@ class AgentFlowService {
       name: String(payload.name || 'Nouveau flow').trim(),
       description: payload.description || '',
       enabled: payload.enabled !== false,
+      templateId: payload.templateId != null ? String(payload.templateId).trim() || null : null,
+      official: payload.official === true,
+      importable: payload.importable === true,
       trigger: primary,
       triggers,
       steps: Array.isArray(payload.steps) ? payload.steps : [],
@@ -233,6 +242,9 @@ class AgentFlowService {
       lastTriggeredAt: null,
       agentContext: payload.agentContext != null ? String(payload.agentContext) : '',
       vizDesign: payload.vizDesign && typeof payload.vizDesign === 'object' ? payload.vizDesign : null,
+      collectionBindings: payload.collectionBindings && typeof payload.collectionBindings === 'object'
+        ? payload.collectionBindings
+        : {},
       createdBy: payload.createdBy != null ? String(payload.createdBy) : null,
       createdAt: now,
       updatedAt: now
@@ -260,7 +272,12 @@ class AgentFlowService {
       'vizDesign',
       'app',
       'palette',
-      'exports'
+      'hooks',
+      'exports',
+      'official',
+      'importable',
+      'templateId',
+      'collectionBindings'
     ];
     const update = { updatedAt: new Date() };
     allowed.forEach((key) => {
@@ -286,6 +303,18 @@ class AgentFlowService {
     }
     if (update.palette !== undefined) {
       update.palette = normalizePaletteConfig(update.palette);
+    }
+    if (update.hooks !== undefined) {
+      update.hooks = hooksOfFlow({ ...existing, ...update, hooks: update.hooks });
+    }
+    if (update.official !== undefined) {
+      update.official = update.official === true;
+    }
+    if (update.importable !== undefined) {
+      update.importable = update.importable === true;
+    }
+    if (update.templateId !== undefined) {
+      update.templateId = update.templateId ? String(update.templateId).trim() : null;
     }
     if (Array.isArray(update.triggers) && update.triggers.length && !update.trigger) {
       update.trigger = update.triggers[0];
@@ -484,6 +513,7 @@ class AgentFlowService {
    * Met le run en attente d'intervention humaine.
    */
   async pauseRun(runId, {
+    status = 'waiting_human',
     steps,
     pendingStepIndex,
     pendingStepId,
@@ -497,11 +527,12 @@ class AgentFlowService {
     const nextIds = Array.isArray(pendingNodeIds)
       ? pendingNodeIds.filter(Boolean).map((id) => String(id))
       : (pendingNodeId ? [String(pendingNodeId)] : []);
+    const waitStatus = status === 'waiting_app' ? 'waiting_app' : 'waiting_human';
     await this.runsCol().updateOne(
       { _id: new ObjectId(String(runId)) },
       {
         $set: {
-          status: 'waiting_human',
+          status: waitStatus,
           steps: steps || [],
           pendingStepIndex,
           pendingStepId,
@@ -522,6 +553,44 @@ class AgentFlowService {
 
   async getRunById(runId) {
     return this.runsCol().findOne({ _id: new ObjectId(String(runId)) });
+  }
+
+  async cancelRun(runId, { cancelledBy = null } = {}) {
+    const liveRuns = require('./liveRuns');
+    const run = await this.getRunById(runId);
+    if (!run) return null;
+    if (run.status !== 'running') {
+      const err = new Error('Ce run n\'est pas en cours');
+      err.code = 'NOT_RUNNING';
+      throw err;
+    }
+    liveRuns.requestCancel(runId);
+    const who = cancelledBy ? `Annulé par ${cancelledBy}` : 'Annulé';
+    await this.finishRun(runId, {
+      status: 'cancelled',
+      steps: run.steps || [],
+      error: who
+    });
+    return this.getRunById(runId);
+  }
+
+  async interruptOrphanRunning({ reason = 'Interrompu (redémarrage du serveur)' } = {}) {
+    const result = await this.runsCol().updateMany(
+      { status: 'running' },
+      {
+        $set: {
+          status: 'cancelled',
+          error: reason,
+          completedAt: new Date(),
+          currentNodeId: null,
+          pendingStepIndex: null,
+          pendingStepId: null,
+          resumeToken: null,
+          pausedContext: null
+        }
+      }
+    );
+    return result.modifiedCount || 0;
   }
 
   async listRuns({

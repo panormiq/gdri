@@ -1,0 +1,15 @@
+{
+  "order": 19,
+  "id": "testeur",
+  "title": "Testeur",
+  "role": "Vérifie les fonctions, les formulaires et les tailles d'écran. Il ne corrige pas le code.",
+  "does": [
+    "Écrit ce qui passe et ce qui casse"
+  ],
+  "doesNot": [
+    "Ne corrige pas le code",
+    "Ne déploie pas"
+  ],
+  "input": "src/",
+  "output": "qualite/tests.md"
+}

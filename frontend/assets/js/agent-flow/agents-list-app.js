@@ -12,6 +12,8 @@
   var runPage = cfg.runPageUrl || 'pages/agent-run.php';
   var canManage = !!cfg.canManage;
   var showInbox = !!cfg.showInbox;
+  var showLiveRuns = cfg.showLiveRuns !== false;
+  var livePollTimer = null;
 
   function headers() {
     return { Authorization: 'Bearer ' + JWT, 'Content-Type': 'application/json' };
@@ -50,8 +52,11 @@
       if (!t) return;
       if (t.brickId === 'trigger') {
         var m = (t.config && t.config.mode) || 'button';
-        if (m === 'cron') add('Planifié');
+        if (m === 'chat' || m === 'message') add('Message du chat');
+        else if (m === 'cron') add('Planifié');
         else if (m === 'webhook' || m === 'http') add('Webhook');
+        else if (m === 'block' || m === 'select' || m === 'import') add('Bloc');
+        else if (m === 'open' || m === 'load' || m === 'mount' || m === 'appear') add('Ouverture');
         else add('Manuel');
         return;
       }
@@ -85,6 +90,7 @@
     if (tid === 'agent-facebook') return '<span class="agent-card-badge">Facebook</span>';
     if (tid === 'agent-assisted-doc') return '<span class="agent-card-badge">Validation</span>';
     if (tid === 'agent-mail-invoices') return '<span class="agent-card-badge">Factures</span>';
+    if (tid === 'agent-app-crud') return '<span class="agent-card-badge">CRUD</span>';
     return '';
   }
 
@@ -107,7 +113,17 @@
     var manageThis = canManage && (flow.canManage !== false);
     if (flow.system && !cfg.isGdriAdmin) manageThis = false;
     var runLabel = (flow.app && flow.app.buttonLabel) ? flow.app.buttonLabel : 'Lancer';
-    var actions = '<button type="button" class="btn btn-success btn-sm agent-run" data-id="' + esc(id) + '">' + esc(runLabel) + '</button>';
+    var hasOpen = flowHasOpenTrigger(flow);
+    var hasBtn = flowHasButtonTrigger(flow);
+    var actions = '';
+    if (hasBtn || !hasOpen) {
+      actions += '<button type="button" class="btn btn-success btn-sm agent-run" data-id="' + esc(id) + '" data-open="">' +
+        esc(runLabel) + '</button>';
+    }
+    if (hasOpen) {
+      actions += (actions ? ' ' : '') +
+        '<button type="button" class="btn btn-outline btn-sm agent-run" data-id="' + esc(id) + '" data-open="app">Lancer l’app</button>';
+    }
     if (manageThis) {
       actions =
         '<a class="btn btn-outline btn-sm" href="' + esc(editorHref(id)) + '">Éditer</a> ' +
@@ -129,6 +145,32 @@
     );
   }
 
+  function flowTriggerModes(flow) {
+    var list = Array.isArray(flow && flow.triggers) && flow.triggers.length
+      ? flow.triggers
+      : (flow && flow.trigger ? [flow.trigger] : []);
+    var hasOpen = flow && flow.hasOpenTrigger === true;
+    var hasButton = flow && flow.hasButtonTrigger === true;
+    list.forEach(function(t) {
+      if (!t) return;
+      var m = String((t.config && t.config.mode) || (t.brickId === 'cron-trigger' ? 'cron' : 'button')).toLowerCase();
+      if (m === 'open' || m === 'load' || m === 'mount' || m === 'appear') hasOpen = true;
+      else if (m === 'button' || m === 'manual' || t.brickId === 'manual-trigger') {
+        if (!String((t.config && t.config.buttonTarget) || '').trim()) hasButton = true;
+      }
+    });
+    if (!hasOpen && String((flow && flow.templateId) || '') === 'agent-app-crud') hasOpen = true;
+    return { hasOpen: hasOpen, hasButton: hasButton };
+  }
+
+  function flowHasOpenTrigger(flow) {
+    return flowTriggerModes(flow).hasOpen;
+  }
+
+  function flowHasButtonTrigger(flow) {
+    return flowTriggerModes(flow).hasButton;
+  }
+
   function bindCardActions(root) {
     root.querySelectorAll('.agent-run').forEach(function(btn) {
       btn.addEventListener('click', function() {
@@ -137,6 +179,7 @@
         var href = runPage + (runPage.indexOf('?') >= 0 ? '&' : '?') +
           'flowId=' + encodeURIComponent(id || '') +
           '&space=' + encodeURIComponent(space);
+        if (btn.getAttribute('data-open') === 'app') href += '&open=app';
         window.location.href = href;
       });
     });
@@ -186,6 +229,145 @@
       });
   }
 
+  function triggerModeLabel(mode) {
+    var m = String(mode || '').toLowerCase();
+    if (m === 'cron') return 'Planifié';
+    if (m === 'polling' || m === 'poll') return 'Poll connecteur';
+    if (m === 'webhook' || m === 'http') return 'Webhook';
+    if (m === 'subagent') return 'Sous-agent';
+    if (m === 'open' || m === 'load' || m === 'mount' || m === 'appear') return 'Ouverture';
+    if (m === 'manual' || m === 'facebook-latest-post') return 'Manuel';
+    return mode || '—';
+  }
+
+  function formatAgo(startedAt) {
+    if (!startedAt) return '';
+    var t = new Date(startedAt).getTime();
+    if (!Number.isFinite(t)) return '';
+    var sec = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (sec < 60) return sec + ' s';
+    var min = Math.round(sec / 60);
+    if (min < 60) return min + ' min';
+    return Math.round(min / 60) + ' h';
+  }
+
+  function ensureLiveHost() {
+    var host = document.getElementById('agentsLive');
+    if (host) return host;
+    var status = document.getElementById('agentsStatus');
+    host = document.createElement('div');
+    host.id = 'agentsLive';
+    host.className = 'card agent-live-card';
+    host.hidden = true;
+    host.innerHTML =
+      '<div class="card-header" style="background:#fef2f2;display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">' +
+      '<h2 style="margin:0;font-size:1.05rem;">Exécutions en cours</h2>' +
+      '<span class="text-muted small" id="agentsLiveStatus"></span>' +
+      '</div>' +
+      '<div class="card-body">' +
+      '<p class="text-muted small" style="margin:0 0 8px;">Le navigateur ne fait que suivre. Arrêter ici coupe le process Node. Décochez aussi <strong>Actif</strong> sur l’agent si un cron / poll le relance.</p>' +
+      '<div id="agentsLiveList"></div>' +
+      '<div id="agentsLiveActions" style="margin-top:8px;display:none;">' +
+      '<button type="button" class="btn btn-danger btn-sm" id="btnStopAllLive">Arrêter tout</button>' +
+      '</div>' +
+      '</div>';
+    if (status && status.parentNode) status.parentNode.insertBefore(host, status);
+    else document.body.insertBefore(host, document.body.firstChild);
+    var stopAll = host.querySelector('#btnStopAllLive');
+    if (stopAll) {
+      stopAll.addEventListener('click', function() {
+        var ids = (host.getAttribute('data-ids') || '').split(',').filter(Boolean);
+        if (!ids.length) return;
+        if (!confirm('Arrêter ' + ids.length + ' exécution(s) en cours ?')) return;
+        Promise.all(ids.map(function(id) {
+          return fetch(API + '/runs/' + encodeURIComponent(id) + '/cancel', {
+            method: 'POST',
+            headers: headers(),
+            body: '{}'
+          }).then(parseJson);
+        }))
+          .then(function() { loadLiveRuns(); })
+          .catch(function(e) { alert(e.message); });
+      });
+    }
+    return host;
+  }
+
+  function loadLiveRuns() {
+    if (!showLiveRuns) return;
+    var host = ensureLiveHost();
+    var list = document.getElementById('agentsLiveList');
+    var status = document.getElementById('agentsLiveStatus');
+    var actions = document.getElementById('agentsLiveActions');
+    fetch(API + '/runs/live', { headers: headers() })
+      .then(parseJson)
+      .then(function(data) {
+        if (!data.success) throw new Error(data.message || 'Erreur');
+        var runs = data.runs || [];
+        host.hidden = runs.length === 0;
+        host.setAttribute('data-ids', runs.map(function(r) { return r.runId; }).join(','));
+        if (status) {
+          status.textContent = runs.length
+            ? (runs.length + ' live dans ce process Node')
+            : '';
+        }
+        if (actions) actions.style.display = runs.length > 1 ? '' : 'none';
+        if (!list) return;
+        if (!runs.length) {
+          list.innerHTML = '';
+          return;
+        }
+        list.innerHTML = runs.map(function(r) {
+          var id = r.runId || '';
+          var href = editorHref(r.flowId);
+          return (
+            '<div class="agent-live-item">' +
+            '<div>' +
+            '<strong>' + esc(r.flowName || 'Agent') + '</strong>' +
+            '<span class="agent-live-meta">' + esc(triggerModeLabel(r.triggerMode)) +
+            (r.startedAt ? ' · depuis ' + esc(formatAgo(r.startedAt)) : '') +
+            '</span>' +
+            '</div>' +
+            '<div class="agent-live-actions">' +
+            (r.flowId ? '<a class="btn btn-outline btn-sm" href="' + esc(href) + '">Ouvrir</a> ' : '') +
+            '<button type="button" class="btn btn-danger btn-sm agent-live-stop" data-id="' + esc(id) + '">Arrêter</button>' +
+            '</div>' +
+            '</div>'
+          );
+        }).join('');
+        list.querySelectorAll('.agent-live-stop').forEach(function(btn) {
+          btn.addEventListener('click', function() {
+            var id = btn.getAttribute('data-id');
+            btn.disabled = true;
+            fetch(API + '/runs/' + encodeURIComponent(id) + '/cancel', {
+              method: 'POST',
+              headers: headers(),
+              body: '{}'
+            })
+              .then(parseJson)
+              .then(function(res) {
+                if (!res.success) throw new Error(res.message || 'Échec');
+                loadLiveRuns();
+              })
+              .catch(function(e) {
+                btn.disabled = false;
+                alert(e.message);
+              });
+          });
+        });
+      })
+      .catch(function(e) {
+        if (status) status.textContent = e.message;
+      });
+  }
+
+  function startLivePoll() {
+    if (!showLiveRuns) return;
+    loadLiveRuns();
+    if (livePollTimer) clearInterval(livePollTimer);
+    livePollTimer = setInterval(loadLiveRuns, 3000);
+  }
+
   function loadInbox() {
     if (!showInbox) return;
     var host = document.getElementById('agentsInbox');
@@ -228,9 +410,11 @@
     document.addEventListener('DOMContentLoaded', function() {
       loadAgents();
       loadInbox();
+      startLivePoll();
     });
   } else {
     loadAgents();
     loadInbox();
+    startLivePoll();
   }
 })();

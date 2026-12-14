@@ -1,0 +1,15 @@
+{
+  "order": 9,
+  "id": "css",
+  "title": "CSS",
+  "role": "Pose le thème, les composants et la feuille de style. Il ne change pas le parcours.",
+  "does": [
+    "Écrit le thème et les composants"
+  ],
+  "doesNot": [
+    "Ne change pas le parcours",
+    "N'écrit pas le JavaScript"
+  ],
+  "input": "front/ux/maquette.md",
+  "output": "front/css/theme.css"
+}

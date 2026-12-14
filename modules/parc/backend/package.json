@@ -1,0 +1,25 @@
+{
+  "name": "parc",
+  "displayName": "Parc",
+  "version": "0.1.0",
+  "description": "Machines physiques des clients et listes de pièces, liées à GDERPI",
+  "icon": "🛠️",
+  "author": "GDR-Innovation",
+  "main": "index.js",
+  "enabled": true,
+  "routes": ["/api/parc"],
+  "type": "commonjs",
+  "dependencies": {},
+  "requiredServices": [],
+  "compatibleModules": ["gderpi"],
+  "compatibleVersion": ">=1.0.0",
+  "app": {
+    "id": "parc",
+    "label": "Parc",
+    "description": "Machines des clients et listes de pièces détachées.",
+    "category": "operations",
+    "tags": ["machines", "pieces", "gderpi"],
+    "entryPath": "/modules/parc",
+    "configPath": ""
+  }
+}

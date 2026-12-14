@@ -139,6 +139,7 @@
       }
       applyClientPaiementDefaults(client);
       applyClientBonPourAccordDefault(client);
+      applyClientLivraisonDefault(client);
       refreshDevisCgvPanel().catch(handleErr);
     }).catch(handleErr);
   }
@@ -520,6 +521,10 @@
     if (fct) fct.value = c.contactFonction || '';
     if (mail) mail.value = c.contactEmail || '';
     if (tel) tel.value = c.contactTelephone || '';
+    global.GderpiSuiviContact?.syncDetailButton?.(
+      document.getElementById('gderpi-devis-contact-detail'),
+      c
+    );
   }
 
   function getDevisContactFromDom() {
@@ -648,6 +653,16 @@
     const el = document.getElementById('gderpi-devis-afficher-bon-pour-accord');
     if (!el || !client) return;
     el.checked = client.afficherBonPourAccordParDefaut === true;
+  }
+
+  function applyClientLivraisonDefault(client) {
+    if (!client || client.ventilerLivraisonClientParDefaut !== true || !isEditable()) return;
+    const el = document.getElementById('gderpi-devis-ventiler-client');
+    if (!el) return;
+    el.checked = true;
+    syncAllLinesFromDom();
+    applyFrsVentilationToLines();
+    paintFrsPrices();
   }
 
   function getDevisAffichageFromDom() {
@@ -977,7 +992,7 @@
     return list.filter((d) => {
       const hay = [
         d.numero, d.objet, d.notes, d.documentClient, d.referenceClient, d.commandeClientNumero,
-        d.contactNom, clientLabel(d.clientId), d.statut
+        d.contactNom, d.contactTelephone, d.contactEmail, clientLabel(d.clientId), d.statut
       ].join(' ').toLowerCase();
       return hay.includes(query);
     });
@@ -1033,6 +1048,18 @@
     );
   }
 
+  function notifyStatusChangeError(err, fromStatut, toStatut) {
+    const reason = String(err?.message || 'Erreur inconnue').trim();
+    const fromLabel = STATUT_LABELS[fromStatut] || fromStatut || 'statut précédent';
+    const toLabel = STATUT_LABELS[toStatut] || toStatut || 'nouveau statut';
+    const message =
+      'Le devis n’a pas pu passer de « ' + fromLabel + ' » à « ' + toLabel + ' ».' +
+      '\n\nMotif : ' + reason +
+      (toStatut === 'accepte' ? '\n\nAucune commande client n’a été créée.' : '');
+    global.GderpiStatus.showStatus(message.replace(/\n+/g, ' '), 'danger');
+    alert(message);
+  }
+
   function renderStatutControl(d) {
     const id = d.devisId || d.id;
     const s = String(d.statut || 'brouillon');
@@ -1077,7 +1104,7 @@
     if (count) count.textContent = rows.length + ' élément(s)';
     if (!tbody) return;
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="text-muted">Aucun devis.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" class="text-muted">Aucun devis.</td></tr>';
       return;
     }
     tbody.innerHTML = rows.map((d) => {
@@ -1086,6 +1113,7 @@
         '<td><strong>' + esc(d.numero) + '</strong></td>' +
         '<td class="text-nowrap">' + esc(fmtDate(d.createdAt || d.updatedAt)) + '</td>' +
         '<td>' + esc(clientLabel(d.clientId)) + '</td>' +
+        (global.GderpiSuiviContact?.renderSuiviContactCell?.(d) || '<td>—</td>') +
         '<td>' + esc(d.documentClient || d.referenceClient || '—') + '</td>' +
         '<td>' + (d.pmCardId
           ? '<span class="gderpi-devis-pm-badge" title="Carte PM liée">PM</span> '
@@ -1119,7 +1147,7 @@
             })
             .catch((err) => {
               statutSel.value = prev;
-              handleErr(err);
+              notifyStatusChangeError(err, prev, next);
             });
         });
       }
@@ -1191,7 +1219,7 @@
       size: 'xl',
       variant: 'devis',
       hideHeader: true,
-      onBackdrop: () => { goBackToList().catch(handleErr); }
+      closeOnBackdrop: false
     });
     return editorModal;
   }
@@ -1259,6 +1287,25 @@
     };
   }
 
+  function getLivraisonFromDom() {
+    const frais = getFraisPortFromDom();
+    const frs = Number(document.getElementById('gderpi-devis-livraison-frs-ht')?.value) || 0;
+    const payload = {
+      fraisPortHt: frais.fraisPortHt,
+      fraisPortTauxTva: frais.fraisPortTauxTva,
+      livraisonFrsHt: frs,
+      ventilerLivraisonFrs: document.getElementById('gderpi-devis-ventiler-frs')?.checked === true,
+      ventilerLivraisonClient: document.getElementById('gderpi-devis-ventiler-client')?.checked === true
+    };
+    return global.GderpiDevisLivraison?.normalizeLivraison
+      ? global.GderpiDevisLivraison.normalizeLivraison(payload)
+      : {
+        ...payload,
+        livraisonFrsHt: frs > 0 ? Math.round(frs * 100) / 100 : 0,
+        fraisPortAfficheHt: payload.ventilerLivraisonClient ? 0 : frais.fraisPortHt
+      };
+  }
+
   function calcDocTotals() {
     let lignesHt = 0;
     let totalTva = 0;
@@ -1267,10 +1314,10 @@
       lignesHt += line.montantHt;
       totalTva += line.montantHt * (Number(line.tauxTva) || 0) / 100;
     });
-    const frais = getFraisPortFromDom();
-    if (frais.fraisPortHt > 0) {
-      lignesHt += frais.fraisPortHt;
-      totalTva += frais.fraisPortHt * frais.fraisPortTauxTva / 100;
+    const liv = getLivraisonFromDom();
+    if (liv.fraisPortAfficheHt > 0) {
+      lignesHt += liv.fraisPortAfficheHt;
+      totalTva += liv.fraisPortAfficheHt * liv.fraisPortTauxTva / 100;
     }
     const totalHt = Math.round(lignesHt * 100) / 100;
     totalTva = Math.round(totalTva * 100) / 100;
@@ -1279,16 +1326,36 @@
 
   function renderFraisPortRow() {
     const row = document.getElementById('gderpi-devis-frais-port-row');
-    const frais = getFraisPortFromDom();
-    const showDisplay = !isEditable() && frais.fraisPortHt > 0;
-    if (row) row.hidden = !showDisplay;
+    const liv = getLivraisonFromDom();
+    const showReadonly = !isEditable() && liv.fraisPortAfficheHt > 0;
+    const showVentile = liv.ventilerLivraisonClient && liv.fraisPortHt > 0;
+    if (row) row.hidden = !(showReadonly || showVentile);
     const cell = document.getElementById('gderpi-devis-frais-port-display');
-    if (cell && frais.fraisPortHt > 0) cell.textContent = fmt(frais.fraisPortHt);
+    if (cell) cell.textContent = fmt(showVentile ? 0 : liv.fraisPortAfficheHt);
+    const note = document.getElementById('gderpi-devis-frais-port-note');
+    if (note) {
+      note.hidden = !liv.ventilerLivraisonClient;
+      note.textContent = liv.ventilerLivraisonClient
+        ? 'Ventilée dans les prix des articles : les frais de port du devis sont à 0.'
+        : '';
+    }
+  }
+
+  function renderMarge() {
+    const filled = lines.filter((l) => !isLineEmpty(l)).map(calcLineTotals);
+    global.GderpiDevisLivraison?.renderMargePanel?.({
+      lignes: filled,
+      articles,
+      livraison: getLivraisonFromDom(),
+      fmt,
+      esc
+    });
   }
 
   function renderTotals() {
     const t = calcDocTotals();
     renderFraisPortRow();
+    renderMarge();
     const ht = document.getElementById('gderpi-devis-total-ht');
     const tva = document.getElementById('gderpi-devis-total-tva');
     const ttc = document.getElementById('gderpi-devis-total-ttc');
@@ -1313,6 +1380,13 @@
       unite: a.unite || 'piece',
       quantite: 1,
       prixHt: tarif.prixSurDevis ? 0 : (Number(tarif.prixHt) || 0),
+      prixHtHorsFrs: tarif.prixSurDevis ? 0 : (Number(tarif.prixHt) || 0),
+      partLivraisonFrsHt: 0,
+      partLivraisonClientHt: 0,
+      prixAchatHt: global.GderpiDevisLivraison?.prixAchatDepuisArticle?.(a, {
+        fournisseurId: a.fournisseurId || null,
+        boutiqueFournisseurId: a.boutiqueFournisseurId || null
+      }) ?? null,
       remisePct: 0,
       tauxTva: a.tauxTva ?? 20,
       fournisseurId: a.fournisseurId || null,
@@ -1335,18 +1409,66 @@
     const detailRow = row.nextElementSibling?.matches('[data-line-detail-idx]')
       ? row.nextElementSibling
       : document.querySelector('[data-line-detail-idx="' + idx + '"]');
-    return calcLineTotals({
-      ...lines[idx],
+    const prev = lines[idx] || {};
+    const draft = calcLineTotals({
+      ...prev,
       reference: row.querySelector('.gderpi-devis-line-ref')?.value?.trim() || '',
       referenceClient: row.querySelector('.gderpi-devis-line-ref-client')?.value?.trim() || '',
       libelle: row.querySelector('.gderpi-devis-line-libelle')?.value?.trim() || '',
       description: detailRow?.querySelector('.gderpi-devis-line-description')?.value?.trim() || '',
       unite: row.querySelector('.gderpi-devis-line-unite')?.value?.trim() || 'piece',
       quantite: row.querySelector('.gderpi-devis-line-qty')?.value,
+      prixAchatHt: row.querySelector('.gderpi-devis-line-achat')
+        ? (row.querySelector('.gderpi-devis-line-achat').value.trim() === ''
+          ? null
+          : row.querySelector('.gderpi-devis-line-achat').value)
+        : prev.prixAchatHt,
       prixHt: row.querySelector('.gderpi-devis-line-prix')?.value,
       remisePct: row.querySelector('.gderpi-devis-line-rem')?.value,
       tauxTva: row.querySelector('.gderpi-devis-line-tva')?.value
     });
+    const api = global.GderpiDevisLivraison;
+    const round = api?.roundMoney || ((n) => Math.round((Number(n) || 0) * 100) / 100);
+    const ventiler = document.getElementById('gderpi-devis-ventiler-frs')?.checked === true
+      || document.getElementById('gderpi-devis-ventiler-client')?.checked === true;
+    const typed = round(draft.prixHt);
+    const prevPrix = round(prev.prixHt);
+    const partCourante = round(
+      Math.max(0, Number(prev.partLivraisonFrsHt) || 0)
+      + Math.max(0, Number(prev.partLivraisonClientHt) || 0)
+    );
+    // Part figée au focus : le champ affiche encore le prix saisi, pas le prix ventilé.
+    const part = prev.partSaisieFrs != null && prev.partSaisieFrs !== ''
+      ? round(Math.max(0, Number(prev.partSaisieFrs) || 0))
+      : partCourante;
+    if (!ventiler) {
+      if (prev.prixHtHorsFrs == null || prev.prixHtHorsFrs === '' || typed !== prevPrix) {
+        draft.prixHtHorsFrs = typed;
+      } else {
+        draft.prixHtHorsFrs = prev.prixHtHorsFrs;
+      }
+      draft.partLivraisonFrsHt = 0;
+      draft.partLivraisonClientHt = 0;
+    } else if (prev.prixHtHorsFrs == null || prev.prixHtHorsFrs === '') {
+      const base = api?.montantHtDePrix
+        ? round(Math.max(0, api.montantHtDePrix(draft, typed) - part))
+        : typed;
+      draft.prixHtHorsFrs = api?.prixUnitaireDepuisMontant
+        ? api.prixUnitaireDepuisMontant(draft, base)
+        : typed;
+      draft.partLivraisonFrsHt = Number(prev.partLivraisonFrsHt) || 0;
+      draft.partLivraisonClientHt = Number(prev.partLivraisonClientHt) || 0;
+    } else if (typed !== prevPrix && api?.montantHtDePrix && api?.prixUnitaireDepuisMontant) {
+      const base = round(Math.max(0, api.montantHtDePrix(draft, typed) - part));
+      draft.prixHtHorsFrs = api.prixUnitaireDepuisMontant(draft, base);
+      draft.partLivraisonFrsHt = Number(prev.partLivraisonFrsHt) || 0;
+      draft.partLivraisonClientHt = Number(prev.partLivraisonClientHt) || 0;
+    } else {
+      draft.prixHtHorsFrs = prev.prixHtHorsFrs;
+      draft.partLivraisonFrsHt = Number(prev.partLivraisonFrsHt) || 0;
+      draft.partLivraisonClientHt = Number(prev.partLivraisonClientHt) || 0;
+    }
+    return draft;
   }
 
   function syncAllLinesFromDom() {
@@ -1359,10 +1481,33 @@
     });
   }
 
+  function applyFrsVentilationToLines() {
+    if (!global.GderpiDevisLivraison?.applyLivraisonFrsAuxPrix) return;
+    lines = global.GderpiDevisLivraison.applyLivraisonFrsAuxPrix(lines, getLivraisonFromDom());
+  }
+
+  function paintFrsPrices() {
+    const tbody = document.getElementById('gderpi-devis-lines-tbody');
+    if (!tbody) {
+      renderTotals();
+      return;
+    }
+    tbody.querySelectorAll('[data-line-idx]').forEach((row) => {
+      const idx = Number(row.getAttribute('data-line-idx'));
+      const line = lines[idx];
+      if (!line) return;
+      const prixEl = row.querySelector('.gderpi-devis-line-prix');
+      if (prixEl && document.activeElement !== prixEl) prixEl.value = line.prixHt ?? '';
+      updateRowAmount(row, line);
+    });
+    renderTotals();
+  }
+
   function syncLineFromRow(idx, row) {
     const wasEmpty = isLineEmpty(lines[idx]);
     lines[idx] = readLineFromDom(idx, row);
     markDirty();
+    applyFrsVentilationToLines();
     if (ensureTrailingEmptyLine()) {
       renderLines();
       return;
@@ -1371,13 +1516,81 @@
       renderLines();
       return;
     }
-    updateRowAmount(row, lines[idx]);
-    renderTotals();
+    paintFrsPrices();
+  }
+
+  function lineMargeView(line, index) {
+    const api = global.GderpiDevisLivraison;
+    if (!api?.margeProduit) return null;
+    const lignes = lines.map((l) => calcLineTotals(l));
+    const idx = Number.isFinite(Number(index)) ? Number(index) : lines.indexOf(line);
+    const source = idx >= 0 && lignes[idx] ? lignes[idx] : calcLineTotals(line);
+    return api.margeProduit(source, articles, {
+      lignes,
+      index: idx >= 0 ? idx : 0,
+      ...getLivraisonFromDom()
+    });
+  }
+
+  function margeTone(margeHt) {
+    if (margeHt == null || !Number.isFinite(Number(margeHt)) || Number(margeHt) === 0) return '';
+    return Number(margeHt) < 0 ? ' gderpi-marge--neg' : ' gderpi-marge--pos';
+  }
+
+  function paintLineMarge(row, line, index) {
+    const view = lineMargeView(line, index);
+    if (!view || !row) return;
+    const cell = row.querySelector('.gderpi-devis-line-marge-cell');
+    if (cell) {
+      cell.classList.remove('gderpi-marge--neg', 'gderpi-marge--pos');
+      const tone = margeTone(view.margeHt).trim();
+      if (tone) cell.classList.add(tone);
+    }
+    const margeInput = row.querySelector('.gderpi-devis-line-marge-pct');
+    if (margeInput) {
+      margeInput.disabled = !(view.achatUnitaire > 0);
+      if (document.activeElement !== margeInput) {
+        margeInput.value = view.margePct == null ? '' : view.margePct;
+      }
+    }
+    const eur = row.querySelector('.gderpi-devis-line-marge-eur');
+    if (eur) eur.textContent = view.margeHt == null ? '—' : fmt(view.margeHt);
   }
 
   function updateRowAmount(row, line) {
+    const totals = calcLineTotals(line);
     const cell = row.querySelector('.gderpi-devis-line-amount');
-    if (cell) cell.textContent = fmt(calcLineTotals(line).montantHt);
+    if (cell) cell.textContent = fmt(totals.montantHt);
+    paintLineMarge(row, totals, Number(row.getAttribute('data-line-idx')));
+  }
+
+  function achatCellHtml(l, editable) {
+    const view = lineMargeView(l) || {};
+    if (!editable) {
+      const achat = view.achatUnitaire == null ? '—' : fmt(view.achatUnitaire);
+      return '<td class="text-end" title="Prix d\'achat unitaire, non imprimé">' + achat + '</td>';
+    }
+    const achatVal = view.achatUnitaire == null ? '' : view.achatUnitaire;
+    return '<td><input class="form-control gderpi-devis-line-achat text-end" type="number" min="0" step="0.01" value="' + esc(achatVal) + '" title="Prix d\'achat unitaire HT — non imprimé sur le devis"></td>';
+  }
+
+  function margeCellHtml(l, editable, index) {
+    const view = lineMargeView(l, index) || {};
+    const tone = margeTone(view.margeHt);
+    if (!editable) {
+      const marge = view.margeHt == null
+        ? '—'
+        : (fmt(view.margeHt) + ' · ' + String(view.margePct).replace('.', ',') + ' % / achat');
+      return '<td class="text-end gderpi-devis-line-marge-cell' + tone + '">' + marge + '</td>';
+    }
+    const margeVal = view.margePct == null ? '' : view.margePct;
+    const eur = view.margeHt == null ? '—' : fmt(view.margeHt);
+    return '<td class="gderpi-devis-line-marge-cell' + tone + '">' +
+      '<div class="gderpi-devis-line-marge">' +
+      '<input class="form-control gderpi-devis-line-marge-pct text-end" type="number" step="0.1" value="' + esc(margeVal) + '" title="Marge sur l\'achat, après remise et après déduction de la livraison fournisseur."' + (view.achatUnitaire > 0 ? '' : ' disabled') + '>' +
+      '<span class="gderpi-devis-line-marge-base">% / achat</span>' +
+      '<span class="gderpi-devis-line-marge-eur">' + eur + '</span>' +
+      '</div></td>';
   }
 
   function applyArticleToLine(idx, article, focusQty) {
@@ -1408,11 +1621,11 @@
       ? 'Détaillez la prestation : périmètre, livrables, hypothèses…'
       : 'Description affichée sur le devis (optionnel)';
     if (!editable) {
-      return '<tr class="gderpi-devis-line-detail"><td colspan="10">' +
+      return '<tr class="gderpi-devis-line-detail"><td colspan="12">' +
         '<div class="gderpi-devis-line-desc-read">' + esc(text).replace(/\n/g, '<br>') + '</div></td></tr>';
     }
     return '<tr data-line-detail-idx="' + idx + '" class="gderpi-devis-line-detail' + (dev ? ' gderpi-devis-line-detail--dev' : '') + '">' +
-      '<td colspan="10">' +
+      '<td colspan="12">' +
       '<label class="gderpi-devis-line-desc-label">' + esc(label) + '</label>' +
       '<textarea class="form-control gderpi-devis-line-description" rows="' + rows + '" placeholder="' + esc(placeholder) + '">' + esc(l.description || '') + '</textarea>' +
       '</td></tr>';
@@ -1425,8 +1638,10 @@
       '<td>' + esc(l.libelle) + '</td>' +
       '<td>' + esc(l.unite) + '</td>' +
       '<td class="text-end">' + esc(l.quantite) + '</td>' +
+      achatCellHtml(l, false) +
       '<td class="text-end">' + fmt(l.prixHt) + '</td>' +
       '<td class="text-end">' + esc(l.remisePct) + '</td>' +
+      margeCellHtml(l, false, idx) +
       '<td class="text-end">' + esc(l.tauxTva) + '%</td>' +
       '<td class="text-end">' + fmt(l.montantHt) + '</td>' +
       '<td></td></tr>' +
@@ -1438,7 +1653,7 @@
       return '<tr data-line-idx="' + idx + '" class="gderpi-devis-line-main gderpi-devis-line--draft">' +
         '<td><input class="form-control gderpi-devis-line-ref" type="text" value="' + esc(l.reference) + '" placeholder="Réf. interne" autocomplete="off"></td>' +
         '<td><input class="form-control gderpi-devis-line-ref-client" type="text" value="' + esc(l.referenceClient) + '" placeholder="Réf. client" autocomplete="off"></td>' +
-        '<td colspan="7"><input class="form-control gderpi-devis-line-libelle gderpi-devis-line-libelle--draft" type="text" value="' + esc(l.libelle) + '" placeholder="Libellé — tapez pour chercher" autocomplete="off"></td>' +
+        '<td colspan="10"><input class="form-control gderpi-devis-line-libelle gderpi-devis-line-libelle--draft" type="text" value="' + esc(l.libelle) + '" placeholder="Libellé — tapez pour chercher" autocomplete="off"></td>' +
         '</tr>';
     }
     const prixRequired = l.prixSurDevis ? ' required' : '';
@@ -1450,8 +1665,10 @@
       '<td><input class="form-control gderpi-devis-line-libelle" type="text" value="' + esc(l.libelle) + '" placeholder="Libellé — tapez pour chercher" autocomplete="off"></td>' +
       '<td><input class="form-control gderpi-devis-line-unite" type="text" value="' + esc(l.unite) + '" title="Unité"></td>' +
       '<td><input class="form-control gderpi-devis-line-qty text-end" type="number" min="0.01" step="0.01" value="' + esc(l.quantite) + '"></td>' +
+      achatCellHtml(l, true) +
       '<td><input class="form-control gderpi-devis-line-prix text-end" type="number" min="0" step="0.01" value="' + esc(l.prixHt) + '" placeholder="' + esc(prixPlaceholder) + '"' + prixRequired + '></td>' +
       '<td><input class="form-control gderpi-devis-line-rem text-end" type="number" min="0" max="100" step="0.1" value="' + esc(l.remisePct) + '"></td>' +
+      margeCellHtml(l, true, idx) +
       '<td><input class="form-control gderpi-devis-line-tva text-end" type="number" min="0" step="0.1" value="' + esc(l.tauxTva) + '"></td>' +
       '<td class="text-end gderpi-devis-line-amount">' + fmt(l.montantHt) + '</td>' +
       '<td>' + (isLineEmpty(l) ? '' : '<button type="button" class="btn btn-outline-danger btn-sm gderpi-devis-line-remove" title="Supprimer">×</button>') + '</td>' +
@@ -1488,8 +1705,53 @@
       if (refInput) lineSearchBindings.push(bindSearch(refInput, searchOpts));
       if (libInput) lineSearchBindings.push(bindSearch(libInput, searchOpts));
 
-      row.querySelectorAll('.gderpi-devis-line-qty, .gderpi-devis-line-prix, .gderpi-devis-line-rem, .gderpi-devis-line-tva, .gderpi-devis-line-unite, .gderpi-devis-line-ref-client').forEach((inp) => {
+      row.querySelectorAll('.gderpi-devis-line-qty, .gderpi-devis-line-achat, .gderpi-devis-line-prix, .gderpi-devis-line-rem, .gderpi-devis-line-tva, .gderpi-devis-line-unite, .gderpi-devis-line-ref-client').forEach((inp) => {
         inp.addEventListener('input', () => syncLineFromRow(idx, row));
+        if (!inp.classList.contains('gderpi-devis-line-prix')) return;
+        inp.addEventListener('focus', () => {
+          const line = lines[idx];
+          if (!line) return;
+          const round = global.GderpiDevisLivraison?.roundMoney
+            || ((n) => Math.round((Number(n) || 0) * 100) / 100);
+          line.partSaisieFrs = round(
+            Math.max(0, Number(line.partLivraisonFrsHt) || 0)
+            + Math.max(0, Number(line.partLivraisonClientHt) || 0)
+          );
+        });
+        inp.addEventListener('blur', () => {
+          syncLineFromRow(idx, row);
+          const line = lines[idx];
+          if (line) delete line.partSaisieFrs;
+          if (line && document.activeElement !== inp) inp.value = line.prixHt ?? '';
+        });
+      });
+
+      row.querySelector('.gderpi-devis-line-marge-pct')?.addEventListener('input', () => {
+        const idx = Number(row.getAttribute('data-line-idx'));
+        const achat = row.querySelector('.gderpi-devis-line-achat')?.value;
+        const remise = row.querySelector('.gderpi-devis-line-rem')?.value;
+        const pct = row.querySelector('.gderpi-devis-line-marge-pct')?.value;
+        const api = global.GderpiDevisLivraison;
+        const couts = api?.coutLivraisonFrsLigne?.(lines.map((l) => calcLineTotals(l)), getLivraisonFromDom()) || [];
+        const prix = api?.prixHorsDepuisMargeNette?.(
+          lines[idx],
+          achat,
+          pct,
+          remise,
+          couts[idx] || 0
+        );
+        const prixEl = row.querySelector('.gderpi-devis-line-prix');
+        if (prix != null && prixEl) {
+          lines[idx] = {
+            ...lines[idx],
+            prixHtHorsFrs: prix,
+            prixHt: prix,
+            partLivraisonFrsHt: 0,
+            partLivraisonClientHt: 0
+          };
+          prixEl.value = prix;
+        }
+        syncLineFromRow(idx, row);
       });
 
       const detailRow = row.nextElementSibling?.matches('[data-line-detail-idx]') ? row.nextElementSibling : null;
@@ -1521,14 +1783,28 @@
     });
   }
 
+  function alignerMargesProduits() {
+    const api = global.GderpiDevisLivraison;
+    if (!isEditable() || !api?.alignerMargeLivraisonFrs) return;
+    const liv = getLivraisonFromDom();
+    if (liv.ventilerLivraisonFrs || !(liv.livraisonFrsHt > 0)) return;
+    const next = api.alignerMargeLivraisonFrs(lines, { ...liv, articles });
+    const round = api.roundMoney || ((n) => Math.round((Number(n) || 0) * 100) / 100);
+    const changed = next.some((line, index) => round(line && line.prixHt) !== round(lines[index] && lines[index].prixHt));
+    lines = next;
+    if (changed) markDirty();
+  }
+
   function renderLines() {
+    alignerMargesProduits();
+    if (isEditable()) applyFrsVentilationToLines();
     const tbody = document.getElementById('gderpi-devis-lines-tbody');
     if (!tbody) return;
     const editable = isEditable();
     const displayLines = editable ? lines : lines.filter((l) => !isLineEmpty(l));
 
     if (!displayLines.length) {
-      tbody.innerHTML = '<tr><td colspan="10" class="text-muted">Aucune ligne.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="12" class="text-muted">Aucune ligne.</td></tr>';
       renderTotals();
       return;
     }
@@ -1649,12 +1925,20 @@
     wrap.innerHTML = html;
     wrap.querySelector('#gderpi-devis-save')?.addEventListener('click', saveDevis);
     wrap.querySelector('#gderpi-devis-email-client')?.addEventListener('click', () => sendDevisToClient().catch(handleErr));
-    wrap.querySelector('#gderpi-devis-send')?.addEventListener('click', () => changeStatus('envoye'));
+    wrap.querySelector('#gderpi-devis-send')?.addEventListener('click', () => {
+      changeStatus('envoye').catch((err) => notifyStatusChangeError(err, currentDevis?.statut, 'envoye'));
+    });
     wrap.querySelector('#gderpi-devis-delete')?.addEventListener('click', deleteCurrentDevis);
     wrap.querySelector('#gderpi-devis-cancel-draft')?.addEventListener('click', () => goBackToList().catch(handleErr));
-    wrap.querySelector('#gderpi-devis-accept')?.addEventListener('click', () => changeStatus('accepte'));
-    wrap.querySelector('#gderpi-devis-refuse')?.addEventListener('click', () => changeStatus('refuse'));
-    wrap.querySelector('#gderpi-devis-expire')?.addEventListener('click', () => changeStatus('expire'));
+    wrap.querySelector('#gderpi-devis-accept')?.addEventListener('click', () => {
+      changeStatus('accepte').catch((err) => notifyStatusChangeError(err, currentDevis?.statut, 'accepte'));
+    });
+    wrap.querySelector('#gderpi-devis-refuse')?.addEventListener('click', () => {
+      changeStatus('refuse').catch((err) => notifyStatusChangeError(err, currentDevis?.statut, 'refuse'));
+    });
+    wrap.querySelector('#gderpi-devis-expire')?.addEventListener('click', () => {
+      changeStatus('expire').catch((err) => notifyStatusChangeError(err, currentDevis?.statut, 'expire'));
+    });
     wrap.querySelector('#gderpi-devis-to-cmd')?.addEventListener('click', toCommandeClient);
     wrap.querySelector('#gderpi-devis-duplicate')?.addEventListener('click', () => duplicateDevisById(editingId).catch(handleErr));
     wrap.querySelector('#gderpi-devis-view-cmd')?.addEventListener('click', () => {
@@ -1666,13 +1950,30 @@
   }
 
   function bindFraisPortFields() {
-    ['gderpi-devis-frais-port-ht', 'gderpi-devis-frais-port-tva'].forEach((id) => {
+    ['gderpi-devis-frais-port-ht', 'gderpi-devis-frais-port-tva', 'gderpi-devis-livraison-frs-ht'].forEach((id) => {
       const el = document.getElementById(id);
       if (!el || el.dataset.gderpiFraisBound) return;
       el.dataset.gderpiFraisBound = '1';
       el.addEventListener('input', () => {
         markDirty();
+        if (id === 'gderpi-devis-livraison-frs-ht' || id === 'gderpi-devis-frais-port-ht') {
+          syncAllLinesFromDom();
+          applyFrsVentilationToLines();
+          paintFrsPrices();
+          return;
+        }
         renderTotals();
+      });
+    });
+    ['gderpi-devis-ventiler-frs', 'gderpi-devis-ventiler-client'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el || el.dataset.gderpiFraisBound) return;
+      el.dataset.gderpiFraisBound = '1';
+      el.addEventListener('change', () => {
+        markDirty();
+        syncAllLinesFromDom();
+        applyFrsVentilationToLines();
+        paintFrsPrices();
       });
     });
   }
@@ -2191,6 +2492,21 @@
     if (fraisEditRow) fraisEditRow.hidden = !editable;
     if (fraisHtEl) fraisHtEl.disabled = !editable;
     if (fraisTvaEl) fraisTvaEl.disabled = !editable;
+    const frsHtEl = document.getElementById('gderpi-devis-livraison-frs-ht');
+    const ventilerFrsEl = document.getElementById('gderpi-devis-ventiler-frs');
+    const ventilerClientEl = document.getElementById('gderpi-devis-ventiler-client');
+    if (frsHtEl) {
+      frsHtEl.value = Number(devis?.livraisonFrsHt) > 0 ? devis.livraisonFrsHt : '';
+      frsHtEl.disabled = !editable;
+    }
+    if (ventilerFrsEl) {
+      ventilerFrsEl.checked = devis?.ventilerLivraisonFrs === true;
+      ventilerFrsEl.disabled = !editable;
+    }
+    if (ventilerClientEl) {
+      ventilerClientEl.checked = devis?.ventilerLivraisonClient === true;
+      ventilerClientEl.disabled = !editable;
+    }
     bindFraisPortFields();
     ['gderpi-devis-client-search', 'gderpi-devis-objet', 'gderpi-devis-notes', 'gderpi-devis-boutique',
       'gderpi-devis-emetteur-select', 'gderpi-devis-document-client', 'gderpi-devis-service-select', 'gderpi-devis-contact-select',
@@ -2245,7 +2561,12 @@
 
   function collectPayload() {
     syncAllLinesFromDom();
-    const filledLines = lines.filter((l) => !isLineEmpty(l)).map(calcLineTotals);
+    applyFrsVentilationToLines();
+    const filledLines = lines.filter((l) => !isLineEmpty(l)).map((l) => {
+      const totals = calcLineTotals(l);
+      delete totals.partSaisieFrs;
+      return totals;
+    });
     return {
       boutiqueId: document.getElementById('gderpi-devis-boutique')?.value || '',
       clientId: getDevisClientId() || null,
@@ -2256,6 +2577,9 @@
       ...getDevisContactFromDom(),
       ...getDevisEmetteurFromDom(),
       ...getFraisPortFromDom(),
+      livraisonFrsHt: getLivraisonFromDom().livraisonFrsHt,
+      ventilerLivraisonFrs: document.getElementById('gderpi-devis-ventiler-frs')?.checked === true,
+      ventilerLivraisonClient: document.getElementById('gderpi-devis-ventiler-client')?.checked === true,
       ...getDevisCgvFromDom(),
       ...getDevisPaiementFromDom(),
       ...getDevisAffichageFromDom(),
@@ -2386,7 +2710,11 @@
     if (statut === 'accepte' && updatedDevis && !updatedDevis.commandeClientId) {
       try {
         global.GderpiStatus.showStatus('Création de la commande client…', 'secondary');
-        const cmd = await global.GderpiCommandeClientEditor?.autoCreateFromDevis?.(devisId, updatedDevis);
+        const autoCreate = global.GderpiCommandeClientEditor?.autoCreateFromDevis;
+        if (typeof autoCreate !== 'function') {
+          throw new Error('Le module de création des commandes client n’est pas chargé. Rechargez la page.');
+        }
+        const cmd = await autoCreate(devisId, updatedDevis);
         if (cmd) {
           updatedDevis = {
             ...updatedDevis,
@@ -2395,10 +2723,12 @@
           };
         }
       } catch (cmdErr) {
-        global.GderpiStatus.showStatus(
-          'Devis accepté, mais la commande client n\'a pas pu être créée : ' + (cmdErr.message || 'erreur'),
-          'warning'
-        );
+        const message =
+          'Le devis est bien accepté, mais la commande client n’a pas pu être créée.' +
+          '\n\nMotif : ' + (cmdErr.message || 'Erreur inconnue') +
+          '\n\nVous pouvez réessayer avec l’action « Commande client ».';
+        global.GderpiStatus.showStatus(message.replace(/\n+/g, ' '), 'warning');
+        alert(message);
         if (!opts.fromList && editingId === devisId) {
           fillEditor(updatedDevis);
           isDirty = false;
@@ -2537,8 +2867,68 @@
     bindDevisSortHeaders();
   }
 
+  let leaveKeepSent = false;
+
+  function openDevisHasWork() {
+    if (!editorModal?.isOpen?.() || !isEditable()) return false;
+    const payload = collectPayload();
+    if (payload.lignes.length) return true;
+    if (payload.clientId || payload.objet || payload.notes || payload.documentClient) return true;
+    return (Number(payload.fraisPortHt) || 0) > 0 || (Number(payload.livraisonFrsHt) || 0) > 0;
+  }
+
+  function shouldKeepDevisOnLeave() {
+    if (!openDevisHasWork()) return false;
+    return isLocalDraft || isDirty;
+  }
+
+  function keepDevisOnLeave() {
+    if (leaveKeepSent || !shouldKeepDevisOnLeave()) return;
+    const cfg = global.GDERPI_CONFIG || {};
+    const base = String(cfg.apiBase || '').replace(/\/$/, '');
+    const jwt = String(cfg.jwt || '').trim();
+    if (!base || !jwt) return;
+    const payload = collectPayload();
+    if (!payload.boutiqueId) return;
+    const creating = isLocalDraft || !editingId;
+    leaveKeepSent = true;
+    fetch(base + '/gderpi' + (creating ? '/devis' : '/devis/' + encodeURIComponent(editingId)), {
+      method: creating ? 'POST' : 'PUT',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + jwt
+      },
+      body: JSON.stringify(payload)
+    }).catch(() => {});
+  }
+
+  function onDevisBeforeUnload(event) {
+    if (!shouldKeepDevisOnLeave()) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  function onDevisPageHide(event) {
+    if (event.persisted) return;
+    keepDevisOnLeave();
+  }
+
+  function onDevisPageShow(event) {
+    if (event.persisted) leaveKeepSent = false;
+  }
+
+  function bindDevisLeaveGuard() {
+    if (bindDevisTab.leaveBound) return;
+    bindDevisTab.leaveBound = true;
+    window.addEventListener('beforeunload', onDevisBeforeUnload);
+    window.addEventListener('pagehide', onDevisPageHide);
+    window.addEventListener('pageshow', onDevisPageShow);
+  }
+
   function bindDevisTab() {
     ensureEditorModal();
+    bindDevisLeaveGuard();
     ensurePreviewModal();
     ensureNewContactModal();
     loadPmCompat().catch(() => {});

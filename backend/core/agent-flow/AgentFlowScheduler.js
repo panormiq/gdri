@@ -6,6 +6,7 @@
 const { AgentFlowService } = require('./AgentFlowService');
 const { FlowExecutor } = require('./FlowExecutor');
 const { shouldTriggerNow } = require('./CronEvaluator');
+const liveRuns = require('./liveRuns');
 
 const TICK_MS = 60 * 1000;
 
@@ -68,6 +69,10 @@ class AgentFlowScheduler {
           const nodeId = String((cronTrigger && cronTrigger.id) || '').trim();
           const last = (nodeId && lastByNode[nodeId]) || null;
           if (this.sameMinute(last, now)) continue;
+          if (liveRuns.isFlowLive(flow._id)) {
+            console.log(`  🧩 Cron flow [${flow.name}] déjà en cours — skip`);
+            continue;
+          }
 
           try {
             console.log(`  🧩 Cron flow [${flow.name}] entité ${flow.entrepriseId}${nodeId ? ` · ${nodeId}` : ''}`);

@@ -1,0 +1,16 @@
+{
+  "order": 2,
+  "id": "redacteur-cahier",
+  "title": "Rédacteur du cahier des charges",
+  "role": "Écrit le cahier : le but, les fonctions, les contraintes.",
+  "does": [
+    "Écrit le but et les fonctions",
+    "Pose la première découpe"
+  ],
+  "doesNot": [
+    "Ne choisit pas la techno",
+    "N'écrit pas le code"
+  ],
+  "input": "docs/demande.md",
+  "output": "docs/cahier.md"
+}

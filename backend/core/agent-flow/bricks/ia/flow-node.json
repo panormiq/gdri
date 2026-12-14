@@ -1,12 +1,30 @@
 {
   "id": "ia",
   "name": "IA",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "family": "ia",
   "category": "ia",
   "kind": "action",
   "visibility": "orchestrator-only",
   "description": "Exécute un prompt IA.",
+  "roleContract": {
+    "version": "1.1.0",
+    "purpose": "Exécuter un prompt et écrire la réponse dans le flux.",
+    "does": [
+      "Envoie prompt / contexte / RAG au modèle de l’entité.",
+      "Écrit response, rendered, success, model (merge ou replace selon writeMode).",
+      "Écrit stream, la réflexion, sur la sortie Stream. La sortie Suite reste la décision."
+    ],
+    "doesNot": [
+      "N’envoie pas de mail, post Facebook, ni webhook.",
+      "Ne route pas les destinataires et n’écrit pas une collection.",
+      "Ne décide pas l’UI (Validation / Visualisation)."
+    ],
+    "constraints": [
+      "Un prompt n’est qu’un champ : le mapper (Action) le prépare, ce bloc l’exécute.",
+      "Contrat d’entrée = inputContract (prompt obligatoire). Sortie consommée par les blocs aval."
+    ]
+  },
   "inputContract": {
     "version": "1.1.0",
     "fields": [
@@ -24,7 +42,8 @@
       { "key": "response", "label": "Réponse IA", "type": "textarea" },
       { "key": "rendered", "label": "Prompt envoyé", "type": "textarea" },
       { "key": "success", "label": "Succès", "type": "boolean" },
-      { "key": "model", "label": "Modèle utilisé", "type": "text" }
+      { "key": "model", "label": "Modèle utilisé", "type": "text" },
+      { "key": "stream", "label": "Réflexion", "type": "textarea" }
     ]
   },
   "canvas": {
@@ -36,7 +55,8 @@
       { "id": "main", "label": "Entrée", "type": "main", "maxConnections": 0 }
     ],
     "outputs": [
-      { "id": "main", "label": "Suite", "type": "main", "maxConnections": 0 }
+      { "id": "main", "label": "Suite", "type": "main", "maxConnections": 0 },
+      { "id": "stream", "label": "Stream", "type": "stream", "maxConnections": 0 }
     ]
   },
   "operations": {
@@ -91,7 +111,8 @@
           { "key": "response", "label": "Réponse IA" },
           { "key": "rendered", "label": "Prompt envoyé" },
           { "key": "success", "label": "Succès" },
-          { "key": "model", "label": "Modèle utilisé" }
+          { "key": "model", "label": "Modèle utilisé" },
+          { "key": "stream", "label": "Réflexion" }
         ]
       }
     }

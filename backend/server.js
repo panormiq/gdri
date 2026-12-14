@@ -135,6 +135,10 @@ app.use('/api/entity-user-config', entityUserConfigRoutes);
 const contactRoutes = require('./routes/contact');
 app.use('/api/contact', contactRoutes);
 
+// Diagnostic public : catalogue local côté client, repli IA limité côté serveur.
+const publicDiagnosticRoutes = require('./routes/publicDiagnostic');
+app.use('/api/public-diagnostic', publicDiagnosticRoutes);
+
 // Routes d'authentification (pour définir les cookies HttpOnly)
 const authRoutes = require('./routes/auth');
 app.use('/api/auth/login-gdri', strictLimiter);

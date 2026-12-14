@@ -261,7 +261,7 @@ async def generate(
 
 
 @router.post("/generate/stream")
-def generate_stream(
+async def generate_stream(
     prompt_request: PromptRequest,
     _: None = Depends(verify_gateway_token),
 ):

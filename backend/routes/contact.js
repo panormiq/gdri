@@ -9,6 +9,7 @@ const database = require('../config/database');
 const path = require('path');
 const mailModule = require(path.join(__dirname, '../../modules/mail/backend'));
 const mail = mailModule.getMailService();
+const { normalizeContactPayload, escapeHtml } = require('./contactValidation');
 
 /**
  * Fonction utilitaire pour récupérer l'ID de l'entité GDR-Innovation
@@ -35,24 +36,16 @@ async function getGDRIEntityId() {
  */
 router.post('/send', async (req, res) => {
   try {
-    const { name, email, phone, subject, message } = req.body;
+    const validation = normalizeContactPayload(req.body);
 
-    // Validation des champs requis
-    if (!name || !email || !subject || !message) {
+    if (!validation.valid) {
       return res.status(400).json({
         success: false,
-        message: 'Les champs nom, email, sujet et message sont requis'
+        message: 'Certains champs sont manquants ou invalides'
       });
     }
 
-    // Validation de l'email
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      return res.status(400).json({
-        success: false,
-        message: 'Format d\'email invalide'
-      });
-    }
+    const { name, email, phone, subject, message } = validation.payload;
 
     // Récupérer l'ID de l'entité GDR-Innovation
     const entityId = await getGDRIEntityId();
@@ -117,7 +110,9 @@ router.post('/send', async (req, res) => {
       'demande': 'Demande d\'information',
       'devis': 'Demande de devis',
       'support': 'Support technique',
-      'autre': 'Autre demande'
+      'autre': 'Autre demande',
+      'audit': 'Demande d\'audit de processus',
+      'autodiagnostic': 'Contact après autodiagnostic'
     };
 
     const emailSubject = `[Formulaire Contact] ${subjectMap[subject] || subject}`;
@@ -139,6 +134,12 @@ Ce message a été envoyé depuis le formulaire de contact du site GDR-Innovatio
     `.trim();
 
     // Corps HTML
+    const safeName = escapeHtml(name);
+    const safeEmail = escapeHtml(email);
+    const safePhone = escapeHtml(phone);
+    const safeSubject = escapeHtml(subjectMap[subject] || subject);
+    const safeMessage = escapeHtml(message).replace(/\n/g, '<br>');
+
     const emailBodyHtml = `
 <!DOCTYPE html>
 <html>
@@ -162,18 +163,18 @@ Ce message a été envoyé depuis le formulaire de contact du site GDR-Innovatio
     </div>
     <div class="content">
       <div class="field">
-        <span class="label">Nom:</span> ${name}
+        <span class="label">Nom:</span> ${safeName}
       </div>
       <div class="field">
-        <span class="label">Email:</span> <a href="mailto:${email}">${email}</a>
+        <span class="label">Email:</span> <a href="mailto:${safeEmail}">${safeEmail}</a>
       </div>
-      ${phone ? `<div class="field"><span class="label">Téléphone:</span> <a href="tel:${phone}">${phone}</a></div>` : ''}
+      ${phone ? `<div class="field"><span class="label">Téléphone:</span> ${safePhone}</div>` : ''}
       <div class="field">
-        <span class="label">Sujet:</span> ${subjectMap[subject] || subject}
+        <span class="label">Sujet:</span> ${safeSubject}
       </div>
       <div class="message-box">
         <div class="label" style="margin-bottom: 10px;">Message:</div>
-        <div style="white-space: pre-wrap;">${message.replace(/\n/g, '<br>')}</div>
+        <div style="white-space: pre-wrap;">${safeMessage}</div>
       </div>
     </div>
     <div class="footer">

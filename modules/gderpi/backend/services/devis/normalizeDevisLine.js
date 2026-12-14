@@ -67,6 +67,22 @@ function normalizeDevisLine(raw, index) {
     unite: String(l.unite || 'piece').trim(),
     quantite: q,
     prixHt: prix,
+    prixHtHorsFrs: l.prixHtHorsFrs == null || l.prixHtHorsFrs === ''
+      ? null
+      : (Number.isFinite(Number(l.prixHtHorsFrs)) && Number(l.prixHtHorsFrs) >= 0
+        ? Math.round(Number(l.prixHtHorsFrs) * 100) / 100
+        : null),
+    partLivraisonFrsHt: Number.isFinite(Number(l.partLivraisonFrsHt)) && Number(l.partLivraisonFrsHt) > 0
+      ? Math.round(Number(l.partLivraisonFrsHt) * 100) / 100
+      : 0,
+    partLivraisonClientHt: Number.isFinite(Number(l.partLivraisonClientHt)) && Number(l.partLivraisonClientHt) > 0
+      ? Math.round(Number(l.partLivraisonClientHt) * 100) / 100
+      : 0,
+    prixAchatHt: l.prixAchatHt == null || l.prixAchatHt === ''
+      ? null
+      : (Number.isFinite(Number(l.prixAchatHt)) && Number(l.prixAchatHt) >= 0
+        ? Math.round(Number(l.prixAchatHt) * 100) / 100
+        : null),
     remisePct: rem,
     tauxTva: tva,
     montantHt,

@@ -146,6 +146,7 @@
         if (tab === 'envois') {
             refreshDiffDocPicker();
             loadDiffusions();
+            loadRelationDossier();
         }
     }
 
@@ -222,6 +223,7 @@
             var p = res.json.data;
             document.getElementById('project-title').textContent = p.title;
             document.getElementById('project-ref').textContent = p.reference ? 'Réf. ' + p.reference : '';
+            if (currentProjectTab === 'envois') loadRelationDossier();
         });
     }
 
@@ -605,7 +607,52 @@
             setProjectTab(btn.getAttribute('data-tab'));
         });
     });
-    document.getElementById('btn-refresh-envois').addEventListener('click', loadDiffusions);
+    document.getElementById('btn-refresh-envois').addEventListener('click', function () {
+        loadDiffusions();
+        loadRelationDossier();
+    });
+
+    function loadRelationDossier() {
+        var host = document.getElementById('relation-dossier');
+        if (!host || !currentProjectId) return;
+        var titleNode = document.getElementById('project-title');
+        var dossier = titleNode ? titleNode.textContent : '';
+        var url = (CONFIG.apiBase || '') + '/prospect/envois?projectId='
+            + encodeURIComponent(currentProjectId)
+            + '&dossier=' + encodeURIComponent(dossier);
+        host.textContent = 'Chargement…';
+        fetch(url, {
+            credentials: 'include',
+            headers: {
+                Accept: 'application/json',
+                Authorization: JWT ? 'Bearer ' + JWT : ''
+            }
+        }).then(function (res) {
+            return res.json().then(function (body) {
+                return { ok: res.ok && body.success !== false, body: body };
+            });
+        }).then(function (result) {
+            if (!result.ok) {
+                host.textContent = (result.body && result.body.message) || 'Journal Relation indisponible.';
+                return;
+            }
+            var items = result.body.data || [];
+            if (!items.length) {
+                host.innerHTML = '<p class="text-muted">Aucun envoi Relation pour ce dossier.</p>';
+                return;
+            }
+            var labels = { offre: 'Offre', devis: 'Devis', note: 'Note', sms: 'Texto', tel: 'Appel', mail: 'Mail' };
+            host.innerHTML = items.map(function (item) {
+                var who = [item.clientNom, item.contactNom].filter(Boolean).join(' — ');
+                return '<p><strong>' + escapeHtml(labels[item.kind] || item.kind) + '</strong> '
+                    + escapeHtml(item.titre || '')
+                    + (who ? '<br><span class="text-muted">' + escapeHtml(who) + '</span>' : '')
+                    + '</p>';
+            }).join('');
+        }).catch(function () {
+            host.textContent = 'Journal Relation indisponible.';
+        });
+    }
 
     function buildClientFileMeta(fileList) {
         var meta = [];
@@ -846,5 +893,7 @@
 
     loadTags();
     loadSlots();
-    showList();
+    var openedProject = new URLSearchParams(window.location.search).get('projet');
+    if (openedProject) showProject(openedProject);
+    else showList();
 })();

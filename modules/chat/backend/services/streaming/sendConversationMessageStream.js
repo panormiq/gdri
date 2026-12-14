@@ -96,8 +96,8 @@ async function sendConversationMessageStream(database, req, res, conversationId,
   res.setHeader('X-Accel-Buffering', 'no');
   if (typeof res.flushHeaders === 'function') res.flushHeaders();
 
-  const firstByteMs = Math.max(runtime.client.timeout || 120000, 10 * 60 * 1000);
-  const idleMs = runtime.client.timeout || 120000;
+  const firstByteMs = 20000;
+  const idleMs = 45000;
   const isHttps = streamUrl.protocol === 'https:';
   const lib = isHttps ? https : http;
 
@@ -122,8 +122,8 @@ async function sendConversationMessageStream(database, req, res, conversationId,
         req.destroy();
         writeSseEvent(res, {
           error: gotByte
-            ? `Flux IA interrompu (aucune donnée depuis ${ms}ms)`
-            : `Aucune réponse IA après ${ms}ms (chargement du modèle ?)`
+            ? `Flux IA interrompu : plus rien depuis ${Math.round(ms / 1000)} s.`
+            : `Le serveur IA n'a rien renvoyé pendant ${Math.round(ms / 1000)} s.`
         });
         res.end();
         finish();

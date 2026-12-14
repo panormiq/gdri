@@ -10,6 +10,7 @@ const crypto = require('crypto');
 
 const { buildFactureDocId } = require('./parseFactureDocId');
 const normalizeAvoir = require('./normalizeAvoir');
+const { normalizePaiements } = require('./normalizePaiement');
 
 
 
@@ -66,7 +67,8 @@ function normalizeFacture(raw, commandeClientId = '') {
       : [],
 
     soldeeParAvoir: f.soldeeParAvoir === true,
-    soldeeParAvoirAt: f.soldeeParAvoirAt || null
+    soldeeParAvoirAt: f.soldeeParAvoirAt || null,
+    paiements: normalizePaiements(f.paiements)
 
   };
 

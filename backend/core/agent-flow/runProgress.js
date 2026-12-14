@@ -63,17 +63,50 @@ function stepByNodeId(run) {
   return map;
 }
 
+function keepText(value, max) {
+  const text = String(value == null ? '' : value).replace(/\r\n/g, '\n');
+  if (!text.trim()) return '';
+  const n = Number(max) || 8000;
+  return text.length > n ? text.slice(text.length - n) : text;
+}
+
+function keepHead(value, max) {
+  const text = String(value == null ? '' : value).replace(/\r\n/g, '\n');
+  if (!text.trim()) return '';
+  const n = Number(max) || 8000;
+  return text.length > n ? `${text.slice(0, n)}…` : text;
+}
+
 function clip(value, max) {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
   if (!text) return '';
+  if (text.indexOf('gdri-agent-nodes') >= 0) return '';
   const n = Number(max) || 160;
   return text.length > n ? `${text.slice(0, n)}…` : text;
+}
+
+function clipBag(bag, maxKeys) {
+  if (!bag || typeof bag !== 'object' || Array.isArray(bag)) return null;
+  const out = {};
+  Object.keys(bag).slice(0, Number(maxKeys) || 24).forEach((k) => {
+    const v = bag[k];
+    if (v == null || v === '') return;
+    if (Array.isArray(v)) {
+      const joined = v.filter((x) => x != null && x !== '').map(String).join(', ');
+      if (joined) out[k] = clip(joined, 180);
+      return;
+    }
+    if (typeof v === 'object') return;
+    out[k] = clip(v, 180);
+  });
+  return Object.keys(out).length ? out : null;
 }
 
 const ITEM_CELL_KEYS = [
   'from', 'subject', 'intention', 'intention_principale', 'confiance', 'confidence',
   'resume', 'text', 'body', 'name', 'id', 'label', 'definition', 'to',
+  'priority', 'mail', '__vizOp',
   'condition', 'field', 'op', 'value', 'actual', 'success', 'rendered'
 ];
 
@@ -87,9 +120,22 @@ function cellValue(rec, key) {
 
 function itemCells(rec) {
   const cells = {};
-  ITEM_CELL_KEYS.forEach((key) => {
+  const extra = rec && typeof rec === 'object'
+    ? Object.keys(rec).filter((k) => {
+      if (!k || k === 'cells' || k === 'index' || k.charAt(0) === '_') return false;
+      const v = rec[k];
+      return v != null && v !== '' && (typeof v !== 'object' || Array.isArray(v));
+    })
+    : [];
+  const keys = ITEM_CELL_KEYS.concat(extra.filter((k) => ITEM_CELL_KEYS.indexOf(k) < 0));
+  keys.forEach((key) => {
     const raw = cellValue(rec, key);
     if (raw == null || raw === '') return;
+    if (Array.isArray(raw)) {
+      const joined = raw.filter((x) => x != null && x !== '').map(String).join(', ');
+      if (joined) cells[key] = clip(joined, 80);
+      return;
+    }
     if (typeof raw === 'object') return;
     cells[key] = clip(raw, key === 'text' || key === 'body' || key === 'resume' || key === 'definition' || key === 'rendered' ? 180 : 80);
   });
@@ -236,11 +282,31 @@ function buildBlockIoDebug(output, brickId, mapped) {
   }
   if (id === 'condition') {
     return {
-      request: { field: output.field, op: output.op, value: output.value, mapping: mapped || null },
-      response: { condition: output.condition, actual: output.actual }
+      request: { field: output.field, op: output.op, value: output.value, mapping: mapped || null }
     };
   }
   if (id === 'output') {
+    if (output.provider === 'collection' || output.writeMode) {
+      return {
+        request: {
+          mapping: mapped || null,
+          writeMode: output.writeMode || null,
+          collectionId: output.collectionId || null,
+          collectionName: output.collectionName || null,
+          matchField: output.matchField || null,
+          values: output.values || null
+        },
+        response: {
+          success: output.success,
+          writeMode: output.writeMode || null,
+          elementId: output.elementId || output.id || null,
+          found: output.found,
+          deleted: output.deleted,
+          items: compactDebugItems(output.items),
+          body: output.body || null
+        }
+      };
+    }
     return {
       request: {
         mapping: mapped || null,
@@ -253,12 +319,7 @@ function buildBlockIoDebug(output, brickId, mapped) {
   }
   if (id === 'loop') {
     return {
-      request: { mode: output.mode, loopIteration: output.loopIteration, mapping: mapped || null },
-      response: {
-        loopContinue: output.loopContinue,
-        loopDone: output.loopDone,
-        itemsCount: output.itemsCount
-      }
+      request: { mode: output.mode, loopIteration: output.loopIteration, mapping: mapped || null }
     };
   }
   if (id === 'validation') {
@@ -269,20 +330,22 @@ function buildBlockIoDebug(output, brickId, mapped) {
         from: output.from || null,
         subject: output.subject || null,
         itemsCount: Array.isArray(output.items) ? output.items.length : 0
-      },
-      response: { waiting: true }
+      }
     };
   }
   if (id === 'trigger') {
     return {
-      request: { mode: output.mode || null },
-      response: { type: output.type || null }
+      request: {
+        mode: output.mode || null,
+        __vizOp: output.__vizOp || null,
+        values: output.values || null,
+        id: output.id || output.elementId || null
+      }
     };
   }
   if (id === 'action') {
     return {
-      request: { mapping: mapped || null, templates: output.debug && output.debug.request && output.debug.request.templates },
-      response: { mode: output.mode || null, rendered: output.rendered || null, zones: output.zones || null }
+      request: { mapping: mapped || null, templates: output.debug && output.debug.request && output.debug.request.templates }
     };
   }
   if (mapped) {
@@ -302,13 +365,9 @@ function summarizeOutput(output, meta = {}) {
   if (!output || typeof output !== 'object') return null;
   const items = Array.isArray(output.items) ? output.items : [];
   const summarized = summarizeItems(output);
-  const many = items.length > 1;
-  const body = clip(
-    many
-      ? (output.body || output.rendered || output.response)
-      : (output.body || output.rendered || output.response || output.text),
-    220
-  );
+  const brickId = String(meta.brickId || '');
+  const reply = brickId === 'ia' ? (output.response || output.text || '') : '';
+  const body = clip(output.body || reply, 220);
   const error = clip(extractOutputError(output), 240) || null;
   let count = output.itemsCount != null ? Number(output.itemsCount) : items.length;
   if (!Number.isFinite(count)) count = items.length;
@@ -320,7 +379,7 @@ function summarizeOutput(output, meta = {}) {
       return acc;
     }, {})
     : null;
-  const debug = output.debug && typeof output.debug === 'object'
+  let debug = output.debug && typeof output.debug === 'object'
     ? {
       request: output.debug.request || null,
       response: output.debug.response || null,
@@ -328,7 +387,19 @@ function summarizeOutput(output, meta = {}) {
       responseText: clipJson(output.debug.response)
     }
     : null;
-  const empty = !error && (output.empty === true || (!count && !items.length && !body && !summarized.length));
+  if (!debug && (output.provider === 'collection' || output.writeMode || output.elementId || output.deleted)) {
+    const io = buildBlockIoDebug(output, 'output', output.__mapped);
+    if (io) {
+      debug = {
+        request: io.request || null,
+        response: io.response || null,
+        requestText: clipJson(io.request),
+        responseText: clipJson(io.response)
+      };
+    }
+  }
+  const empty = !error && (output.empty === true || (!count && !items.length && !body && !summarized.length
+    && !output.elementId && !output.writeMode && !output.__vizOp));
   const incoming = Array.isArray(output.__incomingTables) ? output.__incomingTables : [];
   const tables = incoming.map((t) => ({
     slug: t.slug || '',
@@ -357,11 +428,23 @@ function summarizeOutput(output, meta = {}) {
     to: clip(output.to, 80) || null,
     body: body || null,
     success: output.success,
+    provider: output.provider || null,
+    writeMode: output.writeMode || null,
+    elementId: clip(output.elementId, 40) || null,
+    collectionName: clip(output.collectionName, 80) || null,
+    collectionId: clip(output.collectionId, 40) || null,
     items: summarized,
     tables,
     zones,
     mapped: summarizeMapped(output.__mapped),
-    debug
+    debug,
+    stream: brickId === 'ia' ? (keepText(output.stream, 8000) || null) : null,
+    sent: brickId === 'ia' ? (keepHead(output.rendered || output.prompt, 8000) || null) : null,
+    reply: brickId === 'ia' ? (keepHead(reply, 8000) || null) : null,
+    html: output.type === 'visualization' && output.html ? String(output.html) : null,
+    vizNav: output.vizNav || null,
+    vizOp: clip(output.__vizOp, 24) || null,
+    values: clipBag(output.values)
   };
 }
 
@@ -395,7 +478,8 @@ function buildRunProgress(flow, run) {
     const step = byStep[String(n.id)];
     const preview = summarizeOutput(step && step.output, {
       slug: n.slug || '',
-      name: n.name || n.brickId
+      name: n.name || n.brickId,
+      brickId: n.brickId
     });
     if (preview && Array.isArray(preview.tables)) {
       preview.tables.forEach((t) => {
@@ -412,6 +496,15 @@ function buildRunProgress(flow, run) {
       preview
     };
   });
+  const failedItem = items.find((it) => it && (it.status === 'failed' || it.error));
+  if (!failedItem && run && run.error) {
+    const ia = items.find((it) => it && it.brickId === 'ia'
+      && (it.status === 'skipped' || it.status === 'pending' || it.status === 'running'));
+    if (ia) {
+      ia.status = 'failed';
+      ia.error = run.error;
+    }
+  }
   const current = items.find((i) => i.status === 'running' || i.status === 'waiting_human') || null;
   return {
     items,

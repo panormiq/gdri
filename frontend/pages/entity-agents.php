@@ -37,7 +37,8 @@ renderConsoleLayoutStart(
         <button type="button" class="btn btn-outline" id="btnTplFacebook">Créer Agent Facebook</button>
         <button type="button" class="btn btn-outline" id="btnTplAssisted">Créer Agent avec validation</button>
         <button type="button" class="btn btn-outline" id="btnTplInvoices">Créer Agent factures mail</button>
-        <span class="text-muted small" style="align-self:center;">Hook et Design page web sont des agents système : console GDRI → Agents GDRI.</span>
+        <button type="button" class="btn btn-outline" id="btnTplAppCrud">Créer CRUD · collection</button>
+        <span class="text-muted small" style="align-self:center;">Les agents système se créent dans console GDRI → Agents GDRI.</span>
     </div>
 </div>
 
@@ -86,9 +87,11 @@ renderConsoleLayoutStart(
     if (btnTplAs) btnTplAs.addEventListener('click', function() { createFromTemplate('agent-assisted-doc'); });
     var btnTplInv = document.getElementById('btnTplInvoices');
     if (btnTplInv) btnTplInv.addEventListener('click', function() { createFromTemplate('agent-mail-invoices'); });
+    var btnTplApp = document.getElementById('btnTplAppCrud');
+    if (btnTplApp) btnTplApp.addEventListener('click', function() { createFromTemplate('agent-app-crud'); });
     var bootCreate = new URLSearchParams(window.location.search).get('create');
     if (bootCreate === 'agent-hook' || bootCreate === 'agent-design-page-web') {
-      window.location.replace(<?= json_encode(url('pages/platform-gdri-agents.php')) ?> + '?create=' + encodeURIComponent(bootCreate));
+      window.location.replace(<?= json_encode(url('pages/platform-gdri-agents.php')) ?>);
       return;
     }
     if (bootCreate) createFromTemplate(bootCreate);

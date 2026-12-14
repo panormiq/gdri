@@ -7,6 +7,22 @@
   "kind": "action",
   "visibility": "orchestrator-only",
   "description": "Branchement vrai / faux, ou cas figés depuis une collection (version / révision).",
+  "roleContract": {
+    "version": "1.0.0",
+    "purpose": "Brancher le graphe : vrai / faux, ou cas figés.",
+    "does": [
+      "Teste un champ du contexte (égal, contient, vide…).",
+      "En mode cas : snapshot de collection (version / révision) pour des sorties stables."
+    ],
+    "doesNot": [
+      "Ne transforme pas les données métier.",
+      "N’exécute pas l’IA et n’émet pas vers l’extérieur."
+    ],
+    "constraints": [
+      "Le champ testé vient des blocs amont.",
+      "Les cas collection sont figés : pas de liste live qui change le graphe à l’exécution."
+    ]
+  },
   "canvas": {
     "iconEmoji": "◇",
     "color": "#0ea5e9",

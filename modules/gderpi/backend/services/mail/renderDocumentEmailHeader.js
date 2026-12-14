@@ -28,19 +28,60 @@ function renderDocumentEmailHead() {
 </head>`;
 }
 
-function renderDocumentEmailHeader({ type, numero, boutique, label }) {
+function clientOrderNumber(doc) {
+  const row = doc && typeof doc === 'object' ? doc : {};
+  const value = String(row.documentClient || row.referenceClient || '').trim();
+  const own = String(row.numero || row.commandeClientNumero || '').trim();
+  if (!value || value === own) return '';
+  return value;
+}
+
+function orderLines(numero, clientNumero, commandeNumero) {
+  const own = String(numero || '').trim();
+  const client = String(clientNumero || '').trim();
+  const commande = String(commandeNumero || '').trim();
+  const lines = [];
+  if (commande && commande !== own) lines.push('Commande ' + commande);
+  if (client && client !== own && client !== commande) lines.push('N° cmd client ' + client);
+  return lines;
+}
+
+function renderDocumentEmailHeader({ type, numero, boutique, label, clientNumero, commandeNumero }) {
   const theme = HEADER_THEMES[type] || HEADER_THEMES.devis;
   const bg = theme.bg;
   const titleLabel = String(label || theme.label || '').trim();
+  const extra = orderLines(numero, clientNumero, commandeNumero).map(function (line) {
+    return `<div style="font-size:16px;font-weight:600;margin-top:8px;color:#ffffff;">${esc(line)}</div>`;
+  }).join('');
 
   return `
         <tr>
           <td bgcolor="${bg}" style="padding:28px 32px;background-color:${bg};color:#ffffff;">
             <div style="font-size:13px;color:#e2e8f0;text-transform:uppercase;letter-spacing:.06em;">${esc(titleLabel)}</div>
             <div style="font-size:24px;font-weight:700;margin-top:6px;color:#ffffff;">${esc(numero)}</div>
+            ${extra}
             ${boutique ? `<div style="font-size:14px;margin-top:8px;color:#e2e8f0;">${esc(boutique)}</div>` : ''}
           </td>
         </tr>`;
+}
+
+function stampClientOrder(html, clientNumero, commandeNumero) {
+  const source = String(html || '');
+  if (!source) return source;
+  const extra = orderLines('', clientNumero, commandeNumero).filter(function (line) {
+    return !source.includes(line);
+  }).map(function (line) {
+    return '<div style="font-size:16px;font-weight:600;margin-top:8px;color:#ffffff;">' + esc(line) + '</div>';
+  }).join('');
+  if (!extra) return source;
+  const needle = '<div style="font-size:14px;margin-top:8px;color:#e2e8f0;">';
+  if (source.includes(needle)) return source.replace(needle, extra + needle);
+  const big = 'font-size:24px;font-weight:700;margin-top:6px;color:#ffffff;">';
+  const at = source.indexOf(big);
+  if (at < 0) return source;
+  const close = source.indexOf('</div>', at);
+  if (close < 0) return source;
+  return source.slice(0, close + 6) + extra + source.slice(close + 6);
 }
 
 function renderDocumentEmailIntroRow(introHtml) {
@@ -61,5 +102,7 @@ module.exports = {
   renderDocumentEmailHeader,
   renderDocumentEmailIntroRow,
   renderDocumentEmailMetaRow,
-  renderDocumentEmailFooterRow
+  renderDocumentEmailFooterRow,
+  clientOrderNumber,
+  stampClientOrder
 };

@@ -15,12 +15,21 @@ requireUserWorkspaceEntityAccess();
 $currentEntrepriseId = $_SESSION['currentEntrepriseId'] ?? ($_SESSION['entrepriseId'] ?? null);
 $isGdriAdmin = hasRole(ROLE_ADMIN_GDRI);
 
-$flowId = preg_replace('/[^a-f0-9]/i', '', (string) ($_GET['flowId'] ?? ''));
-$page_title = $flowId ? 'Éditer un agent' : 'Créer un agent';
+$editorMode = strtolower(trim((string) ($_GET['mode'] ?? ''))) === 'program' ? 'program' : 'agent';
+$flowId = $editorMode === 'agent'
+    ? preg_replace('/[^a-f0-9]/i', '', (string) ($_GET['flowId'] ?? ''))
+    : '';
+$blueprintId = $editorMode === 'program'
+    ? preg_replace('/[^a-f0-9]/i', '', (string) ($_GET['blueprintId'] ?? ''))
+    : '';
+$page_title = $editorMode === 'program'
+    ? ($blueprintId ? 'Éditer un programme' : 'Créer un programme')
+    : ($flowId ? 'Éditer un agent' : 'Créer un agent');
 
 $editorSpace = strtolower(trim((string) ($_GET['space'] ?? '')));
 $editorReturn = strtolower(trim((string) ($_GET['return'] ?? '')));
-$fromUserSpace = ($editorSpace === 'user' || in_array($editorReturn, ['auto', 'automatic', 'assisted', 'agents'], true));
+$fromUserSpace = ($editorSpace === 'user' || in_array($editorReturn, ['auto', 'automatic', 'assisted', 'agents', 'agent'], true));
+$embedDesk = (string) ($_GET['embed'] ?? '') === '1';
 $fromGdri = ($editorSpace === 'gdri' || $editorReturn === 'gdri');
 if ($fromGdri && !$isGdriAdmin) {
     redirect(url('pages/dashboard.php'));
@@ -30,8 +39,8 @@ if ($fromGdri) {
     $backLabel = '← Agents GDRI';
     $defaultInteractionMode = 'auto';
 } elseif ($fromUserSpace) {
-    $backUrl = url('pages/user-agents.php');
-    $backLabel = '← Agents';
+    $backUrl = $editorReturn === 'agent' ? url('pages/user-agent.php') : url('pages/user-agents.php');
+    $backLabel = $editorReturn === 'agent' ? '← Agent' : '← Agents';
     $defaultInteractionMode = 'auto';
 } else {
     $backUrl = url('pages/entity-agents.php');
@@ -40,17 +49,56 @@ if ($fromGdri) {
 }
 
 $agentCanvasCss = __DIR__ . '/../assets/css/agent-flow-canvas.css';
+$programBlueprintCss = __DIR__ . '/../assets/css/program-blueprint.css';
 $agentCardsCss = __DIR__ . '/../assets/css/agent-cards.css';
+$agentRunCss = __DIR__ . '/../assets/css/agent-run.css';
 $extra_styles = [
-    url('assets/css/agent-flow-canvas.css') . '?v=' . (is_file($agentCanvasCss) ? filemtime($agentCanvasCss) : time()),
     url('assets/css/agent-cards.css') . '?v=' . (is_file($agentCardsCss) ? filemtime($agentCardsCss) : time()),
+    url('assets/css/agent-run.css') . '?v=' . (is_file($agentRunCss) ? filemtime($agentRunCss) : time()),
+    url('assets/css/agent-flow-canvas.css') . '?v=' . (is_file($agentCanvasCss) ? filemtime($agentCanvasCss) : time()),
+    url('assets/css/program-blueprint.css') . '?v=' . (is_file($programBlueprintCss) ? filemtime($programBlueprintCss) : time()),
 ];
 $agentCanvasJs = __DIR__ . '/../assets/js/agent-flow/agent-canvas.js';
+$vizNavFillJs = __DIR__ . '/../assets/js/agent-flow/viz-nav-fill.js';
+$vizNavListJs = __DIR__ . '/../assets/js/agent-flow/viz-nav-list.js';
+$vizNavPagesJs = __DIR__ . '/../assets/js/agent-flow/viz-nav-pages.js';
+$vizNavJs = __DIR__ . '/../assets/js/agent-flow/viz-nav.js';
 $fieldTypesJs = __DIR__ . '/../assets/js/collection-field-types.js';
+$programBlueprintJs = __DIR__ . '/../assets/js/agent-flow/program-blueprint-editor.js';
 $extra_scripts = [
     url('assets/js/collection-field-types.js') . '?v=' . (is_file($fieldTypesJs) ? filemtime($fieldTypesJs) : time()),
-    url('assets/js/agent-flow/agent-canvas.js') . '?v=' . (is_file($agentCanvasJs) ? filemtime($agentCanvasJs) : time())
+    url('assets/js/agent-flow/viz-nav-fill.js') . '?v=' . (is_file($vizNavFillJs) ? filemtime($vizNavFillJs) : time()),
+    url('assets/js/agent-flow/viz-nav-list.js') . '?v=' . (is_file($vizNavListJs) ? filemtime($vizNavListJs) : time()),
+    url('assets/js/agent-flow/viz-nav-pages.js') . '?v=' . (is_file($vizNavPagesJs) ? filemtime($vizNavPagesJs) : time()),
+    url('assets/js/agent-flow/viz-nav.js') . '?v=' . (is_file($vizNavJs) ? filemtime($vizNavJs) : time()),
 ];
+foreach (['program-blueprint-contracts.js', 'program-blueprint-mode.js', 'canvas-html.js', 'canvas-viz-block.js', 'canvas-viz-html.js', 'canvas-viz-contract.js', 'canvas-viz-projet.js', 'canvas-viz-ports.js', 'canvas-viz-vars.js', 'canvas-viz-theme.js', 'canvas-field-labels.js', 'canvas-graph-next.js', 'canvas-condition-cases.js', 'canvas-link-path.js', 'canvas-channel-kind.js', 'canvas-connectors-ids.js', 'canvas-mail-query.js', 'canvas-mail-read.js', 'canvas-facebook-labels.js', 'canvas-zoom.js'] as $agentFlowMod) {
+    $modPath = __DIR__ . '/../assets/js/agent-flow/' . $agentFlowMod;
+    $extra_scripts[] = url('assets/js/agent-flow/' . $agentFlowMod) . '?v=' . (is_file($modPath) ? filemtime($modPath) : time());
+}
+$extra_scripts[] = url('assets/js/agent-flow/program-blueprint-editor.js') . '?v=' . (is_file($programBlueprintJs) ? filemtime($programBlueprintJs) : time());
+$agentDeskBridgeJs = __DIR__ . '/../assets/js/agent-flow/agent-desk-bridge.js';
+$extra_scripts[] = url('assets/js/agent-flow/agent-desk-bridge.js') . '?v=' . (is_file($agentDeskBridgeJs) ? filemtime($agentDeskBridgeJs) : time());
+$canvasRunWatchJs = __DIR__ . '/../assets/js/agent-flow/canvas-run-watch.js';
+$extra_scripts[] = url('assets/js/agent-flow/canvas-run-watch.js') . '?v=' . (is_file($canvasRunWatchJs) ? filemtime($canvasRunWatchJs) : time());
+$canvasIaStreamJs = __DIR__ . '/../assets/js/agent-flow/canvas-ia-stream.js';
+$extra_scripts[] = url('assets/js/agent-flow/canvas-ia-stream.js') . '?v=' . (is_file($canvasIaStreamJs) ? filemtime($canvasIaStreamJs) : time());
+$canvasIaSentJs = __DIR__ . '/../assets/js/agent-flow/canvas-ia-sent.js';
+$extra_scripts[] = url('assets/js/agent-flow/canvas-ia-sent.js') . '?v=' . (is_file($canvasIaSentJs) ? filemtime($canvasIaSentJs) : time());
+$extra_scripts[] = url('assets/js/agent-flow/agent-canvas.js') . '?v=' . (is_file($agentCanvasJs) ? filemtime($agentCanvasJs) : time());
+$agentDeskSeedJs = __DIR__ . '/../assets/js/agent-flow/agent-desk-seed.js';
+$extra_scripts[] = url('assets/js/agent-flow/agent-desk-seed.js') . '?v=' . (is_file($agentDeskSeedJs) ? filemtime($agentDeskSeedJs) : time());
+
+if ($embedDesk) {
+    $GLOBALS['hide_admin_sidebar'] = true;
+    $GLOBALS['gdri_keep_workspace_mode'] = true;
+    $body_class = 'agent-desk-embed';
+    if ((string) ($_GET['pane'] ?? '') === 'canvas') {
+        $body_class .= ' agent-embed-canvas';
+    }
+    $embedCss = __DIR__ . '/../assets/css/agent-desk-embed.css';
+    $extra_styles[] = url('assets/css/agent-desk-embed.css') . '?v=' . (is_file($embedCss) ? filemtime($embedCss) : time());
+}
 
 require_once __DIR__ . '/../includes/header.php';
 ?>
@@ -58,11 +106,17 @@ require_once __DIR__ . '/../includes/header.php';
 <div class="agent-editor-app">
     <div class="agent-editor-toolbar">
         <div>
+            <?php if (!$embedDesk): ?>
             <a href="<?= htmlspecialchars($backUrl) ?>" class="btn-agent-ghost" style="text-decoration:none; display:inline-block; margin-bottom:6px;"><?= htmlspecialchars($backLabel) ?></a>
-            <h1><?= $flowId ? 'Éditer un agent' : 'Créer un agent' ?></h1>
-            <div class="sub">Canvas · Lancer = debug sur les blocs et les liens · Action = champs · IA = prompt</div>
+            <?php endif; ?>
+            <h1><?= htmlspecialchars($page_title) ?></h1>
+            <div class="sub">Canvas d’exécution · Action = quoi · Validation = comment / quand · Visualisation = où</div>
         </div>
         <div class="agent-editor-identity">
+            <select id="editorWorkspaceMode" class="form-control" style="max-width:190px; background:#111827; border-color:#1f2937; color:#e2e8f0;" title="Type d’éditeur">
+                <option value="agent"<?= $editorMode === 'agent' ? ' selected' : '' ?>>Agent exécutable</option>
+                <option value="program"<?= $editorMode === 'program' ? ' selected' : '' ?>>Blueprint programme</option>
+            </select>
             <img id="agentImagePreview" class="agent-thumb" alt="" style="display:none;">
             <input type="text" id="agentName" class="form-control" value="Nouvel agent" style="max-width:200px; background:#111827; border-color:#1f2937; color:#e2e8f0;">
             <input type="url" id="agentImageUrl" class="form-control" placeholder="URL image (app)" style="max-width:220px; background:#111827; border-color:#1f2937; color:#e2e8f0;">
@@ -74,7 +128,10 @@ require_once __DIR__ . '/../includes/header.php';
             <label style="font-size:0.85rem; color:#cbd5e1;"><input type="checkbox" id="agentEnabled" checked> Actif</label>
         </div>
         <div class="agent-editor-actions">
+            <div id="hookMenuHost" class="agent-hook-menu" style="display:none; margin-right:8px;"></div>
+            <button type="button" class="btn-agent-ghost" id="btnLivePreview" title="Aperçu de l’app à côté du canvas" aria-pressed="false">Aperçu</button>
             <button type="button" class="btn-agent-ghost" id="btnRunAgent">▶ Lancer</button>
+            <button type="button" class="btn-agent-ghost btn-agent-danger" id="btnStopRun" disabled title="Arrêter un run bloqué (boucle infinie ou trop longue). Les mails déjà partis ne sont pas rappelés.">⏹ Arrêter</button>
             <button type="button" class="btn-agent-ghost btn-agent-danger" id="btnClearRun" hidden title="Retirer le debug du dernier run sur le canvas">✕ Effacer le run</button>
             <button type="button" class="btn-agent" id="btnSaveAgent">💾 Enregistrer</button>
         </div>
@@ -92,7 +149,8 @@ require_once __DIR__ . '/../includes/header.php';
 
     <div class="agent-editor-tabs" id="agentEditorTabs" style="display:flex; gap:8px; padding:0 16px 12px; flex-wrap:wrap;">
         <button type="button" class="btn-agent agent-tab is-active" data-tab="canvas">Canvas</button>
-        <button type="button" class="btn-agent-ghost agent-tab" data-tab="design" id="tabDesign" style="display:none;">Design</button>
+        <span id="agentActionChoiceTabs" style="display:contents;"></span>
+        <button type="button" class="btn-agent-ghost agent-tab" data-tab="design" id="tabDesign" style="display:none;">Hook</button>
         <button type="button" class="btn-agent-ghost agent-tab" data-tab="app" id="tabApp">Configuration</button>
         <span id="agentChannelTabs" style="display:contents;"></span>
         <button type="button" class="btn-agent-ghost agent-tab" data-tab="facebook" id="tabFacebook" style="display:none;">Facebook</button>
@@ -108,11 +166,53 @@ require_once __DIR__ . '/../includes/header.php';
                 <button type="button" class="btn-agent-ghost" id="btnHookPalette" title="Configurer le bloc sous-agent (nom, image, hook)">Apparence du bloc</button>
             </div>
             <div id="agentPalette" class="agent-palette-list">Chargement…</div>
+            <div class="agent-palette-foot">
+                <button type="button" class="btn-agent" id="btnPaletteLaunchApp" disabled title="Ajoutez un déclencheur Ouverture (app)">Aperçu app</button>
+            </div>
         </aside>
 
         <div class="agent-canvas-wrap">
-            <div id="agentCanvas" class="agent-canvas"></div>
+            <div id="agentCanvasTabs" class="agent-canvas-tabs" hidden></div>
+            <div class="agent-canvas-scroll" id="agentCanvasScroll">
+                <div id="agentCanvas" class="agent-canvas"></div>
+            </div>
+            <div id="agentIaStream" class="agent-ia-stream" hidden>
+                <div class="agent-ia-stream-head">
+                    <strong>Raisonnement IA</strong>
+                    <span id="agentIaStreamMeta"></span>
+                    <button type="button" class="btn-agent-ghost" id="btnIaStreamClose" title="Fermer">✕</button>
+                </div>
+                <div id="agentIaStreamBody" class="agent-ia-stream-body">
+                  <section class="agent-ia-stream-block">
+                    <h4>Raisonnement</h4>
+                    <pre id="agentIaStreamThink">—</pre>
+                  </section>
+                  <section class="agent-ia-stream-block">
+                    <h4>Réponse</h4>
+                    <pre id="agentIaStreamAnswer">Connexion au modèle…</pre>
+                  </section>
+                </div>
+            </div>
         </div>
+
+        <aside class="agent-live-preview" id="agentLivePreview" hidden>
+            <div class="agent-live-preview-head">
+                <div class="agent-live-preview-title">
+                    <strong>Aperçu</strong>
+                    <span id="agentLivePreviewStatus" class="agent-live-preview-status">—</span>
+                </div>
+                <div class="agent-live-preview-actions">
+                    <button type="button" class="btn-agent-ghost" id="btnLivePreviewRefresh" title="Relancer l’aperçu">↻</button>
+                    <button type="button" class="btn-agent-ghost" id="btnLivePreviewTab" title="Ouvrir dans un onglet">↗</button>
+                    <button type="button" class="btn-agent-ghost" id="btnLivePreviewClose" title="Fermer l’aperçu">✕</button>
+                </div>
+            </div>
+            <div class="agent-live-preview-body" id="agentLivePreviewScroll">
+                <div class="agent-live-preview-zoom agent-run-viz" id="agentLivePreviewHost">
+                    <p class="agent-live-preview-empty">L’app s’affiche ici, à côté du canvas.</p>
+                </div>
+            </div>
+        </aside>
 
         <aside class="agent-config">
             <div id="agentConfig">
@@ -122,25 +222,36 @@ require_once __DIR__ . '/../includes/header.php';
     </div>
 
     <div id="panelDesign" class="agent-brick-config-panel" style="display:none; padding:16px; max-width:880px;">
-        <h2 style="margin:0 0 8px; color:#e2e8f0;">Design (hook onglet)</h2>
-        <p class="text-muted small" style="color:#94a3b8; margin:0 0 16px;">
-            Accroche de l’agent GDRI « Design page web ». L’agent lui-même est dans Agents IA.
+        <h2 id="hookTabTitle" style="margin:0 0 8px; color:#e2e8f0;">Configuration générale</h2>
+        <p id="hookTabLead" class="text-muted small" style="color:#94a3b8; margin:0 0 16px;">
+            Charte du site : palette, typo, boutons et champs. Partagée par toute l’app.
         </p>
-        <div id="vizDesignTabHost"></div>
+        <div id="vizDesignTabHost" class="agent-hook-fields"></div>
+    </div>
+
+    <div id="panelChoiceAction" class="agent-brick-config-panel" style="display:none; padding:16px; max-width:880px;">
+        <p class="empty" style="margin:0 0 8px; letter-spacing:.04em; text-transform:uppercase; color:#c4b5fd;">Onglet · type Action</p>
+        <h2 id="choiceActionTabTitle" style="margin:0 0 8px; color:#e2e8f0;">Choix</h2>
+        <p id="choiceActionTabLead" class="text-muted small" style="color:#94a3b8; margin:0 0 16px;">
+            Une source du flux, une valeur enregistrée comme un champ tapé. L’exécution ne relit pas la liste.
+        </p>
+        <div id="choiceActionTabHost"></div>
     </div>
 
     <div id="panelApp" class="agent-brick-config-panel" style="display:none; padding:16px; max-width:960px;">
         <h2 style="margin:0 0 8px; color:#e2e8f0;">Configuration</h2>
         <p class="text-muted small" style="color:#94a3b8; margin:0 0 20px;">
-            Identité de l’agent : le <strong style="color:#cbd5e1;">bloc</strong> (sous-agent dans un autre flux)
-            et, à part, l’<strong style="color:#cbd5e1;">App</strong> utilisateur.
+            Actions en mode <strong style="color:#cbd5e1;">Choix</strong> : une source du flux, une valeur enregistrée comme un champ tapé.
+            L’exécution ne recharge pas la liste. Tant que le choix n’est pas fait, un warning reste sur le bloc ou le sous-agent.
         </p>
+        <section id="hookParametresHost" class="agent-config-section" style="margin:0 0 28px; padding:14px; border:1px solid #1f2937; border-radius:10px; background:#0f172a;"></section>
+        <section id="hookConfigHost" class="agent-config-section" style="display:none; margin:0 0 28px; padding:14px; border:1px solid #1f2937; border-radius:10px; background:#0f172a;"></section>
 
         <section id="agentBlockSection" class="agent-config-section">
             <h3 style="margin:0 0 6px; color:#e2e8f0; font-size:1.05rem;">Agent — bloc sous-agent</h3>
             <p class="text-muted small" style="margin:0 0 16px; color:#94a3b8;">
-                Nom, image et hook du bloc quand cet agent est posé ailleurs.
-                Le hook n’est pas un bloc sur ce canvas : c’est l’accroche (palette, onglet, modal, app) et le design du bloc.
+                Identité du bloc et <strong style="color:#cbd5e1;">où</strong> il s’accroche chez le parent
+                quand cet agent est un sous-agent. Le parent ne rechoisit pas le quoi ni le comment.
             </p>
 
             <div class="agent-app-layout">
@@ -173,12 +284,17 @@ require_once __DIR__ . '/../includes/header.php';
                         <option value="output">Sortie</option>
                     </select>
 
-                    <label for="paletteHookSurface" style="display:block; margin:14px 0 4px; color:#cbd5e1; font-weight:600;">Hook</label>
+                    <label for="paletteHookSurface" style="display:block; margin:14px 0 4px; color:#cbd5e1; font-weight:600;">Où chez le parent (publication)</label>
                     <select id="paletteHookSurface" class="form-control" style="background:#111827; color:#e2e8f0; border-color:#1f2937; max-width:360px;">
-                        <option value="palette">Palette — bouton (nom + image)</option>
+                        <option value="palette" selected>Palette du parent</option>
+                        <option value="panel">Panneau droit du parent</option>
+                        <option value="config">Onglet Configuration du parent</option>
+                        <option value="tab">Onglet éditeur du parent</option>
+                        <option value="modal">Modal du parent</option>
+                        <option value="menu">Barre de menu du parent</option>
                     </select>
-                    <p id="paletteHookHint" class="text-muted small" style="margin:6px 0 0; color:#64748b;">
-                        Tu ne le vois pas dans ce flux : il s’applique au bloc une fois l’agent posé dans un autre canvas.
+                    <p id="paletteHookHint" class="text-muted small" style="margin:8px 0 0; color:#64748b;">
+                        Quand cet agent est inséré ailleurs, il s’accroche à ce lieu. Les valeurs déjà remplies ci-dessus sont lues au run.
                     </p>
 
                     <div style="margin-top:16px; display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
@@ -213,27 +329,26 @@ require_once __DIR__ . '/../includes/header.php';
         <section id="agentAppSection" class="agent-config-section" style="margin-top:32px; padding-top:24px; border-top:1px solid #1f2937;">
             <h3 style="margin:0 0 6px; color:#e2e8f0; font-size:1.05rem;">Application</h3>
             <p class="text-muted small" style="margin:0 0 16px; color:#94a3b8;">
-                Play + validation = run (sablier, flux, modal), pas une App.
-                Une App n’apparaît que si tu ajoutes plusieurs pages user.
+                Un déclencheur <strong>Ouverture (app)</strong> crée une app : bouton <strong>Lancer l’app</strong> sur la carte agent.
+                Pour qu’elle apparaisse dans Applications (Mon espace), publiez-la ici.
             </p>
 
             <div class="agent-app-layout">
                 <div class="agent-app-form">
-                    <label for="appPublish" style="display:block; margin:0 0 4px; color:#cbd5e1; font-weight:600;">Publier dans Applications</label>
-                    <select id="appPublish" class="form-control" style="background:#111827; color:#e2e8f0; border-color:#1f2937; max-width:360px;">
-                        <option value="auto">Auto — seulement si plusieurs pages</option>
-                        <option value="yes">Toujours (forcer une App)</option>
-                        <option value="no">Jamais</option>
-                    </select>
+                    <div id="appOpenRow" style="margin-bottom:14px;">
+                        <p id="appOpenHint" class="text-muted small" style="margin:0 0 8px; color:#94a3b8;"></p>
+                        <button type="button" class="btn-agent" id="btnPublishApp">Publier l’app dans Applications</button>
+                        <button type="button" class="btn-agent-ghost" id="btnUnpublishApp" style="display:none;margin-left:8px;">Retirer de la liste</button>
+                    </div>
                     <p id="appPublishHint" class="text-muted small" style="margin:6px 0 0; color:#64748b;"></p>
 
                     <div id="appButtonRow" style="margin-top:14px;">
-                        <label for="appButtonLabel" style="display:block; margin:0 0 4px; color:#cbd5e1; font-weight:600;">Libellé du bouton</label>
+                        <label for="appButtonLabel" style="display:block; margin:0 0 4px; color:#cbd5e1; font-weight:600;">Libellé du bouton Lancer</label>
                         <input type="text" id="appButtonLabel" class="form-control" maxlength="40"
                             style="background:#111827; color:#e2e8f0; border-color:#1f2937; max-width:280px;"
                             placeholder="Lancer">
                         <p class="text-muted small" style="margin:6px 0 0; color:#64748b;">
-                            Visible quand le déclencheur est en mode bouton. Enregistré avec l’agent.
+                            Bouton métier (déclencheur Bouton). Distinct de « Lancer l’app ».
                         </p>
                     </div>
                 </div>
@@ -248,6 +363,7 @@ require_once __DIR__ . '/../includes/header.php';
                             <div class="agent-card-meta" id="appPreviewMeta">Manuel · Actif</div>
                             <div class="agent-card-actions">
                                 <button type="button" class="btn btn-success btn-sm" id="appPreviewBtn" disabled>Lancer</button>
+                                <button type="button" class="btn btn-outline btn-sm" id="appPreviewOpen" disabled style="display:none;">Lancer l’app</button>
                             </div>
                         </div>
                     </article>
@@ -258,8 +374,8 @@ require_once __DIR__ . '/../includes/header.php';
             <section id="appPagesSection" style="margin-top:28px; padding-top:20px; border-top:1px solid #1f2937;">
                 <h3 style="margin:0 0 6px; color:#e2e8f0; font-size:1.05rem;">Pages de l’App</h3>
                 <p class="text-muted small" style="margin:0 0 14px; color:#94a3b8;">
-                    Crée des pages, édite-les, et insère la vue d’un bloc (Play, validation, données, run).
-                    Deux pages ou plus = une App.
+                    Pages user optionnelles (onglets, vues). L’app existe dès le déclencheur Ouverture ;
+                    la publication dans Applications se fait ci-dessus.
                 </p>
                 <div id="appPagesList"></div>
                 <button type="button" class="btn-agent" id="btnAppAddPage" style="margin-top:10px;">+ Page</button>
@@ -635,6 +751,8 @@ window.AGENT_FLOW_EDITOR = <?= json_encode([
     'apiBase' => rtrim(getApiBaseUrl(), '/'),
     'jwt' => getJWTToken(),
     'flowId' => $flowId ?: null,
+    'blueprintId' => $blueprintId ?: null,
+    'editorMode' => $editorMode,
     'entrepriseId' => $currentEntrepriseId ? (string) $currentEntrepriseId : null,
     'isGdriAdmin' => (bool) $isGdriAdmin,
     'backUrl' => $backUrl,

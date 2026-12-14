@@ -1,12 +1,15 @@
 /**
  * Marque une facture client comme payée ou non payée.
+ * Un passage à « payée » enregistre le solde restant comme règlement.
+ * Un passage à « non payée » efface les règlements enregistrés.
  */
 
 const fetchCommandeClientEntry = require('./fetchCommandeClientEntry');
 const resolveFactureById = require('../facturation/resolveFactureById');
 const resolveCommandeFactures = require('../facturation/resolveCommandeFactures');
-
-const COLLECTION = 'gderpi_commandes_client';
+const computeFactureSettlement = require('../facturation/computeFactureSettlement');
+const { normalizePaiement, normalizePaiements } = require('../facturation/normalizePaiement');
+const persistCommandeFactures = require('../facturation/persistCommandeFactures');
 
 async function setFacturePayee(db, entrepriseId, commandeClientId, payee, factureId = null) {
   const commande = await fetchCommandeClientEntry(db, entrepriseId, commandeClientId);
@@ -24,38 +27,35 @@ async function setFacturePayee(db, entrepriseId, commandeClientId, payee, factur
 
   const updatedFactures = factures.map((f) => {
     if (String(f.id) !== targetId) return f;
+    if (!isPayee) {
+      return { ...f, paiements: [], payee: false, payeeAt: null };
+    }
+    const settlement = computeFactureSettlement(f);
+    let paiements = normalizePaiements(f.paiements);
+    if (settlement.resteAPayerTtc > 0.009) {
+      const solde = normalizePaiement({
+        montantTtc: settlement.resteAPayerTtc,
+        mode: 'virement',
+        note: 'Solde',
+        date: now
+      });
+      if (solde) paiements = [...paiements, solde];
+    }
     return {
       ...f,
-      payee: isPayee,
-      payeeAt: isPayee ? now : null
+      paiements,
+      payee: true,
+      payeeAt: f.payeeAt || now
     };
   });
 
-  const last = updatedFactures[updatedFactures.length - 1];
-  const allPaid = updatedFactures.every((f) => f.payee);
-
-  await db.collection(COLLECTION).updateOne(
-    { entrepriseId: String(entrepriseId), commandeClientId: String(commandeClientId).trim() },
-    {
-      $set: {
-        factures: updatedFactures,
-        facturePayee: String(last.id) === targetId ? isPayee : commande.facturePayee,
-        facturePayeeAt: String(last.id) === targetId && isPayee ? now : commande.facturePayeeAt,
-        updatedAt: now
-      },
-      $push: {
-        historique: {
-          action: isPayee ? 'facture_payee' : 'facture_non_payee',
-          date: now,
-          factureNumero: target.numero,
-          factureId: targetId,
-          allPaid
-        }
-      }
-    }
-  );
-
-  return fetchCommandeClientEntry(db, entrepriseId, commandeClientId);
+  return persistCommandeFactures(db, entrepriseId, commande, updatedFactures, {
+    action: isPayee ? 'facture_payee' : 'facture_non_payee',
+    date: now,
+    factureNumero: target.numero,
+    factureId: targetId,
+    allPaid: updatedFactures.every((f) => f.payee)
+  });
 }
 
 module.exports = setFacturePayee;

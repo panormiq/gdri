@@ -72,7 +72,8 @@
   async function envoyerAchats(id) {
     if (!confirm(
       'Valider et envoyer les commandes fournisseur ?\n\n' +
-      'Un e-mail avec un lien de consultation et de téléchargement sera envoyé à chaque fournisseur (contact principal).\n\n' +
+      'Un e-mail avec un lien de consultation et de téléchargement sera envoyé à chaque fournisseur (contact principal).\n' +
+      'Les plans PDF et DWG des articles sont joints à ces e-mails.\n\n' +
       'Vérifiez d\'abord les fournisseurs, les e-mails et les lignes dans l\'onglet Achats.'
     )) return;
     try {
@@ -192,12 +193,12 @@
     if (!tbody) return;
 
     if (!commandes.length) {
-      tbody.innerHTML = '<tr><td colspan="11" class="text-muted">Aucune commande client. Créez-en une depuis un devis accepté, ou via « + Commande client ».</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="12" class="text-muted">Aucune commande client. Créez-en une depuis un devis accepté, ou via « + Commande client ».</td></tr>';
       return;
     }
 
     const wf = Wf();
-    const COL_SPAN = 11;
+    const COL_SPAN = 12;
     tbody.innerHTML = commandes.map((c) => {
       const id = c.commandeClientId || c.id;
       const devisLink = c.devisId && c.devisNumero
@@ -209,6 +210,7 @@
         ' class="' + esc((rowClass + highlight).trim()) + '">' +
         '<td><strong>' + esc(c.numero) + '</strong></td>' +
         '<td>' + esc(clientLabel(c.clientId)) + '</td>' +
+        (global.GderpiSuiviContact?.renderSuiviContactCell?.(c) || '<td>—</td>') +
         '<td>' + H().kindBadge(c) + '</td>' +
         '<td>' + esc(c.documentClient || '—') + '</td>' +
         '<td>' + esc(c.referenceClient || '—') + '</td>' +

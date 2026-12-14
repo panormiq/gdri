@@ -24,7 +24,10 @@ const ALIASES = {
   'mark-seen': 'mail.mark-seen',
   'mail.seen': 'mail.mark-seen',
   'mark-unseen': 'mail.mark-unseen',
-  'mail.unseen': 'mail.mark-unseen'
+  'mail.unseen': 'mail.mark-unseen',
+  'table.group-by': 'table.group',
+  'table.destinataires': 'table.unique-to',
+  'table.unique-destinataire': 'table.unique-to'
 };
 
 let cached = null;

@@ -37,6 +37,32 @@ function formatReportFrequency(rf = {}) {
   };
 }
 
+/**
+ * Un rapport vide n'est envoyé que si la case « même sans message » est
+ * explicitement cochée pour la fréquence, et que le skip global est off.
+ */
+function shouldSendEmptyReport(reportFrequency, frequency) {
+  const rf = reportFrequency && typeof reportFrequency === 'object' ? reportFrequency : {};
+  if (rf.skipReportIfNoNewMessages === true) return false;
+  if (frequency === 'daily') return rf.replyDailySendIfNoMessages === true;
+  if (frequency === 'weekly') return rf.replyWeeklySendIfNoMessages === true;
+  if (frequency === 'monthly') return rf.replyMonthlySendIfNoMessages === true;
+  return false;
+}
+
+/**
+ * Page et défaut sont lus séparément : un seul « non » suffit pour bloquer.
+ * Évite qu'une vieille config par page encore cochée ignore le décochage global.
+ */
+function configsAllowEmptyReport(pageReportFrequency, defaultReportFrequency, frequency) {
+  const hasPage = pageReportFrequency && typeof pageReportFrequency === 'object';
+  const hasDefault = defaultReportFrequency && typeof defaultReportFrequency === 'object';
+  const pageAllows = hasPage ? shouldSendEmptyReport(pageReportFrequency, frequency) : null;
+  const defaultAllows = hasDefault ? shouldSendEmptyReport(defaultReportFrequency, frequency) : null;
+  if (pageAllows === false || defaultAllows === false) return false;
+  return pageAllows === true || defaultAllows === true;
+}
+
 function buildConfigPayload(body = {}) {
   const rf = body.reportFrequency || {};
   const defaultEmailsRaw = body.defaultEmails || body.default_emails || [];
@@ -101,6 +127,40 @@ class FacebookAgentConfigService {
     return doc && doc.config ? doc.config : null;
   }
 
+  /**
+   * Config exacte (page ou défaut), sans bascule vers l'autre niveau.
+   */
+  async loadConfigExact(entrepriseId, pageId = null) {
+    if (!entrepriseId) return null;
+    const coll = this.database.getCollection(COLLECTION);
+    const eid = String(entrepriseId);
+    const pid = pageId != null && pageId !== '' ? String(pageId) : null;
+    let doc = null;
+    if (pid) {
+      doc = await coll.findOne({ entrepriseId: eid, pageId: pid });
+    } else {
+      doc = await coll.findOne({
+        entrepriseId: eid,
+        $or: [{ pageId: null }, { pageId: '' }, { pageId: { $exists: false } }]
+      });
+      if (!doc) {
+        doc = await coll.findOne({ entity_id: eid, $or: [{ pageId: null }, { pageId: '' }, { pageId: { $exists: false } }] });
+      }
+    }
+    return doc && doc.config ? doc.config : null;
+  }
+
+  async allowsEmptyReport(entrepriseId, pageId, frequency) {
+    const pid = pageId != null && pageId !== '' ? String(pageId) : null;
+    const pageConfig = pid ? await this.loadConfigExact(entrepriseId, pid) : null;
+    const defaultConfig = await this.loadConfigExact(entrepriseId, null);
+    return configsAllowEmptyReport(
+      pageConfig && pageConfig.reportFrequency,
+      defaultConfig && defaultConfig.reportFrequency,
+      frequency
+    );
+  }
+
   async getAgentConfigForApi(entrepriseId, pageId = null) {
     if (!entrepriseId) {
       return { ...EMPTY_AGENT_DATA };
@@ -147,6 +207,28 @@ class FacebookAgentConfigService {
       },
       { upsert: true }
     );
+
+    // « Toutes les pages » : aligner les flags d'envoi à vide sur les configs par page,
+    // sinon le cron continue d'utiliser une ancienne config page encore cochée.
+    if (!pageId) {
+      const rf = configToSave.reportFrequency || {};
+      await coll.updateMany(
+        {
+          entrepriseId: String(entrepriseId),
+          pageId: { $exists: true, $nin: [null, ''] }
+        },
+        {
+          $set: {
+            'config.reportFrequency.replyDailySendIfNoMessages': rf.replyDailySendIfNoMessages === true,
+            'config.reportFrequency.replyWeeklySendIfNoMessages': rf.replyWeeklySendIfNoMessages === true,
+            'config.reportFrequency.replyMonthlySendIfNoMessages': rf.replyMonthlySendIfNoMessages === true,
+            'config.reportFrequency.skipReportIfNoNewMessages': rf.skipReportIfNoNewMessages === true,
+            updated_at: new Date(),
+            updated_by: userId
+          }
+        }
+      );
+    }
   }
 }
 
@@ -155,5 +237,7 @@ module.exports = {
   docToApiData,
   EMPTY_AGENT_DATA,
   formatReportFrequency,
-  buildConfigPayload
+  buildConfigPayload,
+  shouldSendEmptyReport,
+  configsAllowEmptyReport
 };

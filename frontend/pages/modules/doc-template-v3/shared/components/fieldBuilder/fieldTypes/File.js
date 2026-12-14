@@ -40,7 +40,10 @@ export default class FileField {
   }
 
   detectIfImage() {
-    // Vérifier le label du champ
+    const display = String(this.field.display || '').toLowerCase();
+    if (display === 'image') return true;
+    const type = String(this.field.type || this.field.uiType || '').toLowerCase();
+    if (type === 'image') return true;
     const label = (this.field.label || '').toLowerCase();
     if (label.includes('image') || label === 'image') {
       return true;

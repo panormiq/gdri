@@ -18,7 +18,7 @@ $api_base_url = getApiBaseUrl();
 
 // Scripts JS à charger (chemins relatifs depuis le module)
 $extra_scripts = [
-    url('pages/modules/doc-template-v3/app/app.js') . '?v=tpl-loop-4'
+    url('pages/modules/doc-template-v3/app/app.js') . '?v=tpl-prospect-5'
 ];
 
 require_once '../../../includes/header.php';

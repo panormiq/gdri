@@ -1,6 +1,8 @@
 /**
  * Canvas agent-flow — infra workflow builder (mode agent uniquement).
  * Fichier : frontend/assets/js/agent-flow/agent-canvas.js
+ * GEL : ne plus ajouter de feature ici (règle .cursor/rules/agent-flow-file-size.mdc).
+ * Nouveau code → frontend/assets/js/agent-flow/<domaine>.js + script dans entity-agent-editor.php.
  */
 (function() {
   var cfg = window.AGENT_FLOW_EDITOR || {};
@@ -11,8 +13,18 @@
   var ENTREPRISE_ID = cfg.entrepriseId || null;
   var backUrl = cfg.backUrl || '#';
   var isGdriAdmin = !!cfg.isGdriAdmin;
+  var editorSpace = String(cfg.space || '').toLowerCase();
   var reviewPageUrl = cfg.reviewPageUrl || '';
   var runPageUrl = cfg.runPageUrl || '';
+  var Html = window.AgentFlowHtml;
+  var FieldLabels = window.AgentFlowFieldLabels;
+  var GraphNext = window.AgentFlowGraphNext;
+  var ConditionCases = window.AgentFlowConditionCases;
+  var LinkPath = window.AgentFlowLinkPath;
+  var ChannelKind = window.AgentFlowChannelKind;
+  var Connectors = window.AgentFlowConnectors;
+  var MailQuery = window.AgentFlowMailQuery;
+  var FbLabels = window.AgentFlowFacebookLabels;
 
   var DEFAULT_OPS = {
     trigger: null,
@@ -26,9 +38,16 @@
     output: 'output.emit'
   };
 
-  var FAMILY_ORDER = ['trigger', 'data', 'condition', 'loop', 'action', 'ia', 'visualization', 'validation', 'output'];
+  var FAMILY_ORDER = ['trigger', 'data', 'action', 'validation', 'visualization', 'ia', 'condition', 'loop', 'output'];
 
   var NODE_WIDTH = 180;
+  var NODE_HEIGHT = 56;
+  var SUBAGENT_MIN_W = 240;
+  var SUBAGENT_MIN_H = 160;
+  var SUBAGENT_DEFAULT_W = 380;
+  var SUBAGENT_DEFAULT_H = 240;
+  var SUBAGENT_FIT_PAD = 16;
+  var SUBAGENT_FIT_PAD_TOP = 40;
   var PORT_STEM = 18;
   var LOOP_U_GAP = 28;
   var LOOP_U_RADIUS = 10;
@@ -49,17 +68,27 @@
       zones: ['nav', 'data']
     },
     app: { publish: 'auto', buttonLabel: 'Lancer', pages: [] },
+    hooks: [],
     palette: { publish: false, iconEmoji: '🪝', parentFamily: 'action', hookSurface: 'palette', rowId: '', description: '' },
+    official: editorSpace === 'gdri',
     exports: {},
     bricks: [],
     bricksById: {},
     nodes: [],
     selectedNodeId: null,
+    selectedNodeIds: [],
+    nodeClipboard: null,
+    pasteOffset: 0,
+    undoStack: [],
+    redoStack: [],
+    activeTab: 'canvas',
     linking: null,
     paletteDragActive: false,
     suppressAutoConnectUntil: 0,
     paletteClickTimer: null,
-    activeTab: 'canvas',
+    canvasLane: 'both',
+    activeCanvasTab: 'main',
+    canvasTabs: [{ id: 'main', label: 'Principal', kind: 'main' }],
     analyseConfig: null,
     routeConfig: null,
     docReviewConfig: null,
@@ -74,7 +103,9 @@
     connectorTypes: [],
     connectorInstancesLoaded: false,
     dataContracts: null,
+    vizProjects: null,
     actionContracts: null,
+    outputContracts: null,
     zoneContracts: null,
     docCollections: [],
     docCollectionsLoaded: false,
@@ -86,6 +117,7 @@
     blockTemplateDetails: {},
     subAgentById: {},
     hookCatalog: null,
+    atelierPresets: [],
     paletteCatalog: [],
     paletteHookForm: false,
     entityLlms: [],
@@ -98,8 +130,18 @@
     portOrientByLink: {},
     runDebug: null,
     runPollTimer: null,
-    expertView: false
+    expertView: false,
+    livePreviewOpen: false,
+    livePreviewRunId: null,
+    livePreviewResumeToken: null,
+    livePreviewOwnedRun: false,
+    livePreviewTimer: null,
+    livePreviewFingerprint: '',
+    livePreviewRefreshing: false,
+    livePreviewPending: false,
+    livePreviewSeq: 0
   };
+  var LIVE_PREVIEW_STORE = 'gdri.agentCanvas.livePreview';
 
   var EXPERT_VIEW_KEY = 'gdri.agentCanvas.expertView';
 
@@ -159,28 +201,113 @@
     syncViewModeToggle();
   }
 
+  function currentCanvasLane() {
+    var lane = String(state.canvasLane || 'both').trim().toLowerCase();
+    if (lane === 'configurator' || lane === 'config' || lane === 'param') return 'parametre';
+    if (lane === 'execution' || lane === 'exec') return 'execution';
+    if (lane === 'parametre') return 'parametre';
+    return 'both';
+  }
+
+  function nodeLane(node) {
+    if (!node) return 'execution';
+    var lane = String(node.lane || '').trim().toLowerCase();
+    if (lane === 'parametre' || lane === 'configurator' || lane === 'config' || lane === 'param') return 'parametre';
+    if (lane === 'execution' || lane === 'exec') return 'execution';
+    var slug = String(node.slug || '').toLowerCase();
+    if (slug === 'declencher_import' || slug === 'liste_hooks_param' || slug === 'choix_parametre' || slug === 'sortie_parametre') {
+      return 'parametre';
+    }
+    if (slug === 'param_onglet' || slug === 'param_menu' || slug === 'viz_onglet' || slug === 'viz_menu'
+        || slug === 'declencher_config' || slug === 'quoi_afficher') {
+      return 'parametre';
+    }
+    return 'execution';
+  }
+
+  function visibleCanvasNodes() {
+    var tab = String(state.activeCanvasTab || 'main');
+    var list;
+    if (tab !== 'main') {
+      list = state.nodes.filter(function(n) {
+        return n && String(n.innerOf || '') === tab;
+      });
+    } else {
+      var expanded = {};
+      state.nodes.forEach(function(n) {
+        if (isInsertableAction(n) && n.config && n.config.innerExpanded) expanded[String(n.id)] = true;
+      });
+      list = state.nodes.filter(function(n) {
+        if (!n) return false;
+        var of = String(n.innerOf || '').trim();
+        if (!of) return true;
+        if (n.innerBorrowed) return !!expanded[of];
+        return true;
+      });
+    }
+    if (!isHookAgentCanvas()) return list;
+    var lane = currentCanvasLane();
+    if (lane === 'both') return list;
+    return list.filter(function(n) { return nodeLane(n) === lane; });
+  }
+
+  function setCanvasLane(lane) {
+    var next = String(lane || 'both').trim().toLowerCase();
+    if (next === 'configurator' || next === 'config' || next === 'param') next = 'parametre';
+    if (next !== 'execution' && next !== 'parametre' && next !== 'both') next = 'both';
+    state.canvasLane = next;
+    if (state.selectedNodeId && next !== 'both') {
+      var sel = state.nodes.find(function(n) { return n && n.id === state.selectedNodeId; });
+      if (!sel || nodeLane(sel) !== next) state.selectedNodeId = null;
+    }
+    render();
+  }
+
+  function syncCanvasLaneSwitch() {
+    var bar = document.getElementById('canvasLaneSwitch');
+    if (bar) {
+      bar.classList.remove('is-visible');
+      bar.style.display = 'none';
+    }
+    var hint = document.querySelector('.agent-palette-type-hint');
+    if (hint) hint.textContent = 'Clic ou glisser pour ajouter. Survol pour le détail.';
+  }
+
+  function initCanvasLaneSwitch() {
+    var wrap = document.querySelector('.agent-canvas-wrap');
+    if (!wrap) return;
+    var bar = document.getElementById('canvasLaneSwitch');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'canvasLaneSwitch';
+      bar.className = 'agent-canvas-lane-switch';
+      bar.setAttribute('role', 'group');
+      bar.setAttribute('aria-label', 'Flux du canvas');
+      wrap.appendChild(bar);
+      bar.addEventListener('click', function(e) {
+        var btn = e.target.closest('[data-canvas-lane]');
+        if (!btn) return;
+        setCanvasLane(btn.getAttribute('data-canvas-lane'));
+      });
+    }
+    bar.innerHTML = '';
+    if (state.canvasLane === 'parametre') state.canvasLane = 'execution';
+  }
+
   function headers() {
     return { 'Authorization': 'Bearer ' + JWT, 'Content-Type': 'application/json' };
   }
 
   function escapeHtml(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return Html.escapeHtml(value);
   }
 
   function parseJson(res) {
-    var ct = (res.headers.get('content-type') || '').toLowerCase();
-    if (ct.indexOf('application/json') === -1) {
-      return res.text().then(function() { throw new Error('Réponse non-JSON (' + res.status + ')'); });
-    }
-    return res.json();
+    return Html.parseJson(res);
   }
 
   function createId() {
-    return 'node-' + Math.random().toString(36).slice(2, 9);
+    return Html.createId();
   }
 
   function getBrick(brickId) {
@@ -188,34 +315,35 @@
   }
 
   function isConditionNode(node) {
-    return !!(node && (node.brickId === 'condition' || node.brickId === 'logic-if'));
+    return ConditionCases.isConditionNode(node);
   }
 
   function isLoopNode(node) {
-    return !!(node && node.brickId === 'loop');
+    return ConditionCases.isLoopNode(node);
   }
 
   function isFalsePort(port) {
-    return port === 'false' || port === 'done';
+    return ConditionCases.isFalsePort(port);
   }
 
   function isCasePort(port) {
-    var p = String(port || '');
-    return p === 'default' || p.indexOf('case:') === 0;
+    return ConditionCases.isCasePort(port);
+  }
+
+  function isVizOpPort(port) {
+    return ConditionCases.isVizOpPort(port);
   }
 
   function isCaseCondition(node) {
-    var m = String((node && node.config && node.config.mode) || 'if').toLowerCase();
-    return m === 'case' || m === 'switch' || m === 'cas';
+    return ConditionCases.isCaseCondition(node);
   }
 
   function isCollectionCaseSource(node) {
-    return isCaseCondition(node) && String((node && node.config && node.config.caseSource) || 'manual') === 'collection';
+    return ConditionCases.isCollectionCaseSource(node);
   }
 
   function conditionCaseCollectionId(node) {
-    if (!node || !node.config) return '';
-    return String(node.config.caseCollectionId || '').trim();
+    return ConditionCases.conditionCaseCollectionId(node);
   }
 
   function nodeBoundCollectionId(n) {
@@ -266,78 +394,70 @@
   }
 
   function newCaseId() {
-    return 'c' + Math.random().toString(36).slice(2, 8);
+    return ConditionCases.newCaseId();
   }
 
   function normalizeConditionCases(raw) {
-    var list = Array.isArray(raw) ? raw : [];
-    var out = [];
-    var seen = {};
-    list.forEach(function(item, i) {
-      if (item == null) return;
-      var id;
-      var value;
-      var label;
-      var rowId = '';
-      if (typeof item !== 'object') {
-        value = String(item);
-        id = newCaseId();
-        label = value;
-      } else {
-        id = String(item.id || '').trim() || newCaseId();
-        value = item.value != null ? String(item.value) : '';
-        label = String(item.label || '').trim();
-        rowId = String(item.rowId || '').trim();
-      }
-      if (seen[id]) id = newCaseId();
-      seen[id] = true;
-      out.push({ id: id, value: value, label: label || value || ('Cas ' + (i + 1)), rowId: rowId });
-    });
-    return out;
+    return ConditionCases.normalizeConditionCases(raw);
   }
 
   function ensureConditionCases(node) {
-    if (!node || !isConditionNode(node)) return [];
-    if (!node.config || typeof node.config !== 'object') node.config = {};
-    var cases = normalizeConditionCases(node.config.cases);
-    if (!isCollectionCaseSource(node) && cases.length < 2) {
-      while (cases.length < 2) {
-        cases.push({ id: newCaseId(), value: '', label: '', rowId: '' });
-      }
-    }
-    node.config.cases = cases;
-    if (!node.config.caseOp) node.config.caseOp = 'eq';
-    return cases;
+    return ConditionCases.ensureConditionCases(node);
   }
 
   function casePortLabel(c) {
-    var s = String((c && (c.label || c.value)) || '').trim() || 'Cas';
-    if (s.length > 14) s = s.slice(0, 13) + '…';
-    return s;
+    return ConditionCases.casePortLabel(c);
   }
 
   function collectionUpdatedMs(col) {
-    if (!col || !col.updatedAt) return 0;
-    var t = Date.parse(col.updatedAt);
-    return Number.isFinite(t) ? t : 0;
+    return ConditionCases.collectionUpdatedMs(col);
   }
 
   function collectionRevisionOf(col) {
-    if (!col || col.dataRevision == null || col.dataRevision === '') return null;
-    var n = Number(col.dataRevision);
-    return Number.isFinite(n) ? n : null;
+    return ConditionCases.collectionRevisionOf(col);
   }
 
   function collectionVersionOf(col) {
-    return String((col && col.version) || '').trim();
+    return ConditionCases.collectionVersionOf(col);
   }
 
   function findDocCollection(id) {
     var want = String(id || '').trim();
     if (!want) return null;
-    return (state.docCollections || []).filter(function(c) {
-      return collectionKeyOf(c) === want;
-    })[0] || null;
+    var list = state.docCollections || [];
+    return list.filter(function(c) { return collectionKeyOf(c) === want; })[0]
+      || list.filter(function(c) { return String(c.slug || '') === want; })[0]
+      || null;
+  }
+
+  function matchDocCollectionForNode(node) {
+    if (!node || !node.config) return null;
+    var id = linkedCollectionId(node);
+    var slug = String(node.config.collectionNamespace || '').trim();
+    var name = String(node.config.modelName || '').trim();
+    var list = state.docCollections || [];
+    var hit = id ? findDocCollection(id) : null;
+    if (!hit && slug) {
+      hit = list.filter(function(c) { return String(c.slug || '') === slug; })[0] || null;
+    }
+    if (!hit && name) {
+      var named = list.filter(function(c) { return String(c.name || '') === name; });
+      if (named.length === 1) hit = named[0];
+    }
+    if (!hit && node.config.schemaSlug) {
+      hit = list.filter(isSchemaCatalogCollection)[0] || null;
+    }
+    return hit;
+  }
+
+  function bindNodeToDocCollection(node, col) {
+    if (!node || !col) return '';
+    if (!node.config) node.config = {};
+    var realId = collectionKeyOf(col);
+    if (realId) node.config.collectionId = realId;
+    if (col.slug) node.config.collectionNamespace = String(col.slug);
+    if (col.name) node.config.modelName = String(col.name);
+    return realId;
   }
 
   function isConditionCollectionStale(node) {
@@ -364,64 +484,23 @@
   }
 
   function pickCaseValueKey(node, fields) {
-    var keys = (fields || []).map(function(f) { return f.key; }).filter(Boolean);
-    var preferred = String((node && node.config && node.config.caseValueKey) || '').trim();
-    if (preferred && keys.indexOf(preferred) !== -1) return preferred;
-    var order = ['name', 'intention', 'slug', 'id', 'label'];
-    for (var i = 0; i < order.length; i++) {
-      if (keys.indexOf(order[i]) !== -1) return order[i];
-    }
-    return keys[0] || 'name';
+    return ConditionCases.pickCaseValueKey(node, fields);
   }
 
   function pickCaseLabelKey(node, fields, valueKey) {
-    var keys = (fields || []).map(function(f) { return f.key; }).filter(Boolean);
-    var preferred = String((node && node.config && node.config.caseLabelKey) || '').trim();
-    if (preferred && keys.indexOf(preferred) !== -1) return preferred;
-    if (keys.indexOf('label') !== -1) return 'label';
-    if (keys.indexOf('name') !== -1) return 'name';
-    return valueKey || keys[0] || 'name';
+    return ConditionCases.pickCaseLabelKey(node, fields, valueKey);
   }
 
   function rowCaseText(row, key) {
-    if (!row) return '';
-    if (key && row[key] != null && String(row[key]).trim()) return String(row[key]).trim();
-    return '';
+    return ConditionCases.rowCaseText(row, key);
   }
 
   function casesFromCollectionRows(rows, valueKey, labelKey, prev) {
-    var prevList = normalizeConditionCases(prev);
-    var byRow = {};
-    var byVal = {};
-    prevList.forEach(function(c) {
-      if (c.rowId) byRow[c.rowId] = c;
-      byVal[String(c.value).toLowerCase()] = c;
-    });
-    var used = {};
-    var out = [];
-    (rows || []).forEach(function(row) {
-      var value = rowCaseText(row, valueKey) || rowCaseText(row, 'name') || rowCaseText(row, 'intention');
-      if (!value) return;
-      var label = rowCaseText(row, labelKey) || value;
-      var rowId = String((row && (row.id || row._id)) || '').trim();
-      var prevCase = (rowId && byRow[rowId]) || byVal[value.toLowerCase()];
-      var id = (prevCase && prevCase.id && !used[prevCase.id]) ? prevCase.id : ('r' + (rowId ? String(rowId).slice(-8) : newCaseId()));
-      if (used[id]) id = newCaseId();
-      used[id] = true;
-      out.push({ id: id, value: value, label: label, rowId: rowId });
-    });
-    return out;
+    return ConditionCases.casesFromCollectionRows(rows, valueKey, labelKey, prev);
   }
 
   function pruneMissingCasePorts(node, cases) {
-    var keep = { default: true };
-    (cases || []).forEach(function(c) { keep['case:' + c.id] = true; });
-    var map = nodeNextPortMap(node);
-    Object.keys(map).forEach(function(p) {
-      if (p.indexOf('case:') === 0 && !keep[p]) delete map[p];
-    });
-    node.nextPortIds = map;
-    syncNextAliases(node);
+    return ConditionCases.pruneMissingCasePorts(node, cases);
   }
 
   function caseRowsFromCollection(model) {
@@ -537,25 +616,15 @@
   }
 
   function conditionPortLabel(node, portId) {
-    var port = String(portId || '');
-    if (port === 'true') return 'Vrai';
-    if (port === 'false') return 'Faux';
-    if (port === 'default') return 'Défaut';
-    if (port.indexOf('case:') === 0) {
-      var cid = port.slice(5);
-      var found = normalizeConditionCases(node && node.config && node.config.cases).filter(function(c) {
-        return c.id === cid;
-      })[0];
-      return found ? casePortLabel(found) : 'Cas';
-    }
-    return '';
+    return ConditionCases.conditionPortLabel(node, portId);
   }
 
   function namedInputPorts(node) {
-    if (isLoopNode(node)) {
-      return [{ id: 'return', label: 'Retour', css: 'return', side: 'bottom-right' }];
+    if (window.AgentFlowVizPorts) {
+      var flowIns = window.AgentFlowVizPorts.inputPorts(node);
+      if (flowIns) return flowIns;
     }
-    return null;
+    return ConditionCases.namedInputPorts(node);
   }
 
   function namedPortHtml(p, dir, opts) {
@@ -564,7 +633,9 @@
     var extra = ' agent-node-port--' + (side === 'bottom-left' ? 'loop-body' : (side === 'bottom-right' ? 'loop-return' : side));
     var inline = !!(opts && opts.inline);
     var hideCap = !!(opts && opts.hideCaption);
-    var style = (!inline && p.top != null) ? (' style="top:' + p.top + '%;transform:translateY(-50%);"') : '';
+    var style = '';
+    if (!inline && p.topPx != null) style = ' style="top:' + p.topPx + 'px;"';
+    else if (!inline && p.top != null) style = ' style="top:' + p.top + '%;"';
     return '<button type="button" class="agent-node-port agent-node-port-named agent-node-port--'
       + dir + extra + (inline ? ' is-inline' : '') + '" data-port="' + dataPort + '" data-port-id="' + escapeHtml(p.id)
       + '" title="' + escapeHtml(p.label) + '"' + style + '>'
@@ -620,6 +691,10 @@
   }
 
   function namedOutputPorts(node) {
+    if (window.AgentFlowVizPorts) {
+      var flowOuts = window.AgentFlowVizPorts.outputPorts(node);
+      if (flowOuts) return flowOuts;
+    }
     if (isConditionNode(node) && isCaseCondition(node)) {
       var cases = isCollectionCaseSource(node)
         ? normalizeConditionCases(node.config && node.config.cases)
@@ -655,78 +730,47 @@
         { id: 'body', label: 'Répéter', css: 'body', side: 'bottom-left' }
       ];
     }
+    if (node && node.brickId === 'visualization' && isCollectionVizTemplate(String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || ''))) {
+      return [
+        { id: 'main', label: 'Suite', css: 'main', side: 'right', top: 18 },
+        { id: 'create', label: 'Créer', css: 'create', side: 'right', top: 40 },
+        { id: 'save', label: 'Modifier', css: 'save', side: 'right', top: 62 },
+        { id: 'delete', label: 'Supprimer', css: 'delete', side: 'right', top: 84 }
+      ];
+    }
     return null;
   }
 
   function asIdList(primaryArray, legacySingle) {
-    var out = [];
-    var seen = {};
-    function push(id) {
-      var s = id == null ? '' : String(id).trim();
-      if (!s || seen[s]) return;
-      seen[s] = true;
-      out.push(s);
-    }
-    if (Array.isArray(primaryArray)) primaryArray.forEach(push);
-    push(legacySingle);
-    return out;
+    return Html.asIdList(primaryArray, legacySingle);
   }
 
   function nodeNextIds(node) {
-    return node ? asIdList(node.nextIds, node.nextId) : [];
+    return GraphNext.nodeNextIds(node);
   }
 
   function nodeNextFalseIds(node) {
-    return node ? asIdList(node.nextFalseIds, node.nextFalseId) : [];
+    return GraphNext.nodeNextFalseIds(node);
   }
 
   function nodeNextPortMap(node) {
-    if (!node || !node.nextPortIds || typeof node.nextPortIds !== 'object' || Array.isArray(node.nextPortIds)) {
-      return {};
-    }
-    var out = {};
-    Object.keys(node.nextPortIds).forEach(function(port) {
-      var ids = asIdList(node.nextPortIds[port], null);
-      if (ids.length) out[port] = ids;
-    });
-    return out;
+    return GraphNext.nodeNextPortMap(node);
   }
 
   function nodeNextPortIds(node, port) {
-    if (!port) return [];
-    return asIdList(nodeNextPortMap(node)[port], null);
+    return GraphNext.nodeNextPortIds(node, port);
   }
 
   function allOutgoingIds(node) {
-    var seen = {};
-    var out = [];
-    function push(id) {
-      var s = id == null ? '' : String(id).trim();
-      if (!s || seen[s]) return;
-      seen[s] = true;
-      out.push(s);
-    }
-    nodeNextIds(node).forEach(push);
-    nodeNextFalseIds(node).forEach(push);
-    var map = nodeNextPortMap(node);
-    Object.keys(map).forEach(function(port) { map[port].forEach(push); });
-    return out;
+    return GraphNext.allOutgoingIds(node);
   }
 
   function syncNextAliases(node) {
-    if (!node) return node;
-    var ids = asIdList(node.nextIds, null);
-    var falses = asIdList(node.nextFalseIds, null);
-    node.nextIds = ids;
-    node.nextFalseIds = falses;
-    node.nextId = ids[0] || null;
-    node.nextFalseId = falses[0] || null;
-    node.nextPortIds = nodeNextPortMap(node);
-    return node;
+    return GraphNext.syncNextAliases(node);
   }
 
   function nodeTargetsId(node, targetId) {
-    return allOutgoingIds(node).indexOf(targetId) !== -1;
+    return GraphNext.nodeTargetsId(node, targetId);
   }
 
   function getIncomingNodes(targetId) {
@@ -766,7 +810,9 @@
   }
 
   function addNodeFromBrick(brick, x, y, opts) {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return null;
     opts = opts || {};
+    if (!opts.silent) pushCanvasUndo();
     var prevSelected = state.selectedNodeId;
     var node = {
       id: createId(),
@@ -789,13 +835,24 @@
         node.config[key] = opts.config[key];
       });
     }
-    if (brick.id === 'validation' || brick.id === 'human-doc-review') {
+    if (!isMainCanvasTab()) {
+      node.innerOf = String(state.activeCanvasTab);
+      var env = state.nodes.find(function(n) { return n && String(n.id) === String(node.innerOf); });
+      if (env && String((env.config && env.config.subFlowId) || '').trim()) {
+        node.innerBorrowed = true;
+      }
+    }
+    if (isHookAgentCanvas()) {
+      var lane = currentCanvasLane();
+      node.lane = (lane === 'both') ? 'execution' : lane;
+    }
+    if (brick.id === 'human-doc-review') {
       if (!node.config.subTemplateId) node.config.subTemplateId = 'agent-design-page-web';
     }
     state.nodes.push(node);
     if (opts.slug) node.slug = uniqueNodeSlug(opts.slug, node.id);
     ensureNodeSlug(node);
-    if (!opts.silent && !state.selectedNodeId) state.selectedNodeId = node.id;
+    if (!opts.silent && !state.selectedNodeId) selectOnlyNode(node.id);
     var dataProv = String((node.config && node.config.provider) || '').toLowerCase();
     if (brick.id === 'data' && dataProv !== 'flow' && dataProv !== 'flux'
         && !String((node.config && (node.config.collectionNamespace || node.config.presetId)) || '').trim()) {
@@ -803,28 +860,35 @@
     }
     if (brick.id === 'loop') syncLoopDefaults(node);
     if (!opts.silent) {
-      if (brick.id === 'visualization') {
-        if (prevSelected && prevSelected !== node.id) {
-          var srcViz = state.nodes.find(function(n) { return n.id === prevSelected; });
-          if (srcViz && vizCanAttachFrom(srcViz)) connectNodes(prevSelected, node.id);
-        }
+        if (brick.id === 'visualization') {
+          if (prevSelected && prevSelected !== node.id) {
+            var srcViz = state.nodes.find(function(n) { return n.id === prevSelected; });
+            if (srcViz && nodeLane(srcViz) === nodeLane(node) && vizCanAttachFrom(srcViz)) {
+              connectNodes(prevSelected, node.id);
+            }
+          }
         suggestVizFields(node);
         syncVizRole(node);
-        state.selectedNodeId = node.id;
+        selectOnlyNode(node.id);
       }
       render();
-      if (brick.id === 'validation' || brick.id === 'human-doc-review') {
+      if (brick.id === 'human-doc-review') {
         importOfficialSubAgent(node);
       }
       if (brick.id === 'visualization') {
         refreshHookListForBlock(node, 'import');
       }
     }
+    if (isMainCanvasTab()) syncAllEnvelopeMembership();
     return node;
   }
 
   function paletteChildKey(child) {
     if (!child) return '';
+    var place = String(child.place || '').trim().toLowerCase();
+    if (place === 'kind' || place === 'action-kind') {
+      return String(child.id || child.actionId || child.name || '').trim().toLowerCase();
+    }
     return String(child.templateId || child.flowId || child.place || child.id || child.name || '')
       .trim()
       .toLowerCase();
@@ -832,9 +896,11 @@
 
   function catalogRowToShortcut(row, brick) {
     if (!row) return null;
+    var flowId = String(row.flowId || '').trim();
+    if (!flowId) return null;
     var name = String(row.name || row.label || '').trim();
-    if (!name && !row.templateId && !row.flowId) return null;
-    var id = String(row.id || row.templateId || row.flowId || name).trim();
+    if (!name && !row.templateId && !flowId) return null;
+    var id = String(row.id || row.templateId || flowId || name).trim();
     return {
       id: id,
       name: name || id,
@@ -844,11 +910,27 @@
         || ('Sous-action « ' + (name || id) + ' » — boîte noire, flux interne à part.'),
       place: 'insertable',
       templateId: String(row.templateId || '').trim(),
-      flowId: String(row.flowId || '').trim(),
+      flowId: flowId,
       parentFamily: String(row.parentFamily || (brick && (brick.family || brick.id)) || 'action').trim(),
       color: String(row.color || '').trim(),
       hookSurface: String(row.hookSurface || 'palette').trim() || 'palette'
     };
+  }
+
+  function isRetiredActionPaletteChild(child) {
+    var id = String((child && (child.id || child.name)) || '').trim().toLowerCase();
+    var actionId = normalizeClientActionId((child && child.actionId) || '');
+    var place = String((child && child.place) || '').trim().toLowerCase();
+    if (place === 'insertable' || place === 'hook') return false;
+    return id === 'mapper' || id === 'grouper' || id === 'destinataires'
+      || actionId === 'ia.compose' || actionId === 'table.group' || actionId === 'table.unique-to';
+  }
+
+  function isHardcodedInsertableChild(child) {
+    var place = String((child && child.place) || '').trim().toLowerCase();
+    var tid = String((child && child.templateId) || '').trim();
+    var fid = String((child && child.flowId) || '').trim();
+    return place === 'insertable' || place === 'hook' || !!tid || !!fid;
   }
 
   function paletteChildrenOf(brick) {
@@ -857,18 +939,9 @@
     var fromBrick = brick && brick.palette && Array.isArray(brick.palette.children)
       ? brick.palette.children
       : [];
-    if (!fromBrick.length && brick && brick.id === 'action') {
-      fromBrick = [{
-        id: 'hook',
-        name: 'Hook',
-        iconEmoji: '🪝',
-        description: 'Chaîne éditeur (choix du hook) reliée à la chaîne exécution (ajouter le hook au flux).',
-        place: 'insertable',
-        templateId: 'agent-hook',
-        hookSurface: 'palette'
-      }];
-    }
     fromBrick.forEach(function(child) {
+      if (isRetiredActionPaletteChild(child)) return;
+      if (isHardcodedInsertableChild(child)) return;
       var key = paletteChildKey(child);
       if (key) byKey[key] = child;
     });
@@ -876,20 +949,76 @@
       var parent = String((row && row.parentFamily) || 'action').trim();
       if (parent !== family && parent !== (brick && brick.id)) return;
       var shortcut = catalogRowToShortcut(row, brick);
-      if (!shortcut) return;
+      if (!shortcut || isRetiredActionPaletteChild(shortcut)) return;
       var key = paletteChildKey(shortcut);
       if (key) byKey[key] = shortcut;
     });
     return Object.keys(byKey).map(function(k) { return byKey[k]; });
   }
 
+  function localSubagentShortcut() {
+    return {
+      id: 'local-subagent',
+      name: 'Sous-agent',
+      place: 'insertable',
+      iconEmoji: '📦',
+      description: 'Cadre local. Posez-le sur le flux et redimensionnez-le pour englober les briques traversées.'
+    };
+  }
+
+  function findPaletteShortcut(parent, shortcutId) {
+    var want = String(shortcutId || '').trim();
+    if (want === 'local-subagent') return localSubagentShortcut();
+    return paletteChildrenOf(parent).filter(function(c) { return c && String(c.id) === want; })[0] || null;
+  }
+
   function placePaletteShortcut(shortcut, x, y) {
-    var place = String((shortcut && (shortcut.place || shortcut.id)) || '');
+    var place = String((shortcut && (shortcut.place || shortcut.id)) || '').toLowerCase();
+    var actionId = String((shortcut && shortcut.actionId) || '').trim();
+    if (place === 'kind' || place === 'action-kind' || (actionId && place !== 'insertable' && place !== 'hook'
+        && !(shortcut && (shortcut.templateId || shortcut.flowId)))) {
+      return placeActionKind(shortcut, x, y);
+    }
     if (place === 'hook' || place === 'insertable' || (shortcut && (shortcut.templateId || shortcut.flowId))) {
       return placeInsertableBlock(shortcut, x, y);
     }
     var brick = getBrick((shortcut && shortcut.brickId) || 'action');
     return brick ? addNodeFromBrick(brick, x, y) : null;
+  }
+
+  function placeActionKind(shortcut, x, y) {
+    var brick = getBrick((shortcut && shortcut.brickId) || (shortcut && shortcut.parentFamily) || 'action')
+      || getBrick('action');
+    if (!brick) return null;
+    var actionId = normalizeClientActionId((shortcut && shortcut.actionId) || 'ia.compose') || 'ia.compose';
+    var name = String((shortcut && shortcut.name) || '').trim() || defaultNodeName(brick);
+    var slugHint = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'action';
+    var cfg = {
+      actionId: actionId,
+      operation: actionId
+    };
+    if (actionId.indexOf('ia.') === 0) {
+      cfg.writeMode = 'merge';
+      cfg.variables = [];
+      cfg.values = {};
+      cfg.mappedOutputIds = [];
+      cfg.outputMaps = {};
+      cfg.activeComposeTab = 'fields';
+    } else {
+      cfg.kind = 'function';
+    }
+    if (actionId === 'table.group' || actionId === 'table.unique-to') {
+      cfg.field = 'intention';
+    }
+    var node = addNodeFromBrick(brick, x, y, {
+      silent: true,
+      name: name,
+      slug: slugHint,
+      config: cfg
+    });
+    selectOnlyNode(node.id);
+    render();
+    return node;
   }
 
   function isHookShortcut(shortcut) {
@@ -907,23 +1036,38 @@
     var name = String((shortcut && shortcut.name) || 'Sous-action').trim() || 'Sous-action';
     var slugHint = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'sous_action';
     var hookBlock = isHookShortcut(shortcut);
+    var hung = String((shortcut && shortcut.hookSurface) || '').trim();
+    if (hung === 'palette') hung = '';
+    var localBlank = String((shortcut && shortcut.id) || '') === 'local-subagent'
+      || (!String((shortcut && shortcut.flowId) || '').trim() && !String((shortcut && shortcut.templateId) || '').trim()
+        && String((shortcut && shortcut.place) || '') === 'insertable');
     var node = addNodeFromBrick(brick, x, y, {
       silent: true,
-      name: name,
-      slug: slugHint,
+      name: localBlank ? 'Sous-agent' : name,
+      slug: localBlank ? 'sous_agent' : slugHint,
       config: {
         insertable: true,
+        innerKind: localBlank ? 'through' : '',
+        innerComment: '',
+        innerExpanded: true,
+        innerW: localBlank ? SUBAGENT_DEFAULT_W : undefined,
+        innerH: localBlank ? SUBAGENT_DEFAULT_H : undefined,
+        iconEmoji: localBlank ? '📦' : '',
+        logoUrl: '',
+        parentFamily: localBlank ? 'action' : '',
         subTemplateId: String((shortcut && shortcut.templateId) || '').trim(),
         subFlowId: String((shortcut && shortcut.flowId) || '').trim(),
-        paletteId: String((shortcut && shortcut.id) || '').trim(),
-        hookSurface: '',
+        paletteId: localBlank ? '' : String((shortcut && shortcut.id) || '').trim(),
+        hookSurface: localBlank ? (hung || 'palette') : hung,
         exportName: hookBlock ? 'hook' : '',
         actionId: 'ia.compose',
         operation: 'ia.compose'
       }
     });
-    state.selectedNodeId = node.id;
+    selectOnlyNode(node.id);
+    if (localBlank) syncEnvelopeMembership(node);
     render();
+    if (localBlank) return node;
     if (node.config.subTemplateId && !node.config.subFlowId) {
       importOfficialSubAgent(node);
     }
@@ -939,7 +1083,7 @@
     if (brick.id === 'output') return 'Sortie';
     if (brick.id === 'condition') return 'Condition';
     if (brick.id === 'loop') return 'Boucle';
-    if (brick.id === 'validation') return 'Sous-agent';
+    if (brick.id === 'validation') return 'Validation';
     if (brick.id === 'visualization') return 'Visualisation';
     if (brick.id === 'trigger') return 'Déclencher';
     return brick.name || brick.id || 'Bloc';
@@ -964,12 +1108,7 @@
   }
 
   function slugifyNodeName(raw, fallback) {
-    var s = String(raw || '');
-    try {
-      s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    } catch (err) { /* ignore */ }
-    s = s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
-    return s || fallback || 'bloc';
+    return Html.slugifyNodeName(raw, fallback);
   }
 
   function uniqueNodeSlug(base, nodeId) {
@@ -1098,7 +1237,7 @@
 
   function defaultConfigForBrick(brick) {
     if (brick.id === 'trigger') {
-      return { mode: 'button', preset: 'daily', hour: 8, minute: 0, webhookInstanceId: '', blockOnSelect: true, blockOnImport: true };
+      return { mode: 'button', buttonTarget: '', openScope: 'app', openTarget: '', preset: 'daily', hour: 8, minute: 0, webhookInstanceId: '', blockOnSelect: true, blockOnImport: true };
     }
     if (brick.id === 'data') {
       return {
@@ -1114,7 +1253,10 @@
         modelRows: [],
         collectionId: '',
         collectionNamespace: '',
-        referenceFields: []
+        referenceFields: [],
+        readMode: 'all',
+        matchField: '',
+        matchValue: ''
       };
     }
     if (brick.id === 'condition') {
@@ -1133,8 +1275,10 @@
         activeZone: '',
         copyFrom: '',
         mappedOutputIds: [],
+        mappedVizIds: [],
         outputMaps: {},
-        activeComposeTab: 'fields'
+        activeComposeTab: 'fields',
+        choice: { mode: 'manual', sourceId: '', sourceSlug: '', valueKey: 'id', labelKey: 'label', place: 'panel', expose: true, value: '', label: '' }
       };
     }
     if (brick.id === 'ia') {
@@ -1142,19 +1286,24 @@
     }
     if (brick.id === 'validation') {
       return {
-        title: 'Sous-agent',
-        subTemplateId: 'agent-design-page-web',
+        title: 'Validation',
+        fieldType: 'checkbox',
+        commitWhen: 'finish',
+        subTemplateId: '',
         subFlowId: ''
       };
     }
     if (brick.id === 'visualization') {
-      return {
-        vizType: 'select',
-        valueField: '',
-        labelField: '',
-        surface: '',
-        collectionPreset: 'hook'
-      };
+      var vizOp = brick.operations && brick.operations['visualization.run'];
+      var vizProps = (vizOp && vizOp.configSchema && vizOp.configSchema.properties) || {};
+      var vizCfg = {};
+      Object.keys(vizProps).forEach(function(key) {
+        var prop = vizProps[key] || {};
+        vizCfg[key] = prop.default != null ? prop.default : '';
+      });
+      vizCfg.mapping = {};
+      vizCfg.literals = {};
+      return vizCfg;
     }
     if (brick.id === 'output') {
       return {
@@ -1176,6 +1325,8 @@
         modelFields: [],
         modelRows: [],
         writeMode: 'insert',
+        matchField: '',
+        matchValue: '',
         exportName: 'chrome',
         exportFields: [],
         copyFrom: ''
@@ -1231,174 +1382,23 @@
 
   /** Normalise fields (string | {key,label}) → {key,label} */
   function normalizeContextField(entry) {
-    if (!entry) return null;
-    if (typeof entry === 'string') {
-      return { key: entry, label: humanizeFieldKey(entry), hint: describeContextField(entry) };
-    }
-    if (typeof entry === 'object' && entry.key) {
-      var key = String(entry.key);
-      return {
-        key: key,
-        label: String(entry.label || humanizeFieldKey(key)),
-        type: entry.type || '',
-        example: entry.example,
-        hint: describeContextField(key, entry)
-      };
-    }
-    return null;
+    return FieldLabels.normalizeContextField(entry);
   }
 
   function humanizeFieldKey(key) {
-    var map = {
-      from: 'Expéditeur',
-      subject: 'Sujet',
-      text: 'Texte',
-      body: 'Corps',
-      messageId: 'Message-ID',
-      sourceRef: 'UID / référence',
-      attachments: 'Pièces jointes',
-      channel: 'Canal',
-      pageId: 'Page Facebook',
-      loopIteration: 'Itération de boucle',
-      loopContinue: 'Boucle en cours',
-      loopDone: 'Boucle terminée',
-      reponse_requise: 'Réponse requise',
-      response: 'Réponse IA',
-      result: 'Résultat numérique',
-      confidence: 'Confiance',
-      decision: 'Décision',
-      title: 'Titre de revue',
-      draftHtml: 'Brouillon HTML',
-      editedText: 'Texte validé',
-      editedHtml: 'HTML validé',
-      today: 'Date du jour',
-      date: 'Date / heure',
-      'author.email': 'Email expéditeur',
-      'author.name': 'Nom expéditeur',
-      'metadata.accountRef': 'Compte mail',
-      'metadata.mailbox': 'Dossier IMAP'
-    };
-    if (map[key]) return map[key];
-    return String(key || '').replace(/\./g, ' · ');
+    return FieldLabels.humanizeFieldKey(key);
   }
 
   function formatFieldExample(ex) {
-    if (ex == null || ex === '') return '';
-    if (typeof ex === 'object') {
-      try { ex = JSON.stringify(ex); } catch (err) { return ''; }
-    }
-    var s = String(ex).replace(/\s+/g, ' ').trim();
-    if (s.length > 72) s = s.slice(0, 70) + '…';
-    return s;
+    return FieldLabels.formatFieldExample(ex);
   }
 
   function describeContextField(key, extra) {
-    extra = extra || {};
-    var map = {
-      today: 'Date du jour au format AAAA-MM-JJ. Utile dans un prompt sans texte amont (ex. plantes à planter aujourd’hui).',
-      date: 'Date et heure actuelles du serveur.',
-      channel: 'Canal d’origine du message : mail, facebook, http, json…',
-      from: 'Expéditeur ou auteur de la ligne courante (1re ligne si pas de boucle).',
-      subject: 'Sujet de la ligne courante (e-mail, titre de post / commentaire).',
-      text: 'Texte de la ligne courante (corps mail, commentaire, post). Un document simple = 1 ligne.',
-      body: 'Corps du message, souvent identique à text.',
-      messageId: 'Identifiant technique du message (IMAP, Graph, webhook…).',
-      sourceRef: 'Référence source pour une action (UID mail, id Facebook…).',
-      attachments: 'Liste des pièces jointes (nom, type, éventuellement URL).',
-      timestamp: 'Horodatage du message d’origine.',
-      instanceId: 'Identifiant de l’instance de connecteur utilisée.',
-      'author.id': 'Identifiant de l’auteur sur le canal (Facebook, etc.).',
-      'author.name': 'Nom affiché de l’auteur.',
-      'author.email': 'Adresse e-mail de l’auteur, si le canal la fournit.',
-      'metadata.accountRef': 'Compte mail utilisé (ex. support@entreprise.fr).',
-      'metadata.mailbox': 'Dossier IMAP d’où vient le message (INBOX, etc.).',
-      pageId: 'Identifiant de la page Facebook.',
-      postId: 'Identifiant du post Facebook parent.',
-      permalink_url: 'Lien public vers le post ou le commentaire.',
-      created_time: 'Date de publication côté Facebook.',
-      conversationId: 'Identifiant de la conversation Messenger.',
-      type: 'Type d’élément (post, commentaire, mp, notification, payload…).',
-      json: 'Objet JSON parsé depuis le bloc Entrées.',
-      item: 'Item : la ligne courante (le mail / post en cours). C’est en général ce qu’il faut brancher sur un item de template.',
-      items: 'Tableau entier (toutes les lignes). Utile pour une liste (intentions, digest), pas pour un seul message.',
-      intention: 'Intention détectée par l’IA (contrat de sortie JSON).',
-      confiance: 'Score de confiance renvoyé par l’IA (0–1).',
-      resume: 'Résumé produit par l’IA.',
-      itemsCount: 'Nombre de lignes du tableau (équivalent de {{donnees.length}}).',
-      'items.length': 'Nombre de lignes du tableau.',
-      'item.length': 'Nombre de lignes du tableau (alias de items.length).',
-      itemIndex: 'Index de parcours dans la boucle (0 = première ligne). Mail 1 → 0, mail 2 → 1.',
-      itemNumber: 'N° de ligne dans la boucle (1 = première). Mail 1 → 1, mail 2 → 2.',
-      name: 'Nom de la ligne (auteur, titre…). Dans la boucle : {{donnees.name}}. Libellé d’un champ : {{donnees.sujet.name}}.',
-      payload: 'Texte brut saisi ou reçu avant parsing.',
-      intentions: 'Liste des intentions disponibles en base.',
-      source: 'Origine de la liste (ex. intentions).',
-      metadata: 'Métadonnées mappées depuis un appel HTTP.',
-      title: 'Titre de la page de revue humaine (configuré sur le bloc Validation).',
-      draftHtml: 'HTML du brouillon montré au validateur (contenu à relire / corriger).',
-      decision: 'Choix humain après reprise : approve (validé) ou reject (refusé).',
-      editedHtml: 'HTML éventuellement modifié par le validateur.',
-      editedText: 'Texte éventuellement modifié par le validateur.',
-      response: 'Texte produit par l’éditeur / l’IA (intention, réponse, synthèse…).',
-      result: 'Résultat d’une formule arithmétique ({{prix}} * {{quantite}}).',
-      intention_principale: 'Intention principale détectée dans le prompt IA.',
-      success: 'Indique si l’étape précédente a réussi.',
-      confidence: 'Score de confiance renvoyé par l’IA (0–1).',
-      reponse_requise: 'Indique si une réponse doit être envoyée.',
-      condition: 'Résultat du test : vrai, faux, ou le cas correspondant.',
-      field: 'Nom du champ qui a été testé par la condition.',
-      actual: 'Valeur trouvée dans le flux au moment du test.',
-      loopIteration: 'Numéro du tour de boucle en cours (1, 2, 3…).',
-      loopContinue: 'true s’il reste encore un tour à faire.',
-      loopDone: 'true quand la boucle est terminée.',
-      triggeredAt: 'Date et heure du déclenchement du flux.',
-      entrepriseId: 'Identifiant de l’entreprise du flux.',
-      flowId: 'Identifiant du flux en cours.',
-      mode: 'Mode de déclenchement (manuel, cron, webhook…).',
-      webhookInstanceId: 'Instance de connecteur liée au webhook.',
-      provider: 'Connecteur utilisé par la sortie (mail, facebook…).',
-      mailFlag: 'Flag IMAP après action (seen / unseen).',
-      mailDeleted: 'true si le mail a été supprimé.',
-      mailbox: 'Dossier IMAP actuel (après un déplacement).',
-      folderUrl: 'Dossier local où les pièces jointes ont été téléchargées.',
-      facebookHidden: 'true si le commentaire a été masqué.',
-      facebookLiked: 'true si l’élément a été liké.',
-      facebookDeleted: 'true si l’élément Facebook a été supprimé.'
-    };
-    var hint = String(extra.description || extra.hint || map[key] || '').trim();
-    if (!hint && key.indexOf('item.') === 0) {
-      var local = key.slice(5);
-      hint = String(map[local] || '').trim();
-      if (hint) hint = 'Ligne courante — ' + hint;
-      else hint = 'Champ « ' + local + ' » de la ligne courante ({{item.' + local + '}}).';
-    }
-    if (!hint) {
-      hint = 'Valeur « ' + (extra.label || humanizeFieldKey(key) || key) + ' » disponible dans le flux.';
-    }
-    var ex = formatFieldExample(extra.example);
-    if (ex) hint += ' Ex. : ' + ex;
-    return hint;
+    return FieldLabels.describeContextField(key, extra);
   }
 
   function extractBrickContextFields(brick) {
-    var out = [];
-    if (!brick) return out;
-    function pushList(list) {
-      (list || []).forEach(function(entry) {
-        var f = normalizeContextField(entry);
-        if (f) out.push(f);
-      });
-    }
-    if (brick.trigger && brick.trigger.outputContext) {
-      pushList(brick.trigger.outputContext.fields);
-    }
-    if (brick.operations) {
-      Object.keys(brick.operations).forEach(function(opKey) {
-        var op = brick.operations[opKey];
-        if (op && op.outputMessage) pushList(op.outputMessage.fields);
-      });
-    }
-    return out;
+    return FieldLabels.extractBrickContextFields(brick);
   }
 
   /** Tous les nœuds en amont (parents récursifs). */
@@ -1434,6 +1434,7 @@
     var mode = String((node.config && node.config.mode) || 'button').toLowerCase();
     if (mode === 'http') return 'webhook';
     if (mode === 'select' || mode === 'import') return 'block';
+    if (mode === 'open' || mode === 'load' || mode === 'mount' || mode === 'appear') return 'open';
     return mode || 'button';
   }
 
@@ -1462,10 +1463,24 @@
     var selected = state.nodes.find(function(n) { return n.id === state.selectedNodeId; });
     if (selected) {
       var fromSel = isTriggerNode(selected) ? selected : ancestorTrigger(selected.id);
-      if (fromSel && triggerModeOf(fromSel) !== 'block') return fromSel.id;
+      if (fromSel && triggerModeOf(fromSel) === 'open' && !(isTriggerNode(selected) && selected.id === fromSel.id)) {
+        fromSel = null;
+      }
+      if (fromSel) return fromSel.id;
+    }
+    if (isHookAgentCanvas() && currentCanvasLane() === 'parametre') {
+      var importTr = state.nodes.find(function(n) {
+        return isTriggerNode(n) && String(n.slug || '') === 'declencher_import';
+      }) || state.nodes.find(function(n) {
+        return isTriggerNode(n) && triggerModeOf(n) === 'block'
+          && nodeLane(n) === 'parametre'
+          && (!n.config || n.config.blockOnImport !== false);
+      });
+      if (importTr) return importTr.id;
     }
     var button = state.nodes.find(function(n) {
-      return isTriggerNode(n) && triggerModeOf(n) === 'button';
+      return isTriggerNode(n) && triggerModeOf(n) === 'button'
+        && !String((n.config && n.config.buttonTarget) || '').trim();
     });
     return button ? button.id : null;
   }
@@ -1482,7 +1497,7 @@
         { key: 'success', label: 'Succès', hint: describeContextField('success') },
         { key: 'provider', label: 'Destination', hint: describeContextField('provider') }
       ];
-      if (isFlowOutput(n)) {
+      if (isFlowOutput(n) || isParameterOutput(n)) {
         ensureFlowExportFields(n);
         outFields.push(
           { key: 'exportName', label: 'Nom de sortie', hint: describeContextField('exportName') }
@@ -1500,7 +1515,9 @@
         outFields.push(
           { key: 'collectionId', label: 'Collection', hint: describeContextField('collectionId') },
           { key: 'elementId', label: 'Élément enregistré', hint: describeContextField('elementId') },
-          { key: 'writeMode', label: 'Écriture', hint: describeContextField('writeMode') }
+          { key: 'writeMode', label: 'Écriture', hint: describeContextField('writeMode') },
+          { key: 'found', label: 'Ligne trouvée', hint: describeContextField('found') },
+          { key: 'deleted', label: 'Supprimé', hint: describeContextField('deleted') }
         );
       }
       return outFields;
@@ -1511,6 +1528,8 @@
         { key: 'html', label: 'HTML', hint: describeContextField('html') },
         { key: 'css', label: 'CSS', hint: describeContextField('css') },
         { key: 'decision', label: 'Décision', hint: describeContextField('decision') },
+        { key: 'fieldType', label: 'Type', hint: describeContextField('fieldType') },
+        { key: 'commitWhen', label: 'Quand', hint: describeContextField('commitWhen') },
         { key: 'editedText', label: 'Texte validé', hint: describeContextField('editedText') },
         { key: 'editedHtml', label: 'HTML validé', hint: describeContextField('editedHtml') }
       ];
@@ -1525,22 +1544,59 @@
     if (n.brickId === 'loop') {
       return [
         { key: 'loopIteration', label: 'Itération', hint: describeContextField('loopIteration') },
+        { key: 'item', label: 'Ligne courante', hint: describeContextField('item') },
+        { key: 'itemIndex', label: 'Index de ligne', hint: describeContextField('itemIndex') },
+        { key: 'itemsCount', label: 'Nombre de lignes', hint: describeContextField('itemsCount') },
+        { key: 'loopContinue', label: 'Encore un tour', hint: describeContextField('loopContinue') },
         { key: 'loopDone', label: 'Boucle terminée', hint: describeContextField('loopDone') }
       ];
     }
     if (n.brickId === 'visualization') {
+      var legacyVizId = String((n.config && (n.config.visualizationId || n.config.productionTemplateId)) || '').trim();
+      if (!legacyVizId && window.AgentFlowVizContract && typeof window.AgentFlowVizContract.fieldsFor === 'function') {
+        return window.AgentFlowVizContract.fieldsFor(n.config, vizDataContractFields(n)).map(function(f) {
+          return {
+            key: f.key,
+            label: f.label,
+            type: f.type || '',
+            hint: describeContextField(f.key, f)
+          };
+        });
+      }
       return [
-        { key: 'surface', label: 'Valeur choisie', hint: describeContextField('surface') },
+        { key: 'surface', label: 'Hook', hint: describeContextField('surface') },
+        { key: 'value', label: 'Valeur (paramètres des blocs)', hint: describeContextField('value') },
+        { key: 'hookKind', label: 'Suite', hint: describeContextField('hookKind') },
         { key: 'label', label: 'Libellé', hint: describeContextField('label') },
-        { key: 'vizType', label: 'Type', hint: describeContextField('vizType') },
         { key: 'hookMounted', label: 'Accroché', hint: describeContextField('hookMounted') }
       ];
     }
     if (n.kind === 'trigger' || n.brickId === 'trigger') {
-      return [
+      if (isVizButtonTrigger(n)) return vizTriggerEventFields(n);
+      var triggerMode = triggerModeOf(n);
+      var triggerFields = [
         { key: 'triggeredAt', label: 'Déclenché à', hint: describeContextField('triggeredAt') },
         { key: 'mode', label: 'Mode', hint: describeContextField('mode') }
       ];
+      if (triggerMode === 'button') {
+        triggerFields.push({ key: 'buttonTarget', label: 'Bouton', hint: describeContextField('buttonTarget') });
+      }
+      if (triggerMode === 'open') {
+        triggerFields.push(
+          { key: 'openScope', label: 'Où ça s’ouvre', hint: describeContextField('openScope') },
+          { key: 'openTarget', label: 'Cible', hint: describeContextField('openTarget') }
+        );
+      }
+      if (triggerMode === 'webhook') {
+        triggerFields.push({ key: 'webhookInstanceId', label: 'Webhook', hint: describeContextField('webhookInstanceId') });
+      }
+      if (triggerMode === 'block') {
+        triggerFields.push(
+          { key: 'blockEvent', label: 'Événement bloc', hint: describeContextField('blockEvent') },
+          { key: 'blockId', label: 'Bloc', hint: describeContextField('blockId') }
+        );
+      }
+      return triggerFields;
     }
     return extractBrickContextFields(getBrick(n.brickId) || {});
   }
@@ -1578,6 +1634,26 @@
 
     sources.forEach(function(n) {
       nodeLocalFields(n).forEach(function(f) { pushField(f, n, false); });
+      if (isTriggerNode(n) && parseCanvasButtonTarget(n.config && n.config.buttonTarget)) {
+        vizTriggerEventFields(n).forEach(function(f) {
+          if (!f || !f.key || byKey[f.key]) return;
+          byKey[f.key] = {
+            key: f.key,
+            localKey: f.key,
+            label: f.label || humanizeFieldKey(f.key),
+            source: 'Événement visualisation',
+            slug: '',
+            brickId: 'trigger',
+            type: f.type || '',
+            hint: f.hint || describeContextField(f.key, f),
+            own: false
+          };
+        });
+      }
+      hookContextFieldsOf(n).forEach(function(f) {
+        if (!f || !f.key || byKey[f.key]) return;
+        byKey[f.key] = f;
+      });
     });
 
     var self = state.nodes.find(function(n) { return n.id === nodeId; });
@@ -1687,6 +1763,40 @@
     if (!node.config.maxIterations) node.config.maxIterations = 50;
   }
 
+  function groupedSelectOptionsHtml(fields, selectedKey) {
+    var html = '';
+    var groups = {};
+    var order = [];
+    var sel = String(selectedKey || '');
+    (fields || []).forEach(function(f) {
+      if (!f || !f.key) return;
+      var g = String(f.group || contextFieldGroupName(f) || f.source || 'Flux').trim() || 'Flux';
+      if (!groups[g]) {
+        groups[g] = [];
+        order.push(g);
+      }
+      groups[g].push(f);
+    });
+    order.forEach(function(g) {
+      html += '<optgroup label="' + escapeHtml(g) + '">';
+      groups[g].forEach(function(f) {
+        var label = contextFieldLabel(f) || f.label || f.localKey || humanizeFieldKey(f.key) || f.key;
+        html += '<option value="' + escapeHtml(f.key) + '"'
+          + (sel === String(f.key) ? ' selected' : '') + '>'
+          + (isExpertView()
+            ? ('{{' + escapeHtml(f.key) + '}} — ' + escapeHtml(label))
+            : escapeHtml(label))
+          + '</option>';
+      });
+      html += '</optgroup>';
+    });
+    if (sel && !(fields || []).some(function(f) { return String(f.key) === sel; })) {
+      html += '<option value="' + escapeHtml(sel) + '" selected>'
+        + escapeHtml(sel) + '</option>';
+    }
+    return html;
+  }
+
   function contextFieldSelectHtml(fields, selectedKey, dataKey) {
     var html = '<select data-key="' + escapeHtml(dataKey || 'field') + '" data-context-field="1">';
     if (!fields.length) {
@@ -1739,16 +1849,24 @@
     }
   }
 
-  function connectNodes(sourceId, targetId, portId) {
+  function connectNodes(sourceId, targetId, portId, targetPort) {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return false;
     if (Date.now() < state.suppressAutoConnectUntil) return false;
     if (!sourceId || !targetId || sourceId === targetId) return false;
     var source = state.nodes.find(function(n) { return n.id === sourceId; });
     var target = state.nodes.find(function(n) { return n.id === targetId; });
     if (!source || !target) return false;
     if (target.kind === 'trigger') return false;
+    if (innerKindOf(target) === 'trigger') return false;
+    var srcGroup = innerOwnerId(source);
+    var tgtGroup = innerOwnerId(target);
+    if (srcGroup && tgtGroup && srcGroup !== tgtGroup) return false;
+    if (nodeLane(source) !== nodeLane(target)) return false;
     if (wouldCreateCycle(sourceId, targetId)) return false;
 
     var port = portId || 'main';
+    if (targetPort === 'reflexion') port = 'stream';
+    else if (targetPort === 'affichage' && port === 'stream') port = 'main';
     if (isConditionNode(source) && isCaseCondition(source)) {
       if (port !== 'default' && String(port).indexOf('case:') !== 0) port = 'default';
     } else if (isConditionNode(source) && port !== 'false') {
@@ -1756,7 +1874,7 @@
     }
     if (isLoopNode(source) && port !== 'done' && port !== 'false') port = 'body';
 
-    if (isCasePort(port)) {
+    if (isCasePort(port) || isVizOpPort(port) || port === 'stream') {
       if (!source.nextPortIds || typeof source.nextPortIds !== 'object') source.nextPortIds = {};
       var portList = nodeNextPortIds(source, port);
       if (portList.indexOf(targetId) === -1) portList.push(targetId);
@@ -1780,12 +1898,25 @@
     if (isComposeAction(source) && (target.brickId === 'output' || target.brickId === 'ia' || isHookAction(target))) {
       wireNodeMappingFromAction(source, target);
     }
+    if (isComposeAction(source) && target.brickId === 'visualization') {
+      var legacyVizLink = String((target.config && (target.config.visualizationId || target.config.productionTemplateId)) || '').trim();
+      if (legacyVizLink) addVizMap(source, target);
+      else ensureOutputMap(source, target);
+    } else if (isComposeAction(source) && isMappableOutput(target) && target.brickId !== 'output') {
+      ensureOutputMap(source, target);
+    }
+    if (source.brickId === 'visualization' && isComposeAction(target)) {
+      var legacyVizBack = String((source.config && (source.config.visualizationId || source.config.productionTemplateId)) || '').trim();
+      if (legacyVizBack) addVizMap(target, source);
+      else ensureOutputMap(target, source);
+    }
     if ((isFlowOutput(source) || source.brickId === 'ia') && isHookAction(target)) {
       wireNodeMappingFromAction(source, target);
     }
     if (source.brickId === 'data' && target.brickId === 'output') {
       wireMailOutputFromInput(target);
     }
+    if (isMainCanvasTab()) syncAllEnvelopeMembership();
     return true;
   }
 
@@ -1817,7 +1948,7 @@
     if (!portId || isFalsePort(portId)) {
       source.nextFalseIds = nodeNextFalseIds(source).filter(function(id) { return id !== targetId; });
     }
-    if (!portId || isCasePort(portId)) {
+    if (!portId || isCasePort(portId) || isVizOpPort(portId) || portId === 'stream') {
       var map = nodeNextPortMap(source);
       Object.keys(map).forEach(function(p) {
         if (portId && p !== portId) return;
@@ -1832,8 +1963,10 @@
   }
 
   function deleteSelectedLink() {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return false;
     var link = state.selectedLink;
     if (!link) return false;
+    pushCanvasUndo();
     disconnectLink(link.sourceId, link.targetId, link.portId);
     state.selectedLink = null;
     render();
@@ -1848,27 +1981,490 @@
     return !!(el.closest && el.closest('[contenteditable="true"]'));
   }
 
-  function deleteSelectedNode() {
-    var nodeId = state.selectedNodeId;
-    if (!nodeId) return false;
-    var node = state.nodes.find(function(n) { return n.id === nodeId; });
-    if (!node) return false;
-    state.nodes = state.nodes.filter(function(n) { return n.id !== nodeId; });
+  function sameNodeId(a, b) {
+    return Html.sameNodeId(a, b);
+  }
+
+  function selectedIdList() {
+    var ids = Array.isArray(state.selectedNodeIds) ? state.selectedNodeIds.slice() : [];
+    if (state.selectedNodeId && ids.every(function(id) { return !sameNodeId(id, state.selectedNodeId); })) {
+      ids.unshift(state.selectedNodeId);
+    }
+    var out = [];
+    ids.forEach(function(id) {
+      var s = String(id || '');
+      if (!s || out.some(function(x) { return sameNodeId(x, s); })) return;
+      if (!state.nodes.some(function(n) { return n && sameNodeId(n.id, s); })) return;
+      out.push(s);
+    });
+    return out;
+  }
+
+  function selectedNodes() {
+    var ids = selectedIdList();
+    return state.nodes.filter(function(n) {
+      return n && ids.some(function(id) { return sameNodeId(n.id, id); });
+    });
+  }
+
+  function isNodeSelected(id) {
+    return selectedIdList().some(function(x) { return sameNodeId(x, id); });
+  }
+
+  function setNodeSelection(ids, primary) {
+    var uniq = [];
+    (ids || []).forEach(function(id) {
+      var s = String(id || '');
+      if (!s || uniq.some(function(x) { return sameNodeId(x, s); })) return;
+      if (!state.nodes.some(function(n) { return n && sameNodeId(n.id, s); })) return;
+      uniq.push(s);
+    });
+    state.selectedNodeIds = uniq;
+    var pref = primary != null ? String(primary) : '';
+    state.selectedNodeId = (pref && uniq.some(function(id) { return sameNodeId(id, pref); }))
+      ? pref
+      : (uniq[0] || null);
+    if (uniq.length) state.selectedLink = null;
+  }
+
+  function clearNodeSelection() {
+    state.selectedNodeIds = [];
+    state.selectedNodeId = null;
+  }
+
+  function selectOnlyNode(id) {
+    setNodeSelection(id ? [id] : [], id);
+  }
+
+  function toggleNodeSelection(id) {
+    var s = String(id || '');
+    if (!s) return;
+    var ids = selectedIdList();
+    if (ids.some(function(x) { return sameNodeId(x, s); })) {
+      setNodeSelection(ids.filter(function(x) { return !sameNodeId(x, s); }), null);
+    } else {
+      ids.push(s);
+      setNodeSelection(ids, s);
+    }
+  }
+
+  function addNodeToSelection(id) {
+    var s = String(id || '');
+    if (!s) return;
+    var ids = selectedIdList();
+    if (!ids.some(function(x) { return sameNodeId(x, s); })) ids.push(s);
+    setNodeSelection(ids, s);
+  }
+
+  function clonePlain(value) {
+    return Html.clonePlain(value);
+  }
+
+  var UNDO_LIMIT = 80;
+
+  function captureCanvasState() {
+    return {
+      nodes: clonePlain(state.nodes),
+      selectedNodeId: state.selectedNodeId,
+      selectedNodeIds: (state.selectedNodeIds || []).slice(),
+      selectedLink: state.selectedLink ? clonePlain(state.selectedLink) : null,
+      portOrientByLink: clonePlain(state.portOrientByLink || {}),
+      activeCanvasTab: state.activeCanvasTab || 'main',
+      canvasTabs: clonePlain(state.canvasTabs || [{ id: 'main', label: 'Principal', kind: 'main' }])
+    };
+  }
+
+  function applyCanvasState(snap) {
+    if (!snap) return;
+    state.nodes = clonePlain(snap.nodes) || [];
+    state.nodes.forEach(function(n) { if (n) syncNextAliases(n); });
+    state.selectedNodeIds = (snap.selectedNodeIds || []).slice();
+    state.selectedNodeId = snap.selectedNodeId || null;
+    state.selectedLink = snap.selectedLink ? clonePlain(snap.selectedLink) : null;
+    state.portOrientByLink = clonePlain(snap.portOrientByLink) || {};
+    state.activeCanvasTab = snap.activeCanvasTab || 'main';
+    state.canvasTabs = Array.isArray(snap.canvasTabs) && snap.canvasTabs.length
+      ? clonePlain(snap.canvasTabs)
+      : [{ id: 'main', label: 'Principal', kind: 'main' }];
+  }
+
+  function pushCanvasUndo() {
+    if (!Array.isArray(state.undoStack)) state.undoStack = [];
+    state.undoStack.push(captureCanvasState());
+    if (state.undoStack.length > UNDO_LIMIT) state.undoStack.shift();
+    state.redoStack = [];
+  }
+
+  function clearCanvasUndo() {
+    state.undoStack = [];
+    state.redoStack = [];
+  }
+
+  function undoCanvas() {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return false;
+    if (!state.undoStack || !state.undoStack.length) return false;
+    if (!Array.isArray(state.redoStack)) state.redoStack = [];
+    state.redoStack.push(captureCanvasState());
+    applyCanvasState(state.undoStack.pop());
+    render();
+    return true;
+  }
+
+  function redoCanvas() {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return false;
+    if (!state.redoStack || !state.redoStack.length) return false;
+    if (!Array.isArray(state.undoStack)) state.undoStack = [];
+    state.undoStack.push(captureCanvasState());
+    applyCanvasState(state.redoStack.pop());
+    render();
+    return true;
+  }
+
+  function ensureVizInputContract(node) {
+    if (!node || node.brickId !== 'visualization') return;
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    if (String(node.config.visualizationId || node.config.productionTemplateId || '').trim()) return;
+    ['vue', 'affichageId', 'affichage', 'reflexion'].forEach(function(key) {
+      if (node.config[key] == null) node.config[key] = '';
+    });
+    if (!node.config.mapping || typeof node.config.mapping !== 'object' || Array.isArray(node.config.mapping)) {
+      node.config.mapping = {};
+    }
+    if (!node.config.literals || typeof node.config.literals !== 'object' || Array.isArray(node.config.literals)) {
+      node.config.literals = {};
+    }
+  }
+
+  function snapshotCanvasNodes(nodes) {
+    return (nodes || []).map(function(n) {
+      if (!n) return null;
+      ensureVizInputContract(n);
+      syncNextAliases(n);
+      return {
+        id: n.id,
+        brickId: n.brickId,
+        kind: n.kind,
+        operation: n.operation,
+        name: n.name,
+        slug: n.slug || '',
+        lane: n.lane || '',
+        config: clonePlain(n.config || {}),
+        x: n.x,
+        y: n.y,
+        innerOf: n.innerOf || '',
+        nextIds: nodeNextIds(n).slice(),
+        nextFalseIds: nodeNextFalseIds(n).slice(),
+        nextPortIds: clonePlain(nodeNextPortMap(n))
+      };
+    }).filter(Boolean);
+  }
+
+  function removeNodeInternal(nodeId) {
+    var id = String(nodeId || '').trim();
+    if (!id) return false;
+    if (!state.nodes.some(function(n) { return n && sameNodeId(n.id, id); })) return false;
+    state.nodes = state.nodes.filter(function(n) { return n && !sameNodeId(n.id, id); });
     state.nodes.forEach(function(n) {
-      n.nextIds = nodeNextIds(n).filter(function(id) { return id !== nodeId; });
-      n.nextFalseIds = nodeNextFalseIds(n).filter(function(id) { return id !== nodeId; });
+      n.nextIds = nodeNextIds(n).filter(function(next) { return !sameNodeId(next, id); });
+      n.nextFalseIds = nodeNextFalseIds(n).filter(function(next) { return !sameNodeId(next, id); });
       var pmap = nodeNextPortMap(n);
       Object.keys(pmap).forEach(function(p) {
-        pmap[p] = pmap[p].filter(function(id) { return id !== nodeId; });
+        pmap[p] = pmap[p].filter(function(next) { return !sameNodeId(next, id); });
         if (!pmap[p].length) delete pmap[p];
       });
       n.nextPortIds = pmap;
       syncNextAliases(n);
     });
-    clearPortOrientForNode(nodeId);
-    state.selectedNodeId = state.nodes[0] ? state.nodes[0].id : null;
+    clearPortOrientForNode(id);
+    return true;
+  }
+
+  function localInnerOf(envId) {
+    return innerNodesOf(envId).filter(function(n) { return n && !n.innerBorrowed; });
+  }
+
+  function unwrapInsertable(env) {
+    if (!env) return;
+    var envId = String(env.id);
+    var inner = localInnerOf(envId);
+    var exits = nodeNextIds(env).slice();
+    var innerIds = {};
+    inner.forEach(function(n) { innerIds[String(n.id)] = true; });
+    var entries = inner.filter(function(n) {
+      return !inner.some(function(other) {
+        if (String(other.id) === String(n.id)) return false;
+        return allOutgoingIds(other).some(function(id) { return String(id) === String(n.id); });
+      });
+    });
+    if (!entries.length) entries = inner.slice();
+    var entryIds = entries.map(function(n) { return String(n.id); });
+    state.nodes.forEach(function(n) {
+      if (!n || String(n.id) === envId || innerIds[String(n.id)]) return;
+      rewriteOutgoingIds(n, function(tid) {
+        return String(tid) === envId ? entryIds : tid;
+      });
+    });
+    inner.forEach(function(n) {
+      rewriteOutgoingIds(n, function(tid) {
+        return String(tid) === envId ? exits : tid;
+      });
+      n.innerOf = '';
+      n.innerBorrowed = false;
+    });
+  }
+
+  function askDeleteSubagent(count, callback) {
+    var existing = document.getElementById('subagentDeleteModal');
+    if (existing) existing.remove();
+    var many = count > 1;
+    var modal = document.createElement('div');
+    modal.id = 'subagentDeleteModal';
+    modal.className = 'agent-contract-modal is-open';
+    modal.innerHTML = '<div class="agent-contract-modal-backdrop" data-subagent-del="cancel"></div>'
+      + '<div class="agent-contract-modal-card agent-subagent-delete-card" role="dialog" aria-labelledby="subagentDeleteTitle">'
+      + '<h3 id="subagentDeleteTitle" style="margin:0 0 8px;color:#e2e8f0;">'
+      + (many ? 'Supprimer les sous-agents' : 'Supprimer le sous-agent') + '</h3>'
+      + '<p class="empty" style="margin:0 0 16px;">Garder les blocs sur le canvas, ou tout retirer avec le cadre ?</p>'
+      + '<div class="agent-subagent-delete-actions">'
+      + '<button type="button" class="btn-agent-ghost" data-subagent-del="cancel">Annuler</button>'
+      + '<button type="button" class="btn-agent" data-subagent-del="frame">Cadre seulement</button>'
+      + '<button type="button" class="btn-agent btn-agent-danger" data-subagent-del="flow">Cadre et flux</button>'
+      + '</div></div>';
+    (document.querySelector('.agent-editor-app') || document.body).appendChild(modal);
+    function finish(choice) {
+      document.removeEventListener('keydown', onKey);
+      if (modal.parentNode) modal.remove();
+      callback(choice);
+    }
+    function onKey(e) {
+      if (e.key === 'Escape') finish('cancel');
+    }
+    modal.addEventListener('click', function(e) {
+      var btn = e.target.closest('[data-subagent-del]');
+      if (!btn) return;
+      finish(btn.getAttribute('data-subagent-del'));
+    });
+    document.addEventListener('keydown', onKey);
+    var first = modal.querySelector('[data-subagent-del="frame"]');
+    if (first && first.focus) first.focus();
+  }
+
+  function deleteNodesByIds(ids, opts) {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return false;
+    opts = opts || {};
+    var list = [];
+    (ids || []).forEach(function(id) {
+      var s = String(id || '');
+      if (s && list.indexOf(s) === -1) list.push(s);
+    });
+    var willRemove = list.some(function(id) {
+      return state.nodes.some(function(n) { return n && sameNodeId(n.id, id); });
+    });
+    if (!willRemove) return false;
+    var envelopes = list.map(function(id) {
+      return state.nodes.find(function(n) { return n && sameNodeId(n.id, id); });
+    }).filter(function(n) {
+      return n && isInsertableAction(n) && localInnerOf(n.id).length;
+    });
+    if (envelopes.length && !opts.mode) {
+      askDeleteSubagent(envelopes.length, function(choice) {
+        if (choice === 'cancel') return;
+        deleteNodesByIds(list, { mode: choice });
+      });
+      return true;
+    }
+    pushCanvasUndo();
+    if (opts.mode === 'frame') {
+      envelopes.forEach(unwrapInsertable);
+    } else {
+      var pending = list.slice();
+      while (pending.length) {
+        var parentId = pending.shift();
+        state.nodes.forEach(function(n) {
+          if (!n || String(n.innerOf || '') !== String(parentId)) return;
+          var cid = String(n.id);
+          if (list.indexOf(cid) === -1) {
+            list.push(cid);
+            pending.push(cid);
+          }
+        });
+      }
+    }
+    list.forEach(function(id) {
+      state.canvasTabs = (state.canvasTabs || []).filter(function(t) { return String(t.id) !== String(id); });
+      if (String(state.activeCanvasTab || 'main') === String(id)) state.activeCanvasTab = 'main';
+    });
+    var removed = 0;
+    list.forEach(function(id) {
+      if (removeNodeInternal(id)) removed += 1;
+    });
+    if (!removed) return false;
+    state.selectedNodeIds = selectedIdList().filter(function(id) {
+      return list.every(function(gone) { return !sameNodeId(id, gone); });
+    });
+    if (state.selectedNodeId && list.some(function(id) { return sameNodeId(id, state.selectedNodeId); })) {
+      state.selectedNodeId = state.selectedNodeIds[0] || null;
+    }
+    state.selectedLink = null;
     render();
     return true;
+  }
+
+  function deleteNodeById(rawId) {
+    return deleteNodesByIds([rawId]);
+  }
+
+  function deleteSelectedNode() {
+    var ids = selectedIdList();
+    if (ids.length) return deleteNodesByIds(ids);
+    return deleteNodeById(state.selectedNodeId);
+  }
+
+  function copySelectedNodes() {
+    var nodes = selectedNodes();
+    if (!nodes.length) return false;
+    var ids = {};
+    nodes.forEach(function(n) { if (n) ids[String(n.id)] = true; });
+    state.nodes.forEach(function(n) {
+      if (n && n.innerOf && ids[String(n.innerOf)] && !n.innerBorrowed) ids[String(n.id)] = true;
+    });
+    var pack = {
+      type: 'gdri-agent-nodes',
+      v: 1,
+      nodes: snapshotCanvasNodes(state.nodes.filter(function(n) { return n && ids[String(n.id)]; }))
+    };
+    state.nodeClipboard = pack;
+    state.pasteOffset = 0;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(JSON.stringify(pack)).catch(function() {});
+    }
+    return true;
+  }
+
+  function pasteClipboardNodes(pack) {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return [];
+    var src = pack && Array.isArray(pack.nodes) ? pack.nodes : [];
+    if (!src.length) return [];
+    pushCanvasUndo();
+    var idMap = {};
+    src.forEach(function(n) { idMap[String(n.id)] = createId(); });
+    state.pasteOffset = (state.pasteOffset || 0) + 1;
+    var shift = 36 * state.pasteOffset;
+    var created = src.map(function(raw) {
+      var brick = getBrick(raw.brickId);
+      var newId = idMap[String(raw.id)];
+      var node = {
+        id: newId,
+        brickId: raw.brickId,
+        kind: raw.kind || (brick && brick.kind) || 'action',
+        operation: raw.operation || DEFAULT_OPS[raw.brickId] || null,
+        name: raw.name || (brick && brick.name) || raw.brickId,
+        slug: '',
+        lane: raw.lane || '',
+        config: clonePlain(raw.config || {}),
+        x: (raw.x || 120) + shift,
+        y: (raw.y || 80) + shift,
+        innerOf: '',
+        nextId: null,
+        nextFalseId: null,
+        nextIds: [],
+        nextFalseIds: [],
+        nextPortIds: {}
+      };
+      function remap(list) {
+        return (list || []).map(function(id) { return idMap[String(id)] || ''; }).filter(Boolean);
+      }
+      node.nextIds = remap(raw.nextIds);
+      node.nextFalseIds = remap(raw.nextFalseIds);
+      var ports = raw.nextPortIds && typeof raw.nextPortIds === 'object' ? raw.nextPortIds : {};
+      Object.keys(ports).forEach(function(p) {
+        var mapped = remap(ports[p]);
+        if (mapped.length) node.nextPortIds[p] = mapped;
+      });
+      if (raw.innerOf && idMap[String(raw.innerOf)]) node.innerOf = idMap[String(raw.innerOf)];
+      else if (!isMainCanvasTab()) node.innerOf = String(state.activeCanvasTab);
+      syncNextAliases(node);
+      state.nodes.push(node);
+      ensureNodeSlug(node);
+      return node;
+    });
+    var slugPairs = src.map(function(raw, i) {
+      return { from: String(raw.slug || '').trim(), to: created[i] && created[i].slug };
+    }).filter(function(p) { return p.from && p.to && p.from !== p.to; });
+    created.forEach(function(node) {
+      if (!node || !node.config || !slugPairs.length) return;
+      function walk(obj) {
+        if (!obj || typeof obj !== 'object') return;
+        Object.keys(obj).forEach(function(k) {
+          if (typeof obj[k] === 'string') {
+            slugPairs.forEach(function(p) {
+              obj[k] = obj[k].split('{{' + p.from + '.').join('{{' + p.to + '.');
+            });
+          } else if (obj[k] && typeof obj[k] === 'object') walk(obj[k]);
+        });
+      }
+      walk(node.config);
+    });
+    setNodeSelection(created.map(function(n) { return n.id; }), created[0] && created[0].id);
+    syncAllEnvelopeMembership();
+    render();
+    return created;
+  }
+
+  function readClipboardPack(text) {
+    var raw = String(text || '').trim();
+    if (!raw) return null;
+    try {
+      var pack = JSON.parse(raw);
+      if (pack && pack.type === 'gdri-agent-nodes' && Array.isArray(pack.nodes)) return pack;
+    } catch (err) { /* ignore */ }
+    return null;
+  }
+
+  function looksLikeAgentNodesPack(value) {
+    var s = String(value == null ? '' : value).trim();
+    if (!s) return false;
+    return s.indexOf('"gdri-agent-nodes"') >= 0 || s.indexOf('{"type":"gdri-agent-nodes"') === 0;
+  }
+
+  function repairClipboardDumpOnNode(node) {
+    if (!node) return;
+    if (looksLikeAgentNodesPack(node.name)) {
+      var brick = getBrick(node.brickId);
+      node.name = isInsertableHookNode(node)
+        ? 'Hook'
+        : ((brick && brick.name) || defaultNodeName(brick) || 'Bloc');
+    }
+    if (looksLikeAgentNodesPack(node.slug)) {
+      node.slug = '';
+      ensureNodeSlug(node);
+    }
+    function scrub(obj) {
+      if (!obj || typeof obj !== 'object') return;
+      Object.keys(obj).forEach(function(k) {
+        if (typeof obj[k] === 'string' && looksLikeAgentNodesPack(obj[k])) obj[k] = '';
+        else if (obj[k] && typeof obj[k] === 'object') scrub(obj[k]);
+      });
+    }
+    scrub(node.config);
+  }
+
+  function pasteNodesFromClipboard() {
+    if (state.nodeClipboard && state.nodeClipboard.nodes && state.nodeClipboard.nodes.length) {
+      return Promise.resolve(pasteClipboardNodes(state.nodeClipboard));
+    }
+    if (!navigator.clipboard || !navigator.clipboard.readText) return Promise.resolve([]);
+    return navigator.clipboard.readText().then(function(text) {
+      var pack = readClipboardPack(text);
+      if (!pack) return [];
+      state.nodeClipboard = pack;
+      return pasteClipboardNodes(pack);
+    }).catch(function() { return []; });
+  }
+
+  function cutSelectedNodes() {
+    if (!copySelectedNodes()) return false;
+    return deleteSelectedNode();
   }
 
   function collectReachableSteps(startNodes) {
@@ -1898,14 +2494,24 @@
   }
 
   function buildPayload() {
-    var triggerNodes = state.nodes.filter(function(n) { return n.kind === 'trigger'; });
+    var triggerNodes = state.nodes.filter(function(n) {
+      return n && (n.kind === 'trigger' || n.brickId === 'trigger') && !isInnerCanvasNode(n) && !n.innerBorrowed;
+    });
+    state.nodes.forEach(function(n) {
+      if (!isLocalInsertableNode(n) || !n.config) return;
+      var inner = innerNodesOf(n.id).filter(function(x) { return x && !x.innerBorrowed; });
+      if (!inner.length) return;
+      n.config.innerKind = inner.some(function(x) {
+        return x.kind === 'trigger' || x.brickId === 'trigger';
+      }) ? 'trigger' : 'through';
+    });
     var triggers = triggerNodes.map(function(t) {
       return { id: t.id, brickId: t.brickId, config: t.config || {} };
     });
     var trigger = triggers[0] || { brickId: 'trigger', config: { mode: 'button' } };
     var steps = collectReachableSteps(triggerNodes);
 
-    return {
+    var payload = {
       name: state.name,
       description: state.description,
       enabled: state.enabled,
@@ -1919,19 +2525,22 @@
         pages: (state.app && Array.isArray(state.app.pages)) ? state.app.pages : []
       },
       palette: currentPalettePayload(),
+      hooks: collectOwnHooks(),
+      exports: state.exports && typeof state.exports === 'object' ? state.exports : {},
       trigger: trigger,
       triggers: triggers,
       steps: steps,
       canvas: {
-        nodes: state.nodes.map(function(n) {
+        nodes: state.nodes.filter(function(n) { return n && !n.innerBorrowed; }).map(function(n) {
           syncNextAliases(n);
-          return {
+          var row = {
             id: n.id,
             brickId: n.brickId,
             kind: n.kind,
             operation: n.operation,
             name: n.name,
             slug: n.slug || '',
+            lane: n.lane || nodeLane(n),
             config: n.config,
             x: n.x,
             y: n.y,
@@ -1941,9 +2550,25 @@
             nextFalseIds: nodeNextFalseIds(n),
             nextPortIds: nodeNextPortMap(n)
           };
+          if (n.innerOf) row.innerOf = n.innerOf;
+          return row;
         })
       }
     };
+    if (isGdriAdmin && (editorSpace === 'gdri' || state.official === true)) {
+      payload.official = true;
+    }
+    var poolAgent = '';
+    try {
+      poolAgent = new URLSearchParams(window.location.search).get('pool') || '';
+    } catch (poolErr) {
+      poolAgent = '';
+    }
+    poolAgent = String(poolAgent).toLowerCase().replace(/[^a-z0-9-]/g, '');
+    if (poolAgent && !String(state.templateId || '').trim()) {
+      payload.templateId = 'pool:' + poolAgent;
+    }
+    return payload;
   }
 
   function syncIdentityFields() {
@@ -2006,20 +2631,24 @@
     });
   }
 
+  function stateHasOpenTrigger() {
+    return state.nodes.some(function(n) {
+      return n && (n.kind === 'trigger' || n.brickId === 'trigger') && triggerModeOf(n) === 'open';
+    });
+  }
+
   function stateHasUserSurface() {
-    return stateHasButtonTrigger() || stateHasValidation();
+    return stateHasButtonTrigger() || stateHasValidation() || stateHasOpenTrigger();
   }
 
   function syncAppFields() {
     var nameEl = document.getElementById('appName');
     var descEl = document.getElementById('appDescription');
     var imgEl = document.getElementById('appImageUrl');
-    var pubEl = document.getElementById('appPublish');
     var btnEl = document.getElementById('appButtonLabel');
     if (nameEl) nameEl.value = state.name || '';
     if (descEl) descEl.value = state.description || '';
     if (imgEl) imgEl.value = state.imageUrl || '';
-    if (pubEl) pubEl.value = (state.app && state.app.publish) || 'auto';
     if (btnEl) btnEl.value = (state.app && state.app.buttonLabel) || 'Lancer';
     syncPaletteFields();
     updateAppPreview();
@@ -2028,13 +2657,32 @@
 
   function readAppFromDom() {
     var descEl = document.getElementById('appDescription');
-    var pubEl = document.getElementById('appPublish');
     var btnEl = document.getElementById('appButtonLabel');
     if (descEl) state.description = descEl.value.trim();
     if (!state.app) state.app = { publish: 'auto', buttonLabel: 'Lancer' };
-    if (pubEl) state.app.publish = pubEl.value || 'auto';
     if (btnEl) state.app.buttonLabel = btnEl.value.trim() || 'Lancer';
     readPaletteFromDom();
+  }
+
+  function appIsPublished() {
+    return ((state.app && state.app.publish) || 'auto') === 'yes';
+  }
+
+  function setAppPublish(mode) {
+    if (!state.app) state.app = { publish: 'auto', buttonLabel: 'Lancer' };
+    var prev = state.app.publish || 'auto';
+    state.app.publish = mode;
+    updateAppPreview();
+    var hint = document.getElementById('appPublishHint');
+    if (hint) hint.textContent = 'Enregistrement…';
+    return saveFlow({ silent: true }).then(function() {
+      updateAppPreview();
+    }).catch(function(e) {
+      state.app.publish = prev;
+      updateAppPreview();
+      if (hint) hint.textContent = e.message || 'Échec de l’enregistrement';
+      throw e;
+    });
   }
 
   function updateAppPreview() {
@@ -2042,22 +2690,25 @@
     var descEl = document.getElementById('appPreviewDesc');
     var metaEl = document.getElementById('appPreviewMeta');
     var btnEl = document.getElementById('appPreviewBtn');
+    var openBtn = document.getElementById('appPreviewOpen');
     var cover = document.getElementById('appPreviewCover');
     var btnRow = document.getElementById('appButtonRow');
     var pubHint = document.getElementById('appPublishHint');
+    var openHint = document.getElementById('appOpenHint');
+    var btnPublish = document.getElementById('btnPublishApp');
+    var btnUnpublish = document.getElementById('btnUnpublishApp');
     var surfaceHint = document.getElementById('appSurfaceHint');
     var hasBtn = stateHasButtonTrigger();
+    var hasOpen = stateHasOpenTrigger();
     var hasVal = stateHasValidation();
-    var pageCount = (state.app && Array.isArray(state.app.pages)) ? state.app.pages.length : 0;
-    var appSurface = pageCount > 1;
-    var publish = (state.app && state.app.publish) || 'auto';
     var label = (state.app && state.app.buttonLabel) || 'Lancer';
-    var published = publish === 'yes' || (publish !== 'no' && appSurface);
+    var published = appIsPublished();
 
     if (nameEl) nameEl.textContent = state.name || 'Nouvel agent';
     if (descEl) descEl.textContent = state.description || 'Pas de description';
     if (metaEl) {
-      metaEl.textContent = (hasBtn ? 'Manuel' : 'Planifié') +
+      metaEl.textContent = (hasOpen ? 'Ouverture' : (hasBtn ? 'Manuel' : 'Planifié')) +
+        (hasBtn && hasOpen ? ' · Manuel' : '') +
         (hasVal ? ' · Validation' : '') +
         ' · ' + (state.enabled !== false ? 'Actif' : 'Inactif');
     }
@@ -2065,6 +2716,7 @@
       btnEl.textContent = label;
       btnEl.style.display = hasBtn ? '' : 'none';
     }
+    if (openBtn) openBtn.style.display = hasOpen ? '' : 'none';
     if (btnRow) btnRow.style.display = hasBtn ? '' : 'none';
     if (cover) {
       cover.innerHTML = '';
@@ -2075,31 +2727,329 @@
         cover.appendChild(img);
       }
     }
-    if (pubHint) {
-      if (publish === 'yes') {
-        pubHint.textContent = 'Forcé : carte prévue dans Applications (quand le hub sera branché).';
-      } else if (publish === 'no') {
-        pubHint.textContent = 'Jamais d’App. Play et validation restent dans l’agent.';
-      } else if (appSurface) {
-        pubHint.textContent = 'Auto : plusieurs pages user — une App sera justifiée.';
+    if (openHint) {
+      if (!hasOpen) {
+        openHint.textContent = 'Ajoutez un déclencheur Ouverture (app) sur le canvas : le bouton Lancer l’app apparaît alors sur la carte agent.';
+      } else if (published) {
+        openHint.textContent = 'Lancer l’app est sur la carte agent. Cette app est aussi dans Applications (Mon espace).';
       } else {
-        pubHint.textContent = 'Auto : une seule surface (Play / run / modal) — pas d’App.';
+        openHint.textContent = 'Lancer l’app est déjà sur la carte agent. Publiez pour l’ajouter à Applications.';
+      }
+    }
+    if (btnPublish) {
+      btnPublish.disabled = !hasOpen;
+      btnPublish.style.display = published ? 'none' : '';
+    }
+    if (btnUnpublish) {
+      btnUnpublish.style.display = published ? '' : 'none';
+    }
+    if (pubHint) {
+      if (!hasOpen) {
+        pubHint.textContent = '';
+      } else if (published) {
+        pubHint.textContent = 'Visible dans Mon espace → Applications.';
+      } else {
+        pubHint.textContent = 'Pas encore dans la liste Applications.';
       }
     }
     if (surfaceHint) {
-      if (published) {
-        surfaceHint.textContent = 'App : plusieurs pages. Play + validation ne suffisent pas à en créer une.';
+      if (hasOpen && hasBtn) {
+        surfaceHint.textContent = 'Deux boutons sur la carte : Lancer (métier) et Lancer l’app (ouverture).';
+      } else if (hasOpen) {
+        surfaceHint.textContent = 'App : Lancer l’app sur la carte agent. Publication optionnelle dans Applications.';
       } else if (hasBtn && hasVal) {
         surfaceHint.textContent = 'Run : Play → sablier + progression du flux → modal de validation dans l’agent.';
       } else if (hasBtn) {
-        surfaceHint.textContent = 'Play : bouton sur la liste Agents. Pas d’App pour un seul bouton.';
+        surfaceHint.textContent = 'Play : bouton Lancer sur la liste Agents. Pas d’app sans déclencheur Ouverture.';
       } else if (hasVal) {
-        surfaceHint.textContent = 'Validation : modal dans le run (À traiter reste la file globale). Pas d’App.';
+        surfaceHint.textContent = 'Validation : modal dans le run (À traiter reste la file globale).';
       } else {
-        surfaceHint.textContent = 'Rien à cliquer (cron / connecteur). Pas d’App.';
+        surfaceHint.textContent = 'Rien à cliquer (cron / connecteur). Ajoutez Ouverture pour une app.';
       }
     }
     updateAgentBlockPreview();
+    syncPaletteLaunchApp();
+  }
+
+  function firstOpenTriggerNode() {
+    return state.nodes.find(function(n) {
+      return n && (n.kind === 'trigger' || n.brickId === 'trigger') && triggerModeOf(n) === 'open';
+    }) || null;
+  }
+
+  function syncPaletteLaunchApp() {
+    var btn = document.getElementById('btnPaletteLaunchApp');
+    if (!btn) return;
+    var hasOpen = stateHasOpenTrigger();
+    btn.disabled = !hasOpen;
+    btn.title = hasOpen
+      ? 'Afficher l’app à côté du canvas'
+      : 'Ajoutez un déclencheur Ouverture (app)';
+  }
+
+  function livePreviewFingerprint() {
+    try {
+      var payload = buildPayload();
+      if (payload.canvas && Array.isArray(payload.canvas.nodes)) {
+        payload.canvas.nodes = payload.canvas.nodes.map(function(n) {
+          return {
+            id: n.id,
+            brickId: n.brickId,
+            kind: n.kind,
+            operation: n.operation,
+            name: n.name,
+            slug: n.slug,
+            lane: n.lane,
+            config: n.config,
+            nextId: n.nextId,
+            nextFalseId: n.nextFalseId,
+            nextIds: n.nextIds,
+            nextFalseIds: n.nextFalseIds,
+            nextPortIds: n.nextPortIds,
+            innerOf: n.innerOf
+          };
+        });
+      }
+      return JSON.stringify(payload);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function syncLivePreviewLayout() {
+    var layout = document.getElementById('panelCanvas');
+    var pane = document.getElementById('agentLivePreview');
+    var btn = document.getElementById('btnLivePreview');
+    if (layout) layout.classList.toggle('has-live-preview', !!state.livePreviewOpen);
+    if (pane) {
+      pane.hidden = !state.livePreviewOpen;
+      pane.setAttribute('aria-hidden', state.livePreviewOpen ? 'false' : 'true');
+    }
+    if (btn) {
+      btn.classList.toggle('is-active', !!state.livePreviewOpen);
+      btn.setAttribute('aria-pressed', state.livePreviewOpen ? 'true' : 'false');
+    }
+  }
+
+  function setLivePreviewStatus(st, extra) {
+    var el = document.getElementById('agentLivePreviewStatus');
+    if (!el) return;
+    var label = st === 'running' ? 'Mise à jour…'
+      : st === 'waiting_app' ? 'App ouverte'
+      : st === 'waiting_human' ? 'Validation'
+      : st === 'completed' ? 'Terminé'
+      : st === 'failed' ? 'Échec'
+      : st === 'cancelled' ? 'Annulé'
+      : (st || '—');
+    if (extra) label = String(extra).slice(0, 80);
+    el.textContent = label;
+    el.className = 'agent-live-preview-status' + (st ? ' is-' + st : '');
+    if (extra && st === 'failed') el.title = extra;
+    else el.removeAttribute('title');
+  }
+
+  function showLivePreviewPlaceholder(text) {
+    var host = document.getElementById('agentLivePreviewHost');
+    if (!host) return;
+    if (host.getAttribute('data-viz-live') === '1') return;
+    host.removeAttribute('data-viz-snap');
+    host.innerHTML = '<p class="agent-live-preview-empty">' + escapeHtml(text) + '</p>';
+  }
+
+  function vizHtmlFromProgress(progress) {
+    var items = (progress && progress.items) || [];
+    var html = '';
+    var pageHtml = '';
+    for (var i = 0; i < items.length; i++) {
+      var prev = items[i] && items[i].preview;
+      if (!prev || !prev.html) continue;
+      html = prev.html;
+      if (/data-viz-page/.test(html) || /class="agent-viz-page"/.test(html)) pageHtml = html;
+    }
+    return pageHtml || html;
+  }
+
+  function fireLivePreviewVizOp(op, payload) {
+    var runId = state.livePreviewRunId || (state.runDebug && state.runDebug.runId);
+    if (!runId) return Promise.resolve({ success: false, error: 'Pas de run' });
+    return fetch(API + '/runs/' + encodeURIComponent(runId) + '/viz-op', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify({
+        op: op,
+        values: (payload && payload.values) || {},
+        itemId: (payload && payload.itemId) || '',
+        nodeId: (payload && payload.nodeId) || '',
+        resumeToken: state.livePreviewResumeToken
+      })
+    })
+      .then(parseJson)
+      .then(function(data) {
+        if (data && data.localCreate) return data;
+        if (!data.success) throw new Error(data.message || 'Échec');
+        applyRunProgress(data.run, data.progress || { items: [] });
+        if (data.run && data.run.status === 'running') pollCanvasRun(runId);
+        return data;
+      })
+      .catch(function(e) {
+        setLivePreviewStatus('failed', e.message);
+        return { success: false, error: e.message };
+      });
+  }
+
+  function bindLivePreviewViz(host) {
+    if (!host || !window.AgentVizNav || typeof window.AgentVizNav.bind !== 'function') return;
+    host._vizNavBound = false;
+    window.AgentVizNav.bind(host, {
+      apiBase: (cfg && cfg.apiBase) || '',
+      jwt: JWT,
+      onError: function(err) { setLivePreviewStatus('failed', err); },
+      onOp: fireLivePreviewVizOp
+    });
+  }
+
+  function paintLivePreviewFromProgress(progress, run) {
+    if (!state.livePreviewOpen) return;
+    var host = document.getElementById('agentLivePreviewHost');
+    if (!host) return;
+    if (run && run.resumeToken) state.livePreviewResumeToken = run.resumeToken;
+    if (run && run._id) state.livePreviewRunId = String(run._id);
+    var st = (run && run.status) || (state.runDebug && state.runDebug.status) || '';
+    setLivePreviewStatus(st);
+    var html = vizHtmlFromProgress(progress);
+    if (!html) {
+      if (host.getAttribute('data-viz-live') === '1') return;
+      if (st === 'running') {
+        showLivePreviewPlaceholder('Chargement de l’app…');
+        return;
+      }
+      if (st === 'waiting_app') {
+        showLivePreviewPlaceholder('Aucun écran visualisation sur ce flux. Ajoutez un bloc Visualisation.');
+        return;
+      }
+      return;
+    }
+    if (host.getAttribute('data-viz-live') === '1') return;
+    if (host.getAttribute('data-viz-snap') === html) return;
+    host.setAttribute('data-viz-snap', html);
+    host.removeAttribute('data-viz-live');
+    host.innerHTML = html;
+    bindLivePreviewViz(host);
+  }
+
+  function setLivePreviewOpen(open) {
+    state.livePreviewOpen = !!open;
+    try { localStorage.setItem(LIVE_PREVIEW_STORE, state.livePreviewOpen ? '1' : '0'); } catch (e) { /* ignore */ }
+    syncLivePreviewLayout();
+    if (state.livePreviewOpen) {
+      scheduleLivePreview();
+      return;
+    }
+    state.livePreviewSeq += 1;
+    state.livePreviewRefreshing = false;
+    state.livePreviewPending = false;
+    if (state.livePreviewTimer) {
+      clearTimeout(state.livePreviewTimer);
+      state.livePreviewTimer = null;
+    }
+  }
+
+  function restoreLivePreviewPref() {
+    try { localStorage.removeItem(LIVE_PREVIEW_STORE); } catch (e) { /* ignore */ }
+  }
+
+  function openLivePreviewInTab() {
+    var href = openTriggerPreviewHref(firstOpenTriggerNode() || { config: { openScope: 'app' } });
+    if (!href) {
+      alert('Enregistrez l’agent avant d’ouvrir l’app.');
+      return;
+    }
+    window.open(href, '_blank', 'noopener');
+  }
+
+  function cancelPreviewOwnedRun() {
+    var st = state.runDebug && state.runDebug.status;
+    var runId = state.livePreviewRunId || (state.runDebug && state.runDebug.runId);
+    if (!runId) return Promise.resolve();
+    if (st === 'running' && !state.livePreviewOwnedRun) return Promise.resolve();
+    if (st && st !== 'running' && st !== 'waiting_app' && st !== 'waiting_human') {
+      return Promise.resolve();
+    }
+    return fetch(API + '/runs/' + encodeURIComponent(runId) + '/cancel', {
+      method: 'POST',
+      headers: headers(),
+      body: '{}'
+    }).then(parseJson).catch(function() { return null; });
+  }
+
+  function scheduleLivePreview() {
+    if (!state.livePreviewOpen) return;
+    if (state.livePreviewTimer) clearTimeout(state.livePreviewTimer);
+    state.livePreviewTimer = setTimeout(function() {
+      state.livePreviewTimer = null;
+      refreshLivePreview(false);
+    }, 900);
+  }
+
+  function refreshLivePreview(force) {
+    if (!state.livePreviewOpen) return Promise.resolve();
+    if (!stateHasOpenTrigger()) {
+      showLivePreviewPlaceholder('Ajoutez un déclencheur Ouverture (app) pour voir l’app ici.');
+      setLivePreviewStatus('', 'Déclencheur manquant');
+      return Promise.resolve();
+    }
+    var fp = livePreviewFingerprint();
+    if (!force && fp && fp === state.livePreviewFingerprint) return Promise.resolve();
+    if (!force && state.livePreviewRefreshing) {
+      state.livePreviewPending = true;
+      return Promise.resolve();
+    }
+    var st = state.runDebug && state.runDebug.status;
+    if (!force && st === 'running' && !state.livePreviewOwnedRun) return Promise.resolve();
+    var host = document.getElementById('agentLivePreviewHost');
+    if (force && host) {
+      host.removeAttribute('data-viz-live');
+      host.removeAttribute('data-viz-snap');
+    } else if (host && fp !== state.livePreviewFingerprint) {
+      host.removeAttribute('data-viz-live');
+      host.removeAttribute('data-viz-snap');
+    }
+    var seq = ++state.livePreviewSeq;
+    state.livePreviewRefreshing = true;
+    setLivePreviewStatus('running');
+    function afterSave() {
+      if (seq !== state.livePreviewSeq) return;
+      state.livePreviewFingerprint = livePreviewFingerprint();
+      return cancelPreviewOwnedRun().then(function() {
+        if (seq !== state.livePreviewSeq) return;
+        return startCanvasRun({ preview: true, preferOpen: true });
+      });
+    }
+    var p = (!state.flowId || isFlowDirty())
+      ? saveFlow({ silent: true }).then(afterSave)
+      : afterSave();
+    return Promise.resolve(p).catch(function(err) {
+      if (seq !== state.livePreviewSeq) return;
+      var msg = (err && err.message) || 'Impossible de lancer l’aperçu.';
+      setLivePreviewStatus('failed', msg);
+      showLivePreviewPlaceholder(msg);
+    }).then(function() {
+      if (seq !== state.livePreviewSeq) return;
+      state.livePreviewRefreshing = false;
+      if (state.livePreviewPending) {
+        state.livePreviewPending = false;
+        refreshLivePreview(false);
+      }
+    });
+  }
+
+  function launchAppFromEditor() {
+    if (!stateHasOpenTrigger()) {
+      alert('Ajoutez un déclencheur Ouverture (app) sur le canvas.');
+      return Promise.resolve();
+    }
+    setLivePreviewOpen(true);
+    return refreshLivePreview(true);
   }
 
   function ensureAppState() {
@@ -2175,42 +3125,42 @@
     if (want === 'panel') return 'Panneau droit';
     if (want === 'tab') return 'Onglet dédié';
     if (want === 'modal') return 'Modal (run)';
-    if (want === 'config') return 'Onglet Configuration';
-    if (want === 'app') return 'App (page user)';
+    if (want === 'config' || want === 'configuration') return 'Onglet Configuration';
+    if (want === 'app') return 'App (page vierge)';
+    if (want === 'menu') return 'Barre de menu';
+    if (want === 'nav' || want === 'data' || want === 'aside' || want === 'tabs') return zoneHookLabel(want);
     return want || 'palette';
+  }
+
+  function paletteHookSurfacePairs() {
+    return [
+      ['palette', 'Palette du parent'],
+      ['panel', 'Panneau droit du parent'],
+      ['config', 'Onglet Configuration du parent'],
+      ['tab', 'Onglet éditeur du parent'],
+      ['modal', 'Modal du parent'],
+      ['menu', 'Barre de menu du parent']
+    ];
+  }
+
+  function paletteHookSurfaceOptionsHtml(current) {
+    var want = String(current || 'palette').trim() || 'palette';
+    var opts = paletteHookSurfacePairs();
+    var html = opts.map(function(pair) {
+      return '<option value="' + pair[0] + '"' + (pair[0] === want ? ' selected' : '') + '>'
+        + pair[1] + '</option>';
+    }).join('');
+    if (!opts.some(function(pair) { return pair[0] === want; })) {
+      html += '<option value="' + escapeHtml(want) + '" selected>' + escapeHtml(want) + '</option>';
+    }
+    return html;
   }
 
   function fillHookSurfaceSelect() {
     var sel = document.getElementById('paletteHookSurface');
     if (!sel) return;
-    var current = String((state.palette && state.palette.hookSurface) || 'palette');
-    var rows = Array.isArray(state.hookCatalog) ? state.hookCatalog.slice() : [];
-    var seen = {};
-    var html = '';
-    rows.forEach(function(row) {
-      var surface = String((row && row.surface) || '').trim();
-      if (!surface || seen[surface]) return;
-      seen[surface] = true;
-      html += '<option value="' + escapeHtml(surface) + '">'
-        + escapeHtml(row.label || surface)
-        + (row.description ? ' — ' + escapeHtml(String(row.description).slice(0, 80)) : '')
-        + '</option>';
-    });
-    if (!seen.palette) {
-      html = '<option value="palette">Palette — bouton (nom + image)</option>' + html;
-    }
-    if (!html) {
-      html = '<option value="palette">Palette — bouton (nom + image)</option>'
-        + '<option value="panel">Panneau droit</option>'
-        + '<option value="modal">Modal (run)</option>'
-        + '<option value="tab">Onglet (éditeur)</option>'
-        + '<option value="config">Onglet Configuration</option>'
-        + '<option value="app">App (page user)</option>';
-    }
-    sel.innerHTML = html;
-    if (!sel.querySelector('option[value="' + current.replace(/"/g, '') + '"]')) {
-      sel.insertAdjacentHTML('beforeend', '<option value="' + escapeHtml(current) + '">' + escapeHtml(current) + '</option>');
-    }
+    var current = String((state.palette && state.palette.hookSurface) || 'palette').trim() || 'palette';
+    sel.innerHTML = paletteHookSurfaceOptionsHtml(current);
     sel.value = current;
   }
 
@@ -2235,10 +3185,7 @@
     }
     var hint = document.getElementById('paletteHookHint');
     if (hint) {
-      hint.textContent = pal.hookSurface === 'palette'
-        ? 'Tu ne le vois pas dans ce flux : nom + image deviennent le bouton palette, puis le bloc dans l’autre canvas.'
-        : 'Tu ne le vois pas dans ce flux : le hook « ' + hookSurfaceLabel(pal.hookSurface)
-          + ' » s’applique au bloc une fois l’agent posé ailleurs.';
+      hint.textContent = 'Où de publication : quand cet agent est sous-agent, il s’accroche ici chez le parent.';
     }
   }
 
@@ -2249,7 +3196,7 @@
     var hook = document.getElementById('paletteHookSurface');
     if (emoji) pal.iconEmoji = String(emoji.value || '').trim() || '🪝';
     if (family) pal.parentFamily = String(family.value || 'action').trim() || 'action';
-    if (hook) pal.hookSurface = String(hook.value || 'palette').trim() || 'palette';
+    pal.hookSurface = 'palette';
     pal.description = state.description || pal.description;
     return pal;
   }
@@ -2275,6 +3222,260 @@
     renderHookExportPreview();
   }
 
+  function hookParametresBag() {
+    var exp = state.exports && state.exports.hook;
+    var bag = exp && exp.parametre && typeof exp.parametre === 'object' ? exp.parametre : {};
+    return bag;
+  }
+
+  function sanitizeParametreKey(raw) {
+    var k = String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 48);
+    return k;
+  }
+
+  function normalizeParametreField(raw, fallbackKey) {
+    if (!raw || typeof raw !== 'object') {
+      if (fallbackKey) return { key: fallbackKey, label: fallbackKey, hook: '', type: 'text', value: '' };
+      return null;
+    }
+    var key = sanitizeParametreKey(raw.key || raw.name || fallbackKey);
+    if (!key) return null;
+    var type = normalizeComposeFieldType(raw.type || 'text');
+    if (type === 'textarea' && !raw.type) type = 'text';
+    return {
+      key: key,
+      label: String(raw.label || raw.title || key).trim() || key,
+      hook: String(raw.hook || raw.surface || '').trim(),
+      type: type,
+      value: raw.value !== undefined ? raw.value : (raw.default !== undefined ? raw.default : '')
+    };
+  }
+
+  function parametreFieldsFromBag(bag) {
+    var src = bag && typeof bag === 'object' ? bag : {};
+    if (Array.isArray(src.fields)) {
+      return src.fields.map(function(row) { return normalizeParametreField(row); }).filter(Boolean);
+    }
+    return Object.keys(src).filter(function(k) {
+      return k && k !== 'updatedAt' && k !== 'fields';
+    }).map(function(k) {
+      var v = src[k];
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        return normalizeParametreField({
+          key: k,
+          label: v.label || k,
+          hook: v.hook || v.surface || '',
+          type: v.type || 'text',
+          value: v.value
+        }, k);
+      }
+      return normalizeParametreField({ key: k, label: k, type: 'text', value: v }, k);
+    }).filter(Boolean);
+  }
+
+  function hookParametreFields() {
+    return parametreFieldsFromBag(hookParametresBag());
+  }
+
+  function persistHookParametreFields(fields) {
+    if (!state.exports || typeof state.exports !== 'object') state.exports = {};
+    if (!state.exports.hook || typeof state.exports.hook !== 'object') state.exports.hook = {};
+    var list = (fields || []).map(function(row) { return normalizeParametreField(row); }).filter(Boolean);
+    var bag = { fields: list, updatedAt: new Date().toISOString() };
+    list.forEach(function(f) {
+      bag[f.key] = { label: f.label, hook: f.hook, type: f.type, value: f.value };
+    });
+    state.exports.hook.parametre = bag;
+  }
+
+  function uniqueParametreKey(base, fields, ignoreIdx) {
+    var want = sanitizeParametreKey(base) || 'param';
+    var taken = {};
+    (fields || []).forEach(function(f, i) {
+      if (i === ignoreIdx || !f || !f.key) return;
+      taken[f.key] = true;
+    });
+    if (!taken[want]) return want;
+    var n = 2;
+    while (taken[want + '_' + n]) n += 1;
+    return want + '_' + n;
+  }
+
+  function setHookParametreValue(key, value) {
+    var fields = hookParametreFields();
+    var name = sanitizeParametreKey(key);
+    if (!name) return;
+    var hit = fields.filter(function(f) { return f.key === name; })[0];
+    if (hit) hit.value = value;
+    else fields.push({ key: name, label: name, hook: '', type: 'text', value: value });
+    persistHookParametreFields(fields);
+  }
+
+  function configVizNodesFromState() {
+    return state.nodes.filter(function(n) {
+      return n && n.brickId === 'visualization' && isConfigSurface(n.config && (n.config.executionSurface || n.config.surface));
+    });
+  }
+
+  function ancestorNodesOf(nodeId) {
+    var seen = {};
+    var out = [];
+    function walk(id) {
+      state.nodes.forEach(function(n) {
+        if (!n || seen[n.id] || allOutgoingIds(n).indexOf(id) === -1) return;
+        seen[n.id] = true;
+        out.push(n);
+        walk(n.id);
+      });
+    }
+    walk(nodeId);
+    return out;
+  }
+
+  function collectConfigTabFromState() {
+    var fields = [];
+    var seen = {};
+    configVizNodesFromState().forEach(function(viz) {
+      var how = { fieldType: 'text', commitWhen: 'change' };
+      ancestorNodesOf(viz.id).forEach(function(n) {
+        if (n.brickId !== 'validation' && n.brickId !== 'human-doc-review') return;
+        var cfg = n.config || {};
+        if (String(cfg.fieldType || '').trim() || String(cfg.commitWhen || '').trim()) {
+          how.fieldType = String(cfg.fieldType || how.fieldType);
+          how.commitWhen = String(cfg.commitWhen || how.commitWhen);
+        }
+      });
+      function addActionFields(n) {
+        if (!n || n.brickId !== 'action') return;
+        if (String((n.config && (n.config.subFlowId || n.config.subTemplateId)) || '').trim()) return;
+        ((n.config && n.config.variables) || []).forEach(function(v) {
+          if (!v || !v.key || seen[v.key]) return;
+          seen[v.key] = true;
+          var values = (n.config && n.config.values) || {};
+          fields.push({
+            key: v.key,
+            label: v.label || v.key,
+            type: how.fieldType && how.fieldType !== 'text' ? how.fieldType : (v.type || 'text'),
+            commitWhen: how.commitWhen || 'change',
+            value: values[v.key] != null ? values[v.key] : (v.default != null ? v.default : ''),
+            sourceId: n.id,
+            sourceName: n.name || 'Action',
+            vizName: viz.name || 'Visualisation'
+          });
+        });
+      }
+      ancestorNodesOf(viz.id).forEach(addActionFields);
+      outgoingNodes(viz, 'action').forEach(addActionFields);
+    });
+    return {
+      active: configVizNodesFromState().length > 0,
+      fields: fields
+    };
+  }
+
+  function configFieldInputHtml(field) {
+    var type = String(field.type || 'text');
+    var val = field.value == null ? '' : field.value;
+    var key = escapeHtml(field.key);
+    var src = escapeHtml(field.sourceId || '');
+    if (type === 'checkbox') {
+      var on = val === true || val === 'true' || val === 1 || val === '1';
+      return '<label class="agent-check"><input type="checkbox" data-config-field="' + key
+        + '" data-config-source="' + src + '"' + (on ? ' checked' : '') + '><span>'
+        + escapeHtml(field.label || field.key) + '</span></label>';
+    }
+    if (type === 'boolean') {
+      return '<select data-config-field="' + key + '" data-config-source="' + src + '" class="form-control">'
+        + '<option value="false"' + (val === false || val === 'false' || val === '' ? ' selected' : '') + '>Non</option>'
+        + '<option value="true"' + (val === true || val === 'true' ? ' selected' : '') + '>Oui</option></select>';
+    }
+    if (type === 'textarea') {
+      return '<textarea data-config-field="' + key + '" data-config-source="' + src
+        + '" rows="3" class="form-control">' + escapeHtml(String(val)) + '</textarea>';
+    }
+    return '<input type="text" data-config-field="' + key + '" data-config-source="' + src
+      + '" class="form-control" value="' + escapeHtml(String(val)) + '">';
+  }
+
+  function bindConfigTabFields(host) {
+    if (!host) return;
+    host.querySelectorAll('[data-config-field]').forEach(function(el) {
+      el.addEventListener('change', function() {
+        var key = el.getAttribute('data-config-field');
+        var id = el.getAttribute('data-config-source');
+        var node = state.nodes.find(function(n) { return n && n.id === id; });
+        if (!node) return;
+        if (!node.config || typeof node.config !== 'object') node.config = {};
+        if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
+        var val = el.type === 'checkbox' ? !!el.checked : el.value;
+        if (el.tagName === 'SELECT' && (val === 'true' || val === 'false')) val = val === 'true';
+        node.config.values[key] = val;
+      });
+    });
+  }
+
+  function renderHookParametres() {
+    var host = document.getElementById('hookParametresHost');
+    if (!host) return;
+    var family = groupedFamilyChoiceNodes();
+    var html = '<h3 style="margin:0 0 6px;color:#e2e8f0;font-size:1.05rem;">Choix de l’agent</h3>';
+    html += '<p class="empty" style="margin:0 0 12px;">Les champs Action en mode Choix placés sur cet onglet. '
+      + 'On enregistre une valeur, comme un champ tapé. L’exécution ne relit pas la liste.</p>';
+    if (!family.configuration.length) {
+      html += '<p class="empty" style="margin:0 0 16px;">Aucun champ en Choix sur l’onglet Configuration. '
+        + 'Sur un champ d’Action : Choix, puis Afficher = Onglet Configuration.</p>';
+    } else {
+      family.configuration.forEach(function(row) {
+        html += actionChoiceEditorHtml(row.node, { compact: true, fieldKey: row.field && row.field.key });
+      });
+    }
+    if (family.modal.length) {
+      html += '<h3 style="margin:20px 0 6px;color:#e2e8f0;font-size:1.05rem;">Modals de choix</h3>';
+      family.modal.forEach(function(row) {
+        html += actionChoiceEditorHtml(row.node, { compact: true, fieldKey: row.field && row.field.key });
+      });
+    }
+    var tab = collectConfigTabFromState();
+    html += '<h3 style="margin:20px 0 6px;color:#e2e8f0;font-size:1.05rem;">Champs de configuration</h3>';
+    html += '<p class="empty" style="margin:0 0 12px;">Pas un 2e flux. Action prépare le <strong style="color:#cbd5e1;">quoi</strong>, '
+      + 'Validation le <strong style="color:#cbd5e1;">comment / quand</strong>, Visualisation le <strong style="color:#cbd5e1;">où</strong>. '
+      + 'Si Où = Configuration, les champs apparaissent ici. À l’exécution on lit la valeur déjà choisie.</p>';
+    if (!tab.active) {
+      html += '<p class="empty" style="margin:0 0 16px;color:#fbbf24;">Aucune Visualisation avec Où = Configuration. '
+        + 'Posez-en une sur le canvas pour générer cet onglet depuis les Actions amont.</p>';
+    } else if (!tab.fields.length) {
+      html += '<p class="empty" style="margin:0 0 16px;">Visualisation Configuration trouvée, mais aucune Action amont n’a encore de champs.</p>';
+    } else {
+      tab.fields.forEach(function(f) {
+        html += '<div class="form-group" style="margin:0 0 12px;">';
+        if (f.type !== 'checkbox') {
+          html += '<label>' + escapeHtml(f.label || f.key)
+            + ' <span class="empty">(' + escapeHtml(f.sourceName || '') + ' · '
+            + escapeHtml(f.commitWhen === 'finish' ? 'bouton Terminer' : 'à chaque changement')
+            + ')</span></label>';
+        }
+        html += configFieldInputHtml(f);
+        html += '</div>';
+      });
+    }
+    var flow = { canvas: { nodes: state.nodes } };
+    var entries = hookValueEntriesFromFlow(flow);
+    if (entries && entries.length) {
+      html += '<h3 style="margin:20px 0 6px;color:#e2e8f0;font-size:1.05rem;">hook."nom visualisation".value</h3>';
+      html += '<p class="empty" style="margin:0 0 12px;">Lecture / surcharge des paramètres déjà liés (exécution = lecture seule hors cet onglet).</p>';
+      html += hookValueEditorHtml(entries, {});
+    }
+    host.innerHTML = html;
+    bindHookValueEditor(host, 'canvas');
+    bindConfigTabFields(host);
+    bindActionChoiceEvents(host);
+  }
+
   function renderHookExportPreview() {
     var host = document.getElementById('agentHookExportPreview');
     if (!host) return;
@@ -2297,7 +3498,10 @@
       .then(function(data) {
         if (!data || !data.flow) return;
         state.exports = (data.flow.exports && typeof data.flow.exports === 'object') ? data.flow.exports : {};
-        if (state.activeTab === 'app') renderHookExportPreview();
+        if (state.activeTab === 'app') {
+          renderHookExportPreview();
+          renderHookParametres();
+        }
       })
       .catch(function() {});
   }
@@ -2312,7 +3516,9 @@
     return {
       surface: surface,
       label: String(src.label || src.name || surface).trim() || surface,
-      description: String(src.description || '').trim()
+      description: String(src.description || '').trim(),
+      kind: String(src.kind || hookKindOf(surface) || '').trim(),
+      scope: hookScopeOf(surface, src)
     };
   }
 
@@ -2589,9 +3795,12 @@
   }
 
   function loadFromFlow(flow) {
+    clearCanvasUndo();
     state.flowId = String(flow._id || '');
     state.imageUrl = flow.imageUrl || '';
     state.interactionMode = flow.interactionMode || 'auto';
+    state.templateId = String(flow.templateId || '').trim();
+    state.official = flow.official === true || isSystemFlowPayload(flow);
     state.name = flow.name || 'Agent';
     state.description = flow.description || '';
     state.enabled = flow.enabled !== false;
@@ -2603,6 +3812,7 @@
       pages: (flow.app && Array.isArray(flow.app.pages)) ? flow.app.pages : []
     };
     state.palette = normalizePaletteState(flow.palette);
+    state.hooks = Array.isArray(flow.hooks) ? flow.hooks.slice() : ((flow.app && Array.isArray(flow.app.hooks)) ? flow.app.hooks.slice() : []);
     state.exports = (flow.exports && typeof flow.exports === 'object') ? flow.exports : {};
     syncIdentityFields();
 
@@ -2616,6 +3826,7 @@
           operation: n.operation || DEFAULT_OPS[n.brickId] || null,
           name: migrateDataBlockName(n.name, n.brickId, brick),
           slug: n.slug || '',
+          lane: n.lane || '',
           config: n.config || {},
           x: n.x || 120,
           y: n.y || 80,
@@ -2623,8 +3834,10 @@
           nextFalseId: n.nextFalseId || null,
           nextIds: asIdList(n.nextIds, n.nextId),
           nextFalseIds: asIdList(n.nextFalseIds, n.nextFalseId),
-          nextPortIds: n.nextPortIds && typeof n.nextPortIds === 'object' ? n.nextPortIds : {}
+          nextPortIds: n.nextPortIds && typeof n.nextPortIds === 'object' ? n.nextPortIds : {},
+          innerOf: n.innerOf || ''
         };
+        ensureVizInputContract(node);
         return syncNextAliases(node);
       });
     } else {
@@ -2677,12 +3890,18 @@
       var actionNodes = state.nodes.filter(function(n) { return n.kind !== 'trigger'; });
       chainLegacySteps(triggerNode, actionNodes);
     }
-    state.selectedNodeId = state.nodes[0] ? state.nodes[0].id : null;
+    state.nodes.forEach(repairClipboardDumpOnNode);
+    state.activeCanvasTab = 'main';
+    state.canvasTabs = [{ id: 'main', label: 'Principal', kind: 'main' }];
+    selectOnlyNode(state.nodes[0] ? state.nodes[0].id : null);
     migrateValidationPageNamespaces();
+    migrateHookExecutionCanvas();
     ensureAllSlugs();
     initWebhookPresetTracking();
+    syncCanvasLaneSwitch();
     render();
     prefetchBoundTemplates();
+    ensureInsertableSubAgents();
   }
 
   function isConnectorBrick(brick) {
@@ -2702,10 +3921,10 @@
 
   function openNodeConfig(node) {
     if (!node) return;
-    state.selectedNodeId = node.id;
+    selectOnlyNode(node.id);
     updateConfigTabs();
     ensureActionConfig(node);
-    if (node.brickId === 'action' && !isFunctionAction(node)) {
+    if (node.brickId === 'action' && !isFunctionAction(node) && !isInsertableAction(node)) {
       openActionComposeModal(node);
       renderConfig();
       renderCanvas();
@@ -2721,12 +3940,93 @@
     renderCanvas();
   }
 
+  function isVizButtonTrigger(node) {
+    return !!(isTriggerNode(node) && triggerModeOf(node) === 'button'
+      && parseCanvasButtonTarget(node && node.config && node.config.buttonTarget));
+  }
+
+  function nodeLiveDebug(node) {
+    if (!node) return null;
+    var dbg = state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[node.id] : null;
+    if (!dbg || !dbg.status || dbg.status === 'pending' || dbg.status === 'skipped') return null;
+    return dbg;
+  }
+
+  function filledIoPairs(preview) {
+    var pairs = [];
+    var seen = {};
+    function add(key, value) {
+      var k = String(key || '').trim();
+      if (!k || k === 'index' || k === 'cells' || k === 'text' || seen[k]) return;
+      if (value == null || value === '') return;
+      if (looksLikeAgentNodesPack(value)) return;
+      if (Array.isArray(value)) {
+        var joined = value.filter(function(x) { return x != null && x !== ''; }).join(', ');
+        if (!joined) return;
+        seen[k] = true;
+        pairs.push({ key: k, value: joined });
+        return;
+      }
+      if (typeof value === 'object') return;
+      seen[k] = true;
+      pairs.push({ key: k, value: String(value) });
+    }
+    if (!preview) return pairs;
+    var vizOp = preview.vizOp || preview.__vizOp;
+    if (preview.writeMode === 'insert' || vizOp === 'create') add('Action', 'Créer');
+    else if (preview.writeMode === 'update' || vizOp === 'save') add('Action', 'Modifier');
+    else if (preview.writeMode === 'delete' || vizOp === 'delete') add('Action', 'Supprimer');
+    else add('Action', vizOp);
+    add('Collection', preview.collectionName);
+    add('Mode', preview.writeMode === 'insert' ? 'Créer'
+      : preview.writeMode === 'update' ? 'Modifier'
+      : preview.writeMode === 'delete' ? 'Supprimer'
+      : preview.writeMode === 'upsert' ? 'Créer ou mettre à jour'
+      : preview.writeMode);
+    add('Id', preview.elementId);
+    if (preview.values && typeof preview.values === 'object') {
+      Object.keys(preview.values).forEach(function(k) { add(k, preview.values[k]); });
+    }
+    var item = preview.items && preview.items[0];
+    var cells = item && item.cells ? item.cells : item;
+    if (cells && typeof cells === 'object') {
+      Object.keys(cells).forEach(function(k) { add(k, cells[k]); });
+    }
+    if (preview.zones && typeof preview.zones === 'object') {
+      Object.keys(preview.zones).forEach(function(k) { add(k, preview.zones[k]); });
+    }
+    if (preview.mapped && typeof preview.mapped === 'object') {
+      Object.keys(preview.mapped).forEach(function(k) {
+        var slot = preview.mapped[k];
+        add(k, slot && typeof slot === 'object' ? slot.value : slot);
+      });
+    }
+    return pairs;
+  }
+
+  function filledIoTableHtml(preview) {
+    var pairs = filledIoPairs(preview);
+    if (!pairs.length) return '';
+    var html = '<div class="agent-run-table"><h5>Valeurs</h5>';
+    html += '<div class="json-model-table-wrap agent-data-test-table-wrap">';
+    html += '<table class="json-model-table json-model-table--preview"><thead><tr><th>Champ</th><th>Valeur</th></tr></thead><tbody>';
+    pairs.forEach(function(row) {
+      html += '<tr><td>' + escapeHtml(row.key) + '</td><td>'
+        + escapeHtml(String(row.value).slice(0, 240)) + '</td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+    return html;
+  }
+
   function runIoShortcutHtml(node) {
     if (!node) return '';
-    var dbg = state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[node.id] : null;
-    if (!dbg || !dbg.status || dbg.status === 'pending' || dbg.status === 'skipped') return '';
-    var err = dbg.error || (dbg.preview && dbg.preview.error) || '';
-    var label = runPreviewLabel(dbg.preview, dbg.status, dbg.error, node);
+    var dbg = nodeLiveDebug(node);
+    var projetViz = node.brickId === 'visualization'
+      && window.AgentFlowVizContract
+      && window.AgentFlowVizContract.isProjetDisplay(node.config);
+    if (!dbg && !isCollectionOutput(node) && !projetViz) return '';
+    var err = (dbg && (dbg.error || (dbg.preview && dbg.preview.error))) || '';
+    var label = dbg ? runPreviewLabel(dbg.preview, dbg.status, dbg.error, node) : '';
     var html = '<div class="agent-io-shortcut' + (err ? ' is-err' : '') + '">';
     html += '<button type="button" class="btn-agent" data-open-node-io="1" data-io-node="'
       + escapeHtml(node.id) + '">Entrée / sortie</button>';
@@ -2739,20 +4039,92 @@
     return html;
   }
 
+  function triggerEventIoHtml(node) {
+    if (!isVizButtonTrigger(node)) return '';
+    repairVizOpWriteMap(node);
+    var dbg = nodeLiveDebug(node);
+    if (dbg && dbg.preview) return filledIoTableHtml(dbg.preview);
+    return '';
+  }
+
   function openNodeIoModal(node) {
     if (!node) return;
-    var dbg = state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[node.id] : null;
+    var dbg = nodeLiveDebug(node) || (state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[node.id] : null);
+    var maps = node.config && node.config.outputMaps;
+    var mapsToCol = !!(maps && typeof maps === 'object' && !Array.isArray(maps)
+      && Object.keys(maps).some(function(id) {
+        return String((maps[id] && maps[id].functionId) || '').indexOf('collection.') === 0;
+      }));
+    if ((isVizButtonTrigger(node) || mapsToCol)
+      && !(dbg && dbg.preview && (dbg.preview.writeMode || dbg.preview.elementId))) {
+      var q = nodeNextIds(node).slice();
+      if (mapsToCol) Object.keys(maps).forEach(function(id) { q.push(id); });
+      var seen = {};
+      while (q.length) {
+        var nid = q.shift();
+        if (!nid || seen[nid]) continue;
+        seen[nid] = true;
+        var nxt = state.nodes.find(function(n) { return n && n.id === nid; });
+        if (!nxt) continue;
+        if (isCollectionOutput(nxt)) {
+          var w = nodeLiveDebug(nxt)
+            || (state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[nxt.id] : null);
+          if (w && w.preview) { dbg = w; break; }
+        }
+        nodeNextIds(nxt).forEach(function(id) { q.push(id); });
+      }
+    }
     var brick = getBrick(node.brickId) || {};
     var title = 'Entrée / sortie — ' + (node.name || brick.name || node.brickId);
-    if (!dbg || (!dbg.preview && !dbg.error)) {
-      openDataTestModal(title, 'Lancez l’agent pour voir l’entrée et la sortie de ce bloc.', '<p class="empty">Aucun run à afficher.</p>', false);
-      return;
+    var live = runPreviewDetailHtml(
+      dbg ? dbg.preview : null,
+      dbg ? dbg.error : null,
+      node
+    );
+    var extra = isCollectionOutput(node)
+      ? collectionWriteIoHtml(node, 'in') + collectionWriteIoHtml(node, 'out')
+      : '';
+    if (node.brickId === 'visualization'
+        && window.AgentFlowVizContract
+        && window.AgentFlowVizContract.isProjetDisplay(node.config)) {
+      extra += visualizationFieldsHtml(node);
+    } else if (document.body && document.body.classList.contains('agent-embed-canvas')) {
+      var embedOut = allOutgoingIds(node).map(function(id) {
+        return state.nodes.find(function(n) { return n && n.id === id; });
+      }).filter(Boolean);
+      extra += '<h4 class="agent-config-section">Liens</h4>'
+        + '<p class="empty">Entrées : ' + escapeHtml(namesList(getIncomingNodes(node.id))) + '</p>'
+        + '<p class="empty">Sorties : ' + escapeHtml(namesList(embedOut)) + '</p>'
+        + '<h4 class="agent-config-section">Entrée</h4>'
+        + flowContractPreviewHtml(contractAtNode(node, 'in'))
+        + '<h4 class="agent-config-section">Sortie</h4>'
+        + flowContractPreviewHtml(contractAtNode(node, 'out'));
     }
+    if (node.brickId === 'ia' && window.AgentIaSent && !live) {
+      var rawStep = state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[node.id] : null;
+      live = window.AgentIaSent.emptyIoHtml({
+        sent: iaPromptNow(node),
+        status: rawStep && rawStep.status,
+        escapeHtml: escapeHtml
+      });
+      getIncomingNodes(node.id).forEach(function (src) {
+        var srcDbg = state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[src.id] : null;
+        if (srcDbg && (srcDbg.preview || srcDbg.error)) {
+          live += runPreviewDetailHtml(srcDbg.preview, srcDbg.error, src);
+        }
+      });
+    }
+    var body = (live || '') + extra;
+    if (!body && isCollectionOutput(node)) {
+      body = '<p class="empty">Lancez Créer / Sauver pour voir la ligne écrite.</p>';
+    }
+    if (!body) body = '<p class="empty">Ce bloc n’a pas encore de données.</p>';
+    state.dataTestNodeId = node.id;
     openDataTestModal(
       title,
-      'Données réellement reçues et émises au dernier run.',
-      runPreviewDetailHtml(dbg.preview, dbg.error, node),
-      !!(dbg.error || (dbg.preview && dbg.preview.error))
+      '',
+      body,
+      !!(dbg && (dbg.error || (dbg.preview && dbg.preview.error)))
     );
   }
 
@@ -2816,6 +4188,9 @@
         + icon
         + '<div class="meta"><strong>' + escapeHtml(brick.name) + '</strong>'
         + (brick.id === 'data' ? '<span class="agent-node-badge">tableau</span>' : '')
+        + (brick.id === 'action' ? '<span class="agent-node-badge">quoi</span>' : '')
+        + (brick.id === 'validation' ? '<span class="agent-node-badge">comment</span>' : '')
+        + (brick.id === 'visualization' ? '<span class="agent-node-badge">où</span>' : '')
         + '</div>'
         + '</div>';
     }
@@ -2840,19 +4215,30 @@
         + '</div>';
     }
 
-    function familyHtml(brick) {
+    function familyHtml(brick, skipChildren) {
       var html = brickHtml(brick);
-      paletteChildrenOf(brick).forEach(function(child) {
-        html += shortcutHtml(brick, child);
-      });
+      if (!skipChildren) {
+        paletteChildrenOf(brick).forEach(function(child) {
+          html += shortcutHtml(brick, child);
+        });
+      }
       return html;
     }
 
     var html = '';
+    var afterTrio = false;
     FAMILY_ORDER.forEach(function(fam) {
       (byFamily[fam] || []).forEach(function(brick) {
-        html += familyHtml(brick);
+        html += familyHtml(brick, fam === 'action');
       });
+      if (fam === 'visualization' && !afterTrio) {
+        afterTrio = true;
+        (byFamily.action || []).forEach(function(brick) {
+          paletteChildrenOf(brick).forEach(function(child) {
+            html += shortcutHtml(brick, child);
+          });
+        });
+      }
     });
     var known = {};
     FAMILY_ORDER.forEach(function(f) { known[f] = true; });
@@ -2860,8 +4246,16 @@
       if (known[b.family || b.id]) return;
       html += familyHtml(b);
     });
+    html += '<div class="agent-palette-extra">'
+      + '<div class="agent-brick-item is-subagent-frame" draggable="true" data-brick-id="action" data-shortcut-id="local-subagent" data-tip="'
+      + escapeHtml(localSubagentShortcut().description) + '">'
+      + '<span class="emoji">📦</span>'
+      + '<div class="meta"><strong>Sous-agent</strong>'
+      + '<span class="agent-node-badge">cadre</span></div></div>'
+      + '</div>';
 
     host.innerHTML = html || '<p class="empty">Aucune brique disponible.</p>';
+    syncPaletteLaunchApp();
     if (!host.dataset.tipScrollBound) {
       host.dataset.tipScrollBound = '1';
       host.addEventListener('scroll', hidePaletteTip);
@@ -2898,7 +4292,7 @@
           state.paletteClickTimer = null;
           if (shortcutId) {
             var parent = getBrick(brickId);
-            var child = paletteChildrenOf(parent).filter(function(c) { return c.id === shortcutId; })[0];
+            var child = findPaletteShortcut(parent, shortcutId);
             if (child) placePaletteShortcut(child);
             return;
           }
@@ -2917,7 +4311,7 @@
         var shortcutId = el.getAttribute('data-shortcut-id');
         if (shortcutId) {
           var parent = getBrick(brickId);
-          var child = paletteChildrenOf(parent).filter(function(c) { return c.id === shortcutId; })[0];
+          var child = findPaletteShortcut(parent, shortcutId);
           var placed = child ? placePaletteShortcut(child) : null;
           if (placed) openNodeConfig(placed);
           return;
@@ -2947,9 +4341,12 @@
         var br = btn.getBoundingClientRect();
         var sideAttr = btn.getAttribute('data-port') || 'right';
         var side = sideAttr === 'bottom' ? 'bottom' : (sideAttr === 'left' ? 'left' : 'right');
+        var local = window.AgentFlowZoom
+          ? window.AgentFlowZoom.clientToLocal(canvas, br.left + br.width / 2, br.top + br.height / 2)
+          : { x: br.left - cr.left + (br.width / 2), y: br.top - cr.top + (br.height / 2) };
         ports[id] = {
-          x: br.left - cr.left + (br.width / 2),
-          y: br.top - cr.top + (br.height / 2),
+          x: local.x,
+          y: local.y,
           side: side
         };
       });
@@ -2978,130 +4375,28 @@
    * (vertical pour haut/bas, horizontal pour gauche/droite)
    */
   function buildCurvePath(from, to) {
-    var x1 = from.x;
-    var y1 = from.y;
-    var x2 = to.x;
-    var y2 = to.y;
-    var outSide = from.side || 'right';
-    var inSide = to.side || 'left';
-    var stem = PORT_STEM;
-
-    if (outSide === 'bottom' && inSide === 'left') {
-      var down = Math.max(stem, (y2 - y1) * 0.45 + stem);
-      return 'M' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + (y1 + down) + ', ' + (x2 - stem) + ' ' + y2 + ', ' + x2 + ' ' + y2;
-    }
-    if (outSide === 'right' && inSide === 'bottom') {
-      var lift = Math.max(stem, (y2 - y1) * 0.4 + stem);
-      return 'M' + x1 + ' ' + y1 + ' C ' + (x1 + stem) + ' ' + y1 + ', ' + x2 + ' ' + (y2 + lift) + ', ' + x2 + ' ' + y2;
-    }
-    if (outSide === 'bottom' && inSide === 'bottom') {
-      var dip = Math.max(y1, y2) + stem * 1.6;
-      return 'M' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + dip + ', ' + x2 + ' ' + dip + ', ' + x2 + ' ' + y2;
-    }
-
-    if (outSide === 'bottom' || outSide === 'top') {
-      var midY = y1 + (y2 - y1) / 2;
-      if (outSide === 'bottom' && inSide === 'top') {
-        if (y2 - y1 > 2 * stem) {
-          midY = Math.max(y1 + stem, Math.min(y2 - stem, midY));
-        }
-      } else if (outSide === 'top' && inSide === 'bottom') {
-        if (y1 - y2 > 2 * stem) {
-          midY = Math.min(y1 - stem, Math.max(y2 + stem, midY));
-        }
-      }
-      return 'M' + x1 + ' ' + y1 + ' C ' + x1 + ' ' + midY + ', ' + x2 + ' ' + midY + ', ' + x2 + ' ' + y2;
-    }
-
-    var midX = x1 + (x2 - x1) / 2;
-    if (outSide === 'right' && inSide === 'left') {
-      if (x2 - x1 > 2 * stem) {
-        midX = Math.max(x1 + stem, Math.min(x2 - stem, midX));
-      }
-    } else if (outSide === 'left' && inSide === 'right') {
-      if (x1 - x2 > 2 * stem) {
-        midX = Math.min(x1 - stem, Math.max(x2 + stem, midX));
-      }
-    }
-    return 'M' + x1 + ' ' + y1 + ' C ' + midX + ' ' + y1 + ', ' + midX + ' ' + y2 + ', ' + x2 + ' ' + y2;
+    return LinkPath.buildCurvePath(from, to);
   }
 
   function pushOrthoPt(pts, x, y) {
-    var last = pts[pts.length - 1];
-    if (last && Math.abs(last.x - x) < 1 && Math.abs(last.y - y) < 1) return;
-    pts.push({ x: x, y: y });
+    return LinkPath.pushOrthoPt(pts, x, y);
   }
 
   function roundedPolyline(pts, radius) {
-    if (!pts || pts.length < 2) return '';
-    var r = radius == null ? LOOP_U_RADIUS : radius;
-    var d = 'M' + pts[0].x + ' ' + pts[0].y;
-    if (pts.length === 2) {
-      return d + ' L' + pts[1].x + ' ' + pts[1].y;
-    }
-    for (var i = 1; i < pts.length - 1; i++) {
-      var prev = pts[i - 1];
-      var curr = pts[i];
-      var next = pts[i + 1];
-      var inDx = curr.x - prev.x;
-      var inDy = curr.y - prev.y;
-      var outDx = next.x - curr.x;
-      var outDy = next.y - curr.y;
-      var inLen = Math.hypot(inDx, inDy) || 1;
-      var outLen = Math.hypot(outDx, outDy) || 1;
-      var rad = Math.min(r, inLen / 2, outLen / 2);
-      var p1x = curr.x - (inDx / inLen) * rad;
-      var p1y = curr.y - (inDy / inLen) * rad;
-      var p2x = curr.x + (outDx / outLen) * rad;
-      var p2y = curr.y + (outDy / outLen) * rad;
-      d += ' L' + p1x + ' ' + p1y + ' Q' + curr.x + ' ' + curr.y + ' ' + p2x + ' ' + p2y;
-    }
-    var last = pts[pts.length - 1];
-    d += ' L' + last.x + ' ' + last.y;
-    return d;
+    return LinkPath.roundedPolyline(pts, radius);
   }
 
   function polylineMid(pts) {
-    if (!pts || !pts.length) return { x: 0, y: 0 };
-    if (pts.length === 1) return { x: pts[0].x, y: pts[0].y };
-    var best = 0;
-    var bestLen = -1;
-    for (var i = 0; i < pts.length - 1; i++) {
-      var len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
-      if (len > bestLen) {
-        bestLen = len;
-        best = i;
-      }
-    }
-    return {
-      x: (pts[best].x + pts[best + 1].x) / 2,
-      y: (pts[best].y + pts[best + 1].y) / 2
-    };
+    return LinkPath.polylineMid(pts);
   }
 
   function pathFromOrthoPts(pts) {
-    return {
-      d: roundedPolyline(pts, LOOP_U_RADIUS),
-      routed: true,
-      mid: polylineMid(pts)
-    };
+    return LinkPath.pathFromOrthoPts(pts);
   }
 
   /** Descente courte sous Répéter, puis arrivée à gauche du premier bloc. */
   function buildLoopBodyPath(from, to) {
-    var x1 = from.x;
-    var y1 = from.y;
-    var x2 = to.x;
-    var y2 = to.y;
-    var downY = y1 + PORT_STEM;
-    var inX = x2 - PORT_STEM;
-    var pts = [];
-    pushOrthoPt(pts, x1, y1);
-    pushOrthoPt(pts, x1, downY);
-    pushOrthoPt(pts, inX, downY);
-    pushOrthoPt(pts, inX, y2);
-    pushOrthoPt(pts, x2, y2);
-    return pathFromOrthoPts(pts);
+    return LinkPath.buildLoopBodyPath(from, to);
   }
 
   function hLaneHitsLoopBody(y, xA, xB, loopNode, canvas) {
@@ -3162,39 +4457,125 @@
   }
 
   function outgoingPortPoint(rect, sourcePort) {
-    if (!rect) return null;
-    if (rect.ports && sourcePort && rect.ports[sourcePort]) return rect.ports[sourcePort];
-    if (sourcePort === 'body') return rect.bodyOut;
-    if (sourcePort === 'done') return rect.doneOut;
-    if (sourcePort === 'true') return rect.trueOut;
-    if (sourcePort === 'false' || sourcePort === 'default') return rect.falseOut;
-    return rect.right;
+    return LinkPath.outgoingPortPoint(rect, sourcePort);
   }
 
-  function incomingPortPoint(rect, sourceId, targetId) {
+  function incomingPortPoint(rect, sourceId, targetId, sourcePort) {
     if (!rect) return null;
     var target = state.nodes.find(function(n) { return n.id === targetId; });
     if (isLoopNode(target) && isInLoopBody(target, sourceId)) {
       if (rect.ports && rect.ports.return) return rect.ports.return;
       return rect.returnIn;
     }
+    if (rect.ports && sourcePort === 'stream' && rect.ports.reflexion) return rect.ports.reflexion;
+    if (rect.ports && rect.ports.affichage && sourcePort && sourcePort !== 'stream') return rect.ports.affichage;
     return rect.left;
+  }
+
+  function envelopeNodeById(id) {
+    var want = String(id || '').trim();
+    if (!want) return null;
+    return state.nodes.find(function(n) { return n && String(n.id) === want && isLocalInsertableNode(n); }) || null;
+  }
+
+  function liveEnvelopeExits(env) {
+    if (!env) return [];
+    var inner = innerNodesOf(env.id).filter(function(n) { return n && !n.innerBorrowed; });
+    var innerIds = {};
+    innerIds[String(env.id)] = true;
+    inner.forEach(function(n) { innerIds[String(n.id)] = true; });
+    var exits = [];
+    function push(id) {
+      var s = String(id || '').trim();
+      if (!s || innerIds[s] || exits.indexOf(s) !== -1) return;
+      exits.push(s);
+    }
+    inner.forEach(function(n) {
+      allOutgoingIds(n).forEach(push);
+    });
+    nodeNextIds(env).forEach(push);
+    Object.keys((env.config && env.config.innerOut) || {}).forEach(function(nid) {
+      ((env.config.innerOut[nid]) || []).forEach(push);
+    });
+    return exits;
+  }
+
+  function innersTowardExit(env, exitId) {
+    var want = String(exitId || '').trim();
+    var exits = liveEnvelopeExits(env);
+    return innerNodesOf(env && env.id).filter(function(n) {
+      if (!n || n.innerBorrowed) return false;
+      return allOutgoingIds(n).some(function(id) {
+        var s = String(id || '');
+        if (want && s === want) return true;
+        if (s !== String(env.id)) return false;
+        var remembered = ((env.config && env.config.innerOut) || {})[String(n.id)] || [];
+        if (want && remembered.indexOf(want) !== -1) return true;
+        return !want || exits.indexOf(want) !== -1;
+      });
+    });
+  }
+
+  function envelopeExitJunction(env, exitId, canvas) {
+    if (!env) return null;
+    var rect = getNodeRect(env.id, canvas);
+    if (!rect || !rect.right) return null;
+    var x = Math.round(rect.right.x);
+    var y = rect.right.y;
+    var sources = innersTowardExit(env, exitId);
+    if (sources.length) {
+      var sum = 0;
+      var count = 0;
+      sources.forEach(function(n) {
+        var sr = getNodeRect(n.id, canvas);
+        var pt = outgoingPortPoint(sr, 'main');
+        if (!pt) return;
+        sum += pt.y;
+        count += 1;
+      });
+      if (count) y = sum / count;
+    } else if (exitId) {
+      var destRect = getNodeRect(exitId, canvas);
+      if (destRect && destRect.left) y = destRect.left.y;
+    }
+    var top = (Number(env.y) || 0) + 16;
+    var bottom = (Number(env.y) || 0) + envelopeHeight(env) - 16;
+    if (bottom < top) bottom = top;
+    y = Math.max(top, Math.min(bottom, y));
+    return { x: x, y: Math.round(y), side: 'right' };
   }
 
   /**
    * Flux gauche → droite. Corps de boucle : U orthogonal sous les blocs
    * (descente Répéter → premier, rail, remontée Retour).
    */
-  function buildConnectionPath(sourceId, targetId, canvas, sourcePort) {
+  function buildConnectionPath(sourceId, targetId, canvas, sourcePort, exitHint) {
     var s = getNodeRect(sourceId, canvas);
     var t = getNodeRect(targetId, canvas);
     if (!s || !t) return null;
     var portId = sourcePort || 'main';
-    var out = outgoingPortPoint(s, portId);
-    var inn = incomingPortPoint(t, sourceId, targetId);
-    if (!out || !inn) return null;
     var source = state.nodes.find(function(n) { return n.id === sourceId; });
     var target = state.nodes.find(function(n) { return n.id === targetId; });
+    var out = outgoingPortPoint(s, portId);
+    var inn = incomingPortPoint(t, sourceId, targetId, portId);
+    var srcEnv = source ? envelopeNodeById(innerOwnerId(source)) : null;
+    if (srcEnv && target && (String(target.id) === String(srcEnv.id) || innerOwnerId(target) !== String(srcEnv.id))) {
+      var innerExit = String(exitHint || (String(target.id) === String(srcEnv.id) ? '' : targetId)
+        || liveEnvelopeExits(srcEnv)[0] || '').trim();
+      var inJ = envelopeExitJunction(srcEnv, innerExit, canvas);
+      if (inJ) inn = { x: inJ.x, y: inJ.y, side: 'left' };
+    }
+    if (isLocalInsertableNode(source) && target && innerOwnerId(target) !== String(source.id)) {
+      var outJ = envelopeExitJunction(source, targetId, canvas);
+      if (outJ) out = { x: outJ.x, y: outJ.y, side: 'right' };
+    }
+    if (!srcEnv && source && target && isInnerCanvasNode(target) && !isLocalInsertableNode(source)
+        && innerKindOf(envelopeNodeById(innerOwnerId(target))) !== 'trigger') {
+      var entryEnv = envelopeNodeById(innerOwnerId(target));
+      var entryRect = entryEnv ? getNodeRect(entryEnv.id, canvas) : null;
+      if (entryRect) inn = incomingPortPoint(entryRect, sourceId, entryEnv.id);
+    }
+    if (!out || !inn) return null;
     if (isLoopNode(source) && portId === 'body') {
       return buildLoopBodyPath(out, inn);
     }
@@ -3208,14 +4589,18 @@
     };
   }
 
-  function drawLink(svg, canvas, sourceId, targetId, cssClass, sourcePort) {
+  function drawLink(svg, canvas, sourceId, targetId, cssClass, sourcePort, exitHint) {
+    var visible = visibleCanvasNodes();
+    var visibleIds = {};
+    visible.forEach(function(n) { visibleIds[n.id] = true; });
+    if (!visibleIds[sourceId] || !visibleIds[targetId]) return;
     var target = state.nodes.find(function(n) { return n.id === targetId; });
     if (!target) return;
     var portId = sourcePort || 'main';
     if (isLoopNode(target) && isInLoopBody(target, sourceId)) {
       cssClass = (cssClass ? cssClass + ' ' : '') + 'connection-return';
     }
-    var route = buildConnectionPath(sourceId, targetId, canvas, portId);
+    var route = buildConnectionPath(sourceId, targetId, canvas, portId, exitHint);
     if (!route) return;
     var selected = state.selectedLink
       && state.selectedLink.sourceId === sourceId
@@ -3230,8 +4615,12 @@
     hit.addEventListener('click', function(e) {
       e.stopPropagation();
       e.preventDefault();
-      state.selectedNodeId = null;
+      clearNodeSelection();
       state.selectedLink = { sourceId: sourceId, targetId: targetId, portId: portId };
+      if (document.body && document.body.classList.contains('agent-embed-canvas')) {
+        openLinkContract(state.selectedLink);
+        return;
+      }
       render();
     });
     svg.appendChild(hit);
@@ -3255,9 +4644,9 @@
         chip.addEventListener('click', function(e) {
           e.stopPropagation();
           e.preventDefault();
-          state.selectedNodeId = null;
-          state.selectedLink = { sourceId: sourceId, targetId: targetId, portId: portId };
-          render();
+      clearNodeSelection();
+      state.selectedLink = { sourceId: sourceId, targetId: targetId, portId: portId };
+      render();
         });
         canvas.appendChild(chip);
       }
@@ -3267,12 +4656,36 @@
   function renderConnections(svg, canvas) {
     svg.innerHTML = '';
     canvas.querySelectorAll('.agent-link-debug').forEach(function(el) { el.remove(); });
+    var visibleIds = {};
+    visibleCanvasNodes().forEach(function(n) { visibleIds[n.id] = true; });
+    var drawnExit = {};
+    function paintLink(node, targetId, css, port) {
+      var target = state.nodes.find(function(n) { return n && String(n.id) === String(targetId); });
+      var srcEnv = node ? envelopeNodeById(innerOwnerId(node)) : null;
+      var tgtEnv = target ? envelopeNodeById(innerOwnerId(target)) : null;
+      if (srcEnv && target && String(target.id) !== String(srcEnv.id) && (!tgtEnv || String(tgtEnv.id) !== String(srcEnv.id))) {
+        drawLink(svg, canvas, node.id, srcEnv.id, css, port, targetId);
+        var ek = String(srcEnv.id) + '>' + String(targetId);
+        if (!drawnExit[ek]) {
+          drawnExit[ek] = 1;
+          drawLink(svg, canvas, srcEnv.id, targetId, css, 'main');
+        }
+        return;
+      }
+      if (isLocalInsertableNode(node)) {
+        var fk = String(node.id) + '>' + String(targetId);
+        if (drawnExit[fk]) return;
+        drawnExit[fk] = 1;
+      }
+      drawLink(svg, canvas, node.id, targetId, css, port);
+    }
     state.nodes.forEach(function(node) {
+      if (!visibleIds[node.id]) return;
       if (isConditionNode(node) && isCaseCondition(node)) {
         namedOutputPorts(node).forEach(function(p) {
           var css = p.id === 'default' ? 'connection-false' : 'connection-true';
           nodeNextPortIds(node, p.id).forEach(function(targetId) {
-            drawLink(svg, canvas, node.id, targetId, css, p.id);
+            paintLink(node, targetId, css, p.id);
           });
         });
         return;
@@ -3282,10 +4695,20 @@
       var bodyClass = isConditionNode(node) ? 'connection-true' : (isLoopNode(node) ? 'connection-body' : '');
       var doneClass = isLoopNode(node) ? 'connection-done' : 'connection-false';
       nodeNextIds(node).forEach(function(targetId) {
-        drawLink(svg, canvas, node.id, targetId, bodyClass, bodyPort);
+        paintLink(node, targetId, bodyClass, bodyPort);
       });
       nodeNextFalseIds(node).forEach(function(targetId) {
-        drawLink(svg, canvas, node.id, targetId, doneClass, donePort);
+        paintLink(node, targetId, doneClass, donePort);
+      });
+      if (node.brickId === 'visualization') {
+        ['create', 'save', 'delete'].forEach(function(port) {
+          nodeNextPortIds(node, port).forEach(function(targetId) {
+            paintLink(node, targetId, 'connection-viz-op', port);
+          });
+        });
+      }
+      nodeNextPortIds(node, 'stream').forEach(function(targetId) {
+        paintLink(node, targetId, 'connection-stream', 'stream');
       });
     });
   }
@@ -3293,6 +4716,7 @@
   function renderCanvas() {
     var canvas = document.getElementById('agentCanvas');
     if (!canvas) return;
+    if (!canvas.hasAttribute('tabindex')) canvas.setAttribute('tabindex', '-1');
     var svg = canvas.querySelector('svg.connections');
     if (!svg) {
       svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -3301,23 +4725,27 @@
     }
     canvas.querySelectorAll('.agent-node').forEach(function(n) { n.remove(); });
     var emptyHint = canvas.querySelector('.agent-canvas-empty');
-    if (!state.nodes.length) {
+    var visible = visibleCanvasNodes();
+    if (!visible.length) {
       if (!emptyHint) {
         emptyHint = document.createElement('div');
         emptyHint.className = 'agent-canvas-empty';
-        emptyHint.textContent = 'Glissez des blocs depuis la palette. Aucun lien automatique.';
         canvas.appendChild(emptyHint);
       }
+      emptyHint.textContent = isMainCanvasTab()
+        ? 'Glissez des blocs depuis la palette. Aucun lien automatique.'
+        : 'Ajoutez des blocs dans ce sous-agent. Ils n’existent que dans cet agent tant que vous ne le sauvez pas.';
       svg.innerHTML = '';
+      canvas.querySelectorAll('.agent-link-debug').forEach(function(el) { el.remove(); });
       return;
     }
     if (emptyHint) emptyHint.remove();
 
-    state.nodes.forEach(function(node) {
+    visible.forEach(function(node) {
       var brick = getBrick(node.brickId) || {};
       var el = document.createElement('div');
       el.className = 'agent-node kind-' + (node.kind || 'action');
-      if (node.id === state.selectedNodeId) el.classList.add('selected');
+      if (isNodeSelected(node.id)) el.classList.add('selected');
       var runInfo = state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[node.id] : null;
       if (runInfo && (runInfo.error || runInfo.status === 'failed')) el.classList.add('is-run-failed');
       else if (runInfo && runInfo.status) el.classList.add('is-run-' + runInfo.status);
@@ -3325,6 +4753,11 @@
       if (setupWarns.length) el.classList.add('is-incomplete');
       el.style.left = node.x + 'px';
       el.style.top = node.y + 'px';
+      if (isLocalInsertableNode(node)) {
+        el.style.width = envelopeWidth(node) + 'px';
+        el.style.height = envelopeHeight(node) + 'px';
+        el.style.zIndex = '1';
+      }
       el.dataset.id = node.id;
 
       var url = iconUrl(brick);
@@ -3335,10 +4768,18 @@
         : '<span class="emoji">' + (insertableLook && insertableLook.iconEmoji
           ? insertableLook.iconEmoji
           : ((brick.canvas && brick.canvas.iconEmoji) || '🔧')) + '</span>';
+      if (isGrouperAction(node)) {
+        var destMode = normalizeClientActionId((node.config && (node.config.actionId || node.config.operation)) || '') === 'table.unique-to';
+        icon = '<span class="emoji">' + (destMode ? '✉' : '🗂') + '</span>';
+        el.classList.add('agent-node--grouper');
+      }
 
       var namedPorts = namedOutputPorts(node);
-      var namedIns = namedInputPorts(node);
-      var isTrigger = node.brickId === 'trigger' || node.kind === 'trigger';
+      var namedIns = namedInputPorts(node) || [];
+      var leftIns = namedIns.filter(function(p) { return (p.side || 'left') === 'left'; });
+      var otherIns = namedIns.filter(function(p) { return (p.side || 'left') !== 'left'; });
+      var isTrigger = node.brickId === 'trigger' || node.kind === 'trigger'
+        || innerKindOf(node) === 'trigger';
       if (isConditionNode(node)) el.classList.add('agent-node--condition');
       var isCaseNode = isConditionNode(node) && isCaseCondition(node);
       if (isCaseNode) el.classList.add('agent-node--case');
@@ -3346,14 +4787,19 @@
       if (node.brickId === 'ia') el.classList.add('agent-node--ia');
       if (isInsertableAction(node)) el.classList.add('agent-node--insertable');
       else if (isComposeAction(node)) el.classList.add('agent-node--compose');
+      if (isLocalInsertableNode(node)) el.classList.add('agent-node--subagent-frame');
+      if (isInnerCanvasNode(node)) el.classList.add('agent-node--inner');
       if (node.brickId === 'data') el.classList.add('agent-node--data');
       if (node.brickId === 'visualization') el.classList.add('agent-node--visualization');
+      if (namedPorts && namedPorts.some(function(p) { return p.id === 'create'; })) el.classList.add('has-viz-ops');
 
       var inPorts = isTrigger
         ? ''
-        : '<span class="agent-node-port agent-node-port--left agent-node-port--in" data-port="left" aria-hidden="true"></span>';
-      if (namedIns) {
-        inPorts += namedIns.map(function(p) { return namedPortHtml(p, 'in'); }).join('');
+        : (leftIns.length
+          ? leftIns.map(function(p) { return namedPortHtml(p, 'in'); }).join('')
+          : '<span class="agent-node-port agent-node-port--left agent-node-port--in" data-port="left" aria-hidden="true"></span>');
+      if (otherIns.length) {
+        inPorts += otherIns.map(function(p) { return namedPortHtml(p, 'in'); }).join('');
       }
       var outPorts;
       if (isCaseNode) {
@@ -3374,12 +4820,16 @@
         extraBits.push(dataNodeSummary(node.config));
       }
       if (isInsertableAction(node)) {
-        extraBits.push('boîte noire');
-        if (insertableLook && insertableLook.hookSurface && insertableLook.hookSurface !== 'palette') {
-          extraBits.push('hook · ' + hookSurfaceLabel(insertableLook.hookSurface));
+        extraBits.push(isLocalInsertableNode(node) ? 'sous-agent local' : 'boîte noire');
+        if (innerKindOf(node) === 'trigger') extraBits.push('chaîne déclencheur');
+        else if (innerKindOf(node) === 'through') extraBits.push('flux traversant');
+        var hungBit = effectiveHookSurface(node);
+        if (hungBit) extraBits.push('hook · ' + hookSurfaceLabel(hungBit));
+      } else if (node.brickId === 'action') {
+        extraBits.push(actionChoiceBadgeLabel(node));
+        if (node.config && !isComposeAction(node)) {
+          extraBits.push(actionNodeSummary(node.config));
         }
-      } else if (node.brickId === 'action' && node.config && !isComposeAction(node)) {
-        extraBits.push(actionNodeSummary(node.config));
       }
       if (isComposeAction(node) && ((node.config && node.config.variables) || []).length) {
         extraBits.push(actionNodeSummary(node.config));
@@ -3428,8 +4878,16 @@
 
       el.setAttribute('data-tip', nodeTip);
       var extraBtns = '';
-      if (runInfo && runInfo.status && runInfo.status !== 'pending' && runInfo.status !== 'skipped') {
-        extraBtns += '<button type="button" class="agent-node-test agent-node-io-btn" data-open-node-io="1" title="Entrée et sortie du dernier run">I/O</button>';
+      var mailQuiet = (window.AgentFlowMailRead && window.AgentFlowMailRead.isMail(node))
+        || isCollectionListDataNode(node);
+      var projetVizNode = node.brickId === 'visualization'
+        && window.AgentFlowVizContract
+        && window.AgentFlowVizContract.isProjetDisplay(node.config);
+      if (!mailQuiet && (nodeLiveDebug(node)
+          || isCollectionOutput(node)
+          || projetVizNode
+          || (runInfo && runInfo.status && runInfo.status !== 'pending' && runInfo.status !== 'skipped'))) {
+        extraBtns += '<button type="button" class="agent-node-test agent-node-io-btn" data-open-node-io="1" title="Entrée et sortie">I/O</button>';
       }
       el.innerHTML = inPorts
         + '<div class="agent-node-head">' + icon
@@ -3442,9 +4900,9 @@
         + '<div class="agent-node-title-row">'
         + '<div class="agent-node-title">' + escapeHtml(nodeTitle)
         + runNodeBadgeHtml(node.id)
-        + (isInsertableAction(node) && insertableLook && insertableLook.hookSurface
-          && insertableLook.hookSurface !== 'palette'
-          ? ' <span class="agent-node-badge">hook · ' + escapeHtml(hookSurfaceLabel(insertableLook.hookSurface)) + '</span>'
+        + actionChoiceNodeBadgeHtml(node)
+        + (isInsertableAction(node) && effectiveHookSurface(node)
+          ? ' <span class="agent-node-badge">hook · ' + escapeHtml(hookSurfaceLabel(effectiveHookSurface(node))) + '</span>'
           : '')
         + '</div>'
         + (setupWarns.length
@@ -3454,9 +4912,19 @@
         + nsHtml
         + runNodeErrorHtml(node.id)
         + '</div></div>'
+        + '<button type="button" class="agent-node-delete" data-delete-node="' + escapeHtml(String(node.id))
+        + '" title="Supprimer ce bloc" aria-label="Supprimer">×</button>'
         + caseListHtml
         + extraBtns
-        + outPorts;
+        + outPorts
+        + (isLocalInsertableNode(node)
+          ? '<span class="agent-subagent-resize" data-resize="nw"></span>'
+            + '<span class="agent-subagent-resize" data-resize="ne"></span>'
+            + '<span class="agent-subagent-resize" data-resize="sw"></span>'
+            + '<span class="agent-subagent-resize" data-resize="se"></span>'
+            + '<span class="agent-subagent-resize" data-resize="e"></span>'
+            + '<span class="agent-subagent-resize" data-resize="s"></span>'
+          : '');
 
       el.addEventListener('mouseenter', function() { showPaletteTip(el); });
       el.addEventListener('mouseleave', hidePaletteTip);
@@ -3480,22 +4948,40 @@
       }
 
       el.addEventListener('click', function(e) {
-        if (e.target.closest('[data-open-node-io], [data-refresh-cases]')) {
+        if (e.target.closest('[data-open-node-io], [data-refresh-cases], [data-delete-node]')) {
           e.stopPropagation();
           e.preventDefault();
+          if (document.body && document.body.classList.contains('agent-embed-canvas')) {
+            openNodeIoModal(node);
+            return;
+          }
+          if (e.target.closest('[data-delete-node]')) deleteNodeById(node.id);
           return;
         }
         e.stopPropagation();
-        state.selectedNodeId = node.id;
+        if (document.body && document.body.classList.contains('agent-embed-canvas')) {
+          e.preventDefault();
+          openNodeIoModal(node);
+          return;
+        }
+        if (e.ctrlKey || e.metaKey) toggleNodeSelection(node.id);
+        else if (e.shiftKey) addNodeToSelection(node.id);
+        else selectOnlyNode(node.id);
         state.selectedLink = null;
         renderConfig();
         renderCanvas();
+        if (canvas && typeof canvas.focus === 'function') canvas.focus();
         refreshHookListForBlock(node, 'select');
       });
 
       el.addEventListener('dblclick', function(e) {
+        if (document.body && document.body.classList.contains('agent-embed-canvas')) return;
         e.stopPropagation();
         e.preventDefault();
+        if (isInsertableAction(node) && !isLocalInsertableNode(node)) {
+          openInnerTab(node);
+          return;
+        }
         openNodeConfig(node);
       });
 
@@ -3509,6 +4995,12 @@
 
       el.querySelectorAll('.agent-node-port--out').forEach(function(port) {
         port.addEventListener('pointerdown', function(e) {
+          if (document.body && document.body.classList.contains('agent-embed-canvas')) {
+            e.stopPropagation();
+            e.preventDefault();
+            openFlowContractModal(node, 'out');
+            return;
+          }
           if (e.button !== 0) return;
           if (state.paletteDragActive) return;
           e.stopPropagation();
@@ -3517,36 +5009,157 @@
         });
       });
 
+      el.querySelectorAll('[data-resize]').forEach(function(handle) {
+        handle.addEventListener('pointerdown', function(e) {
+          if (document.body && document.body.classList.contains('agent-embed-canvas')) return;
+          if (e.button !== 0) return;
+          e.stopPropagation();
+          e.preventDefault();
+          hidePaletteTip();
+          var corner = handle.getAttribute('data-resize') || 'se';
+          var startX = e.clientX;
+          var startY = e.clientY;
+          var startW = envelopeWidth(node);
+          var startH = envelopeHeight(node);
+          var startLeft = node.x;
+          var startTop = node.y;
+          var pendingUndo = captureCanvasState();
+          var didMove = false;
+          handle.setPointerCapture(e.pointerId);
+          function onResizeMove(ev) {
+            var delta = window.AgentFlowZoom
+              ? window.AgentFlowZoom.screenToLocalDelta(canvas, ev.clientX - startX, ev.clientY - startY)
+              : { x: ev.clientX - startX, y: ev.clientY - startY };
+            var dx = delta.x;
+            var dy = delta.y;
+            if (!didMove && (Math.abs(dx) > 1 || Math.abs(dy) > 1)) {
+              didMove = true;
+              if (!Array.isArray(state.undoStack)) state.undoStack = [];
+              state.undoStack.push(pendingUndo);
+              if (state.undoStack.length > UNDO_LIMIT) state.undoStack.shift();
+              state.redoStack = [];
+            }
+            var w = startW;
+            var h = startH;
+            var left = startLeft;
+            var top = startTop;
+            if (corner.indexOf('e') >= 0) w = startW + dx;
+            if (corner.indexOf('s') >= 0) h = startH + dy;
+            if (corner.indexOf('w') >= 0) {
+              w = startW - dx;
+              left = startLeft + dx;
+            }
+            if (corner.indexOf('n') >= 0) {
+              h = startH - dy;
+              top = startTop + dy;
+            }
+            if (w < SUBAGENT_MIN_W) {
+              if (corner.indexOf('w') >= 0) left -= (SUBAGENT_MIN_W - w);
+              w = SUBAGENT_MIN_W;
+            }
+            if (h < SUBAGENT_MIN_H) {
+              if (corner.indexOf('n') >= 0) top -= (SUBAGENT_MIN_H - h);
+              h = SUBAGENT_MIN_H;
+            }
+            if (!node.config || typeof node.config !== 'object') node.config = {};
+            node.config.innerW = w;
+            node.config.innerH = h;
+            node.x = left;
+            node.y = top;
+            el.style.width = w + 'px';
+            el.style.height = h + 'px';
+            el.style.left = left + 'px';
+            el.style.top = top + 'px';
+            paintEnvelopeInclusionPreview(node);
+            renderConnections(svg, canvas);
+          }
+          function onResizeUp() {
+            handle.removeEventListener('pointermove', onResizeMove);
+            handle.removeEventListener('pointerup', onResizeUp);
+            clearEnvelopeInclusionPreview();
+            syncEnvelopeMembership(node);
+            render();
+          }
+          handle.addEventListener('pointermove', onResizeMove);
+          handle.addEventListener('pointerup', onResizeUp);
+        });
+      });
+
       el.addEventListener('pointerdown', function(e) {
+        if (document.body && document.body.classList.contains('agent-embed-canvas')) return;
         if (e.button !== 0) return;
         hidePaletteTip();
-        if (e.target.closest('.agent-node-port, .agent-node-port-named, .agent-node-test, .agent-node-refresh')) return;
+        if (e.target.closest('.agent-node-port, .agent-node-port-named, .agent-node-test, .agent-node-refresh, [data-delete-node], [data-resize]')) return;
         e.preventDefault();
         var startX = e.clientX;
         var startY = e.clientY;
-        var ox = node.x;
-        var oy = node.y;
+        var group = isNodeSelected(node.id) ? selectedNodes() : [node];
+        if (isLocalInsertableNode(node)) {
+          innerNodesOf(node.id).forEach(function(n) {
+            if (!group.some(function(g) { return g && g.id === n.id; })) group.push(n);
+          });
+        }
+        var origins = group.map(function(n) { return { n: n, x: n.x, y: n.y }; });
+        var pendingUndo = captureCanvasState();
+        var didMove = false;
         el.setPointerCapture(e.pointerId);
         function onMove(ev) {
-          node.x = ox + (ev.clientX - startX);
-          node.y = oy + (ev.clientY - startY);
-          el.style.left = node.x + 'px';
-          el.style.top = node.y + 'px';
+          var delta = window.AgentFlowZoom
+            ? window.AgentFlowZoom.screenToLocalDelta(canvas, ev.clientX - startX, ev.clientY - startY)
+            : { x: ev.clientX - startX, y: ev.clientY - startY };
+          var dx = delta.x;
+          var dy = delta.y;
+          if (!didMove && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) {
+            didMove = true;
+            if (!Array.isArray(state.undoStack)) state.undoStack = [];
+            state.undoStack.push(pendingUndo);
+            if (state.undoStack.length > UNDO_LIMIT) state.undoStack.shift();
+            state.redoStack = [];
+          }
+          origins.forEach(function(o) {
+            o.n.x = o.x + dx;
+            o.n.y = o.y + dy;
+            var other = canvas.querySelector('.agent-node[data-id="' + String(o.n.id) + '"]');
+            if (other) {
+              other.style.left = o.n.x + 'px';
+              other.style.top = o.n.y + 'px';
+            }
+          });
+          if (didMove) {
+            syncAllEnvelopeMembership({ fit: false });
+            paintAllEnvelopeInclusionPreview();
+          }
           renderConnections(svg, canvas);
         }
         function onUp() {
           el.removeEventListener('pointermove', onMove);
           el.removeEventListener('pointerup', onUp);
+          clearEnvelopeInclusionPreview();
+          if (didMove) syncAllEnvelopeMembership();
           renderConnections(svg, canvas);
+          if (didMove) render();
         }
         el.addEventListener('pointermove', onMove);
         el.addEventListener('pointerup', onUp);
       });
 
       canvas.appendChild(el);
+      if (isLocalInsertableNode(node)) {
+        var exitPort = el.querySelector('.agent-node-port--right.agent-node-port--out');
+        var exitIds = liveEnvelopeExits(node);
+        if (exitPort && exitIds.length) {
+          var join = envelopeExitJunction(node, exitIds[0], canvas);
+          if (join) {
+            exitPort.style.top = (join.y - node.y) + 'px';
+            exitPort.style.transform = 'translateY(-50%)';
+          }
+        }
+      }
     });
 
+    drawInnerFrames(canvas);
     renderConnections(svg, canvas);
+    if (state.livePreviewOpen && !state.livePreviewRefreshing) scheduleLivePreview();
   }
 
   function cancelLinkDrag() {
@@ -3564,9 +5177,9 @@
   }
 
   function startLinkDrag(e, sourceId, side, canvas, svg, portId) {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) return;
     cancelLinkDrag();
 
-    var rect = canvas.getBoundingClientRect();
     var preview = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     preview.setAttribute('class', 'connection-preview');
     svg.appendChild(preview);
@@ -3588,11 +5201,8 @@
       }
       var from = portPoint();
       if (!from) return;
-      var to = {
-        x: ev.clientX - rect.left,
-        y: ev.clientY - rect.top,
-        side: 'left'
-      };
+      var to = canvasPoint(canvas, ev);
+      to.side = 'left';
       var previewPath = sourcePort === 'body'
         ? buildLoopBodyPath(from, to)
         : { d: buildCurvePath(from, to) };
@@ -3612,7 +5222,12 @@
       var targetEl = document.elementFromPoint(ev.clientX, ev.clientY);
       var targetNodeEl = targetEl && targetEl.closest('.agent-node');
       if (targetNodeEl && targetNodeEl.dataset.id !== sourceId) {
-        connectNodes(sourceId, targetNodeEl.dataset.id, sourcePort);
+        pushCanvasUndo();
+        var hit = targetEl.closest('[data-port-id]');
+        var targetPort = hit && hit.classList.contains('agent-node-port--in')
+          ? (hit.getAttribute('data-port-id') || '')
+          : '';
+        connectNodes(sourceId, targetNodeEl.dataset.id, sourcePort, targetPort);
         render();
         return;
       }
@@ -3638,47 +5253,15 @@
   }
 
   function facebookPageLabel(page) {
-    if (!page) return '';
-    var name = page.pageName || page.pageId || '';
-    var id = page.pageId || '';
-    if (name && id && name !== id) return name + ' (' + id + ')';
-    return name || id;
+    return FbLabels.facebookPageLabel(page);
   }
 
   function findFacebookPage(pageId) {
-    var pid = String(pageId || '').trim();
-    if (!pid) return null;
-    return (state.facebookPages || []).find(function(p) { return String(p.pageId) === pid; }) || null;
+    return FbLabels.findFacebookPage(state.facebookPages, pageId);
   }
 
   function facebookPageOptionsHtml(selectedId, allowEmpty) {
-    var sel = String(selectedId || '');
-    var opts = [];
-    if (allowEmpty) {
-      opts.push('<option value="">— Choisir une page —</option>');
-    }
-    if (!state.facebookPagesLoaded) {
-      opts.push('<option value="" disabled>Chargement…</option>');
-    } else if (!(state.facebookPages || []).length) {
-      opts.push('<option value="" disabled>Aucune page connectée</option>');
-    } else {
-      state.facebookPages.forEach(function(p) {
-        var id = String(p.pageId || '');
-        var disabled = p.hasToken === false ? ' disabled' : '';
-        var suffix = p.hasToken === false ? ' (token manquant)' : '';
-        opts.push(
-          '<option value="' + escapeHtml(id) + '"' +
-          (sel === id ? ' selected' : '') +
-          disabled + '>' +
-          escapeHtml(facebookPageLabel(p) + suffix) +
-          '</option>'
-        );
-      });
-      if (sel && !findFacebookPage(sel)) {
-        opts.push('<option value="' + escapeHtml(sel) + '" selected>' + escapeHtml(sel) + ' (hors liste)</option>');
-      }
-    }
-    return opts.join('');
+    return FbLabels.facebookPageOptionsHtml(state.facebookPages, state.facebookPagesLoaded, selectedId, allowEmpty);
   }
 
   function findFacebookAccountByPageId(pageId) {
@@ -3779,24 +5362,15 @@
   }
 
   function providerFromConnectorId(connectorId) {
-    var id = String(connectorId || '').toLowerCase();
-    if (id === 'http-generic' || id === 'http') return 'http';
-    if (id === 'mail-in' || id === 'mail-out' || id === 'mail') return 'mail';
-    if (id === 'facebook' || id === 'facebook-out') return 'facebook';
-    return id;
+    return Connectors.providerFromConnectorId(connectorId);
   }
 
   function connectorIdFromProvider(provider) {
-    var p = String(provider || '').toLowerCase();
-    if (p === 'http') return 'http-generic';
-    if (p === 'mail') return 'mail-in';
-    if (p === 'facebook') return 'facebook';
-    return p;
+    return Connectors.connectorIdFromProvider(provider);
   }
 
   function instanceIdOf(inst) {
-    if (!inst) return '';
-    return String(inst._id || inst.id || '');
+    return Connectors.instanceIdOf(inst);
   }
 
   function instanceLabel(inst) {
@@ -3853,32 +5427,7 @@
   }
 
   function listMailAccountsFromConfig() {
-    var cfg = state.mailConfig;
-    if (!cfg) return [];
-    var out = [];
-    var seen = {};
-    function pushAcc(id, label, email, mailbox) {
-      var key = String(id || email || '');
-      if (!key || seen[key]) return;
-      seen[key] = true;
-      out.push({
-        id: key,
-        label: String(label || email || key),
-        email: String(email || ''),
-        mailbox: mailbox || 'INBOX'
-      });
-    }
-    (cfg.comptes || []).forEach(function(c) {
-      if (!c || c.enabled === false) return;
-      pushAcc(c.id || c.email, c.from_name || c.email, c.email, c.imap_mailbox);
-    });
-    var profiles = cfg.smtp_profiles || {};
-    Object.keys(profiles).forEach(function(id) {
-      var p = profiles[id] || {};
-      var email = (p.smtp && p.smtp.auth && p.smtp.auth.user) || p.email || id;
-      pushAcc(id, p.from_name || p.name || email, email, 'INBOX');
-    });
-    return out;
+    return MailQuery.listMailAccountsFromConfig(state.mailConfig);
   }
 
   function listDataAccounts(provider) {
@@ -4002,8 +5551,7 @@
   }
 
   function isLocalDataProvider(provider) {
-    var p = String(provider || '').toLowerCase();
-    return p === 'json' || p === 'database' || p === 'flow' || p === 'flux';
+    return Connectors.isLocalDataProvider(provider);
   }
 
   function listCreatedDataProviders() {
@@ -4019,47 +5567,22 @@
   function dataProviderLabel(provider) {
     var contract = getConnectorContract(provider);
     if (contract && contract.label) return contract.label;
-    if (provider === 'mail') return 'Mail';
-    if (provider === 'facebook') return 'Facebook';
-    if (provider === 'http') return 'HTTP';
-    if (provider === 'json') return 'Collection / liste';
-    if (provider === 'database') return 'Base (agent)';
-    if (provider === 'flow' || provider === 'flux') return 'Flux (parent)';
-    return provider || 'Canal';
+    return Connectors.dataProviderLabel(provider);
   }
 
   function outputProviderLabel(provider) {
     var p = String(provider || '').toLowerCase();
     var type = connectorTypeById(outputConnectorIdForProvider(p)) || connectorTypeById(p);
     if (type && type.name) return type.name;
-    if (p === 'mail') return 'Mail sortant';
-    if (p === 'facebook') return 'Facebook (sortant)';
-    if (p === 'webhook' || p === 'http') return 'HTTP générique';
-    if (p === 'disk') return 'Fichier (disque)';
-    if (p === 'collection') return 'Collection';
-    if (p === 'flow' || p === 'flux') return 'Flux nommé';
-    return provider || 'Destination';
+    return Connectors.outputProviderLabel(provider);
   }
 
   function connectorEmitsOutbound(type) {
-    if (!type) return false;
-    var dir = String(type.direction || '').toLowerCase();
-    var caps = Array.isArray(type.capabilities) ? type.capabilities : [];
-    var hasSend = caps.some(function(c) {
-      var cap = String(c || '');
-      return cap === 'emit.mail' || cap === 'emit.http' || cap === 'emit.reply' || cap === 'emit.publish';
-    });
-    if (dir === 'output') return true;
-    if (dir === 'bidirectional') return hasSend;
-    return false;
+    return Connectors.connectorEmitsOutbound(type);
   }
 
   function outputConnectorIdForProvider(provider) {
-    var p = String(provider || '').toLowerCase();
-    if (p === 'mail') return 'mail-out';
-    if (p === 'facebook') return connectorTypeById('facebook-out') ? 'facebook-out' : 'facebook';
-    if (p === 'webhook' || p === 'http') return 'http-generic';
-    return p;
+    return Connectors.outputConnectorIdForProvider(provider, !!connectorTypeById('facebook-out'));
   }
 
   function outputConnectorIdFromNode(node) {
@@ -4116,6 +5639,9 @@
     if (!list.some(function(t) { return String(t.id) === 'flow'; })) {
       list.unshift({ id: 'flow', name: 'Flux nommé' });
     }
+    if (!list.some(function(t) { return String(t.id) === 'parametre'; })) {
+      list.splice(1, 0, { id: 'parametre', name: 'Paramètres (self)' });
+    }
     return list;
   }
 
@@ -4141,7 +5667,8 @@
 
   function outputNeedsAccount(providerOrConnectorId) {
     var p = String(providerOrConnectorId || '').toLowerCase();
-    if (!p || p === 'disk' || p === 'collection' || p === 'flow' || p === 'flux') return false;
+    if (!p || p === 'disk' || p === 'collection' || p === 'flow' || p === 'flux'
+        || p === 'parametre' || p === 'parameter' || p === 'self') return false;
     return true;
   }
 
@@ -4149,7 +5676,9 @@
     if (!node || node.brickId !== 'output') return false;
     var p = nodeProvider(node);
     var cid = String((node.config && node.config.connectorId) || '').toLowerCase();
-    return p === 'collection' || cid === 'collection';
+    if (p === 'collection' || cid === 'collection') return true;
+    if (String((node.config && (node.config.collectionId || node.config.collectionNamespace)) || '').trim()) return true;
+    return false;
   }
 
   function isFlowOutput(node) {
@@ -4157,6 +5686,14 @@
     var p = nodeProvider(node);
     var cid = String((node.config && node.config.connectorId) || '').toLowerCase();
     return p === 'flow' || p === 'flux' || cid === 'flow' || cid === 'flux';
+  }
+
+  function isParameterOutput(node) {
+    if (!node || node.brickId !== 'output') return false;
+    var p = nodeProvider(node);
+    var cid = String((node.config && node.config.connectorId) || '').toLowerCase();
+    return p === 'parametre' || p === 'parameter' || p === 'self'
+      || cid === 'parametre' || cid === 'parameter' || cid === 'self';
   }
 
   function uniqueExportFields(node) {
@@ -4185,7 +5722,7 @@
   }
 
   function ensureFlowExportFields(node) {
-    if (!node || !isFlowOutput(node)) return;
+    if (!node || (!isFlowOutput(node) && !isParameterOutput(node))) return;
     if (!node.config || typeof node.config !== 'object') node.config = {};
     if (Array.isArray(node.config.exportFields)) return;
     var fromMap = mappingExportFieldSources(node);
@@ -4223,6 +5760,18 @@
       node.config.accountRef = '';
       node.config.templateId = '';
       if (!String(node.config.exportName || '').trim()) node.config.exportName = 'chrome';
+      if (!Array.isArray(node.config.exportFields)) node.config.exportFields = [];
+      return;
+    }
+    if (cid === 'parametre' || cid === 'parameter' || cid === 'self') {
+      node.config.provider = 'parametre';
+      node.config.connectorId = 'parametre';
+      node.config.instanceId = '';
+      node.config.pageId = '';
+      node.config.pageName = '';
+      node.config.accountRef = '';
+      node.config.templateId = '';
+      if (!String(node.config.exportName || '').trim()) node.config.exportName = 'hook';
       if (!Array.isArray(node.config.exportFields)) node.config.exportFields = [];
       return;
     }
@@ -4365,13 +5914,7 @@
   }
 
   function facebookKindLabel(id) {
-    var labels = {
-      posts: 'Publications',
-      comments: 'Commentaires',
-      messages: 'Messages privés',
-      notifications: 'Notifications'
-    };
-    return labels[id] || id;
+    return FbLabels.facebookKindLabel(id);
   }
 
   function facebookListenKindIds(node) {
@@ -4508,7 +6051,41 @@
     return Array.isArray(cfg.modelFields) && cfg.modelFields.length > 0;
   }
 
+  function intentionListColumnFields() {
+    return [
+      { key: 'name', label: 'Nom', type: 'text', required: true },
+      { key: 'definition', label: 'Définition', type: 'textarea' },
+      { key: 'priority', label: 'Priorité', type: 'text' }
+    ];
+  }
+
+  function intentionListPresetId(node) {
+    var cfg = (node && node.config) || {};
+    var preset = String(cfg.presetId || '').trim();
+    if (preset === 'hook') return '';
+    if (preset === 'mail' || preset === 'reseaux-sociaux' || preset === 'contact') return preset;
+    var ns = String(cfg.collectionNamespace || '').toLowerCase();
+    if (ns.indexOf('preset-intentions-') === 0) {
+      return ns.slice('preset-intentions-'.length) || preset || 'mail';
+    }
+    var name = String(cfg.modelName || '').toLowerCase();
+    if (name.indexOf('intention') >= 0) return preset || 'mail';
+    return '';
+  }
+
+  function isIntentionListNode(node) {
+    return !!intentionListPresetId(node);
+  }
+
+  function ensureIntentionListFields(node) {
+    if (!node || !isIntentionListNode(node)) return;
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    if (Array.isArray(node.config.modelFields) && node.config.modelFields.length) return;
+    node.config.modelFields = intentionListColumnFields();
+  }
+
   function collectionListFields(node) {
+    ensureIntentionListFields(node);
     var fields = [];
     var seen = {};
     ((node && node.config && node.config.modelFields) || []).forEach(function(f) {
@@ -4532,7 +6109,64 @@
         fields.push({ key: f.key, label: f.label, type: 'text' });
       });
     }
+    if (!fields.length && isIntentionListNode(node)) {
+      intentionListColumnFields().forEach(function(f) {
+        fields.push({
+          key: f.key,
+          label: f.label,
+          type: f.type || 'text',
+          required: !!f.required
+        });
+      });
+    }
     return fields;
+  }
+
+  function collectionWriteModeOf(node) {
+    var mode = String((node && node.config && node.config.writeMode) || 'insert').toLowerCase();
+    if (mode === 'update' || mode === 'upsert' || mode === 'delete' || mode === 'remove') {
+      return mode === 'remove' ? 'delete' : mode;
+    }
+    return 'insert';
+  }
+
+  function collectionMatchFieldOf(node, writeMode) {
+    var raw = String((node && node.config && node.config.matchField) || '').trim();
+    if (raw) return raw;
+    if (writeMode === 'upsert') return 'sourceRef';
+    if (writeMode === 'update' || writeMode === 'delete') return 'id';
+    return '';
+  }
+
+  function collectionMatchFieldOptionsHtml(node, selected, includeEmpty) {
+    var html = '';
+    if (includeEmpty) {
+      html += '<option value=""' + (!selected ? ' selected' : '') + '>— Toutes les lignes</option>';
+    }
+    html += '<option value="id"' + (selected === 'id' ? ' selected' : '') + '>Identifiant (id)</option>';
+    html += '<option value="sourceRef"' + (selected === 'sourceRef' ? ' selected' : '') + '>Même événement (mail / message)</option>';
+    collectionListFields(node).forEach(function(f) {
+      if (!f || !f.key || f.key === 'id') return;
+      html += '<option value="' + escapeHtml(f.key) + '"' + (selected === f.key ? ' selected' : '') + '>'
+        + escapeHtml(f.label || f.key) + '</option>';
+    });
+    return html;
+  }
+
+  function collectionCrudHint(writeMode, matchField) {
+    if (writeMode === 'insert') {
+      return 'Chaque passage crée une ligne. Les champs se branchent ci-dessous.';
+    }
+    if (writeMode === 'delete') {
+      return 'Supprime la ligne dont la clé correspond. Pas besoin de brancher les champs.';
+    }
+    if (writeMode === 'update') {
+      return 'Met à jour la ligne existante. Si la clé est absente, le run échoue.';
+    }
+    if (matchField === 'sourceRef') {
+      return 'Crée ou met à jour la ligne du même mail / commentaire (sourceRef).';
+    }
+    return 'Si une ligne a déjà cette clé, elle est mise à jour ; sinon elle est créée.';
   }
 
   function contractFieldsForDataNode(node) {
@@ -4577,6 +6211,26 @@
         out.push(f);
       });
     }
+    var flowProvider = String(resolveDataProvider(node) || (node.config && node.config.provider) || '').toLowerCase();
+    if (flowProvider === 'flow' || flowProvider === 'flux') {
+      [
+        { key: 'text', label: 'Texte' },
+        { key: 'html', label: 'HTML' },
+        { key: 'css', label: 'CSS' },
+        { key: 'surface', label: 'Surface' },
+        { key: 'label', label: 'Libellé' },
+        { key: 'response', label: 'Réponse' }
+      ].forEach(function(f) {
+        if (seen[f.key]) return;
+        seen[f.key] = true;
+        out.push({
+          key: f.key,
+          label: f.label,
+          type: 'text',
+          hint: describeContextField(f.key)
+        });
+      });
+    }
     return out;
   }
 
@@ -4588,7 +6242,10 @@
     'mail-delete': 'mail.delete',
     'mail-save-attachments': 'mail.save-attachments',
     'mark-seen': 'mail.mark-seen',
-    'mark-unseen': 'mail.mark-unseen'
+    'mark-unseen': 'mail.mark-unseen',
+    'table.group-by': 'table.group',
+    'table.destinataires': 'table.unique-to',
+    'table.unique-destinataire': 'table.unique-to'
   };
 
   function normalizeClientActionId(raw) {
@@ -4613,6 +6270,12 @@
         if (!group && (String(c.provider) === key || String(c.connectorId) === key)) group = c;
       });
     }
+    return (group && Array.isArray(group.actions)) ? group.actions : [];
+  }
+
+  function listTableActions() {
+    var contracts = state.actionContracts;
+    var group = contracts && contracts.connectors && contracts.connectors.table;
     return (group && Array.isArray(group.actions)) ? group.actions : [];
   }
 
@@ -4655,13 +6318,785 @@
     return !!(cfg.insertable || cfg.subFlowId || cfg.subTemplateId);
   }
 
+  function innerOwnerId(node) {
+    return String((node && node.innerOf) || '').trim();
+  }
+
+  function isInnerCanvasNode(node) {
+    return !!innerOwnerId(node);
+  }
+
+  function innerKindOf(node) {
+    return String((node && node.config && node.config.innerKind) || '').trim().toLowerCase();
+  }
+
+  function isLocalInsertableNode(node) {
+    if (!isInsertableAction(node)) return false;
+    var cfg = node.config || {};
+    return !String(cfg.subFlowId || '').trim() && !String(cfg.subTemplateId || '').trim();
+  }
+
+  function envelopeWidth(node) {
+    if (!isLocalInsertableNode(node)) return NODE_WIDTH;
+    var w = Number(node.config && node.config.innerW);
+    return Number.isFinite(w) && w >= SUBAGENT_MIN_W ? w : SUBAGENT_DEFAULT_W;
+  }
+
+  function envelopeHeight(node) {
+    if (!isLocalInsertableNode(node)) return NODE_HEIGHT;
+    var h = Number(node.config && node.config.innerH);
+    return Number.isFinite(h) && h >= SUBAGENT_MIN_H ? h : SUBAGENT_DEFAULT_H;
+  }
+
+  function nodeBox(node) {
+    return {
+      x: Number(node && node.x) || 0,
+      y: Number(node && node.y) || 0,
+      w: isLocalInsertableNode(node) ? envelopeWidth(node) : NODE_WIDTH,
+      h: isLocalInsertableNode(node) ? envelopeHeight(node) : NODE_HEIGHT
+    };
+  }
+
+  function nodeFitsInEnvelope(n, env) {
+    if (!n || !env || String(n.id) === String(env.id)) return false;
+    if (isInsertableAction(n)) return false;
+    var box = nodeBox(env);
+    var cx = (Number(n.x) || 0) + NODE_WIDTH / 2;
+    var cy = (Number(n.y) || 0) + NODE_HEIGHT / 2;
+    var pad = 10;
+    return cx >= box.x + pad && cx <= box.x + box.w - pad && cy >= box.y + pad && cy <= box.y + box.h - pad;
+  }
+
+  function envelopeWantedInnerIds(env) {
+    var want = {};
+    if (!isLocalInsertableNode(env)) return want;
+    var envId = String(env.id);
+    state.nodes.forEach(function(n) {
+      if (!nodeFitsInEnvelope(n, env) || n.innerBorrowed) return;
+      var otherId = innerOwnerId(n);
+      if (otherId && otherId !== envId) {
+        var other = state.nodes.find(function(x) { return x && String(x.id) === otherId; });
+        if (other && nodeFitsInEnvelope(n, other) && envelopeWidth(other) * envelopeHeight(other) <= envelopeWidth(env) * envelopeHeight(env)) {
+          return;
+        }
+      }
+      want[String(n.id)] = true;
+    });
+    return want;
+  }
+
+  function applyEnvelopeInclusionClasses(want) {
+    var canvas = document.getElementById('agentCanvas');
+    if (!canvas) return;
+    canvas.querySelectorAll('.agent-node').forEach(function(el) {
+      if (el.classList.contains('agent-node--subagent-frame')) {
+        el.classList.remove('agent-node--inner-preview', 'agent-node--inner');
+        return;
+      }
+      var id = String(el.getAttribute('data-id') || '');
+      var inside = !!(id && want[id]);
+      el.classList.toggle('agent-node--inner-preview', inside);
+      el.classList.toggle('agent-node--inner', inside);
+    });
+  }
+
+  function paintEnvelopeInclusionPreview(env) {
+    applyEnvelopeInclusionClasses(envelopeWantedInnerIds(env));
+  }
+
+  function paintAllEnvelopeInclusionPreview() {
+    var want = {};
+    state.nodes.filter(isLocalInsertableNode).forEach(function(env) {
+      var bag = envelopeWantedInnerIds(env);
+      Object.keys(bag).forEach(function(id) { want[id] = true; });
+    });
+    applyEnvelopeInclusionClasses(want);
+  }
+
+  function clearEnvelopeInclusionPreview() {
+    var canvas = document.getElementById('agentCanvas');
+    if (!canvas) return;
+    canvas.querySelectorAll('.agent-node--inner-preview').forEach(function(el) {
+      el.classList.remove('agent-node--inner-preview');
+    });
+  }
+
+  function syncEnvelopeMembership(env, opts) {
+    opts = opts || {};
+    if (!isLocalInsertableNode(env)) return;
+    if (!env.config || typeof env.config !== 'object') env.config = {};
+    var envId = String(env.id);
+    var want = envelopeWantedInnerIds(env);
+    state.nodes.forEach(function(n) {
+      if (!n || n.innerBorrowed) return;
+      if (want[String(n.id)]) n.innerOf = env.id;
+      else if (String(n.innerOf || '') === envId) n.innerOf = '';
+    });
+    var inner = innerNodesOf(env.id).filter(function(n) { return n && !n.innerBorrowed; });
+    env.config.innerKind = inner.some(function(n) {
+      return n.kind === 'trigger' || n.brickId === 'trigger';
+    }) ? 'trigger' : 'through';
+    var innerIds = {};
+    innerIds[envId] = true;
+    inner.forEach(function(n) { innerIds[String(n.id)] = true; });
+    var exits = [];
+    inner.forEach(function(n) {
+      allOutgoingIds(n).forEach(function(id) {
+        var s = String(id || '');
+        if (!s || innerIds[s]) return;
+        if (exits.indexOf(s) === -1) exits.push(s);
+      });
+    });
+    if (!exits.length) {
+      nodeNextIds(env).forEach(function(id) {
+        var s = String(id || '');
+        if (!s || innerIds[s]) return;
+        if (exits.indexOf(s) === -1) exits.push(s);
+      });
+    }
+    env.nextIds = exits;
+    syncNextAliases(env);
+    if (opts.fit !== false) fitEnvelopeAroundInner(env);
+  }
+
+  function fitEnvelopeAroundInner(env) {
+    if (!isLocalInsertableNode(env)) return false;
+    if (!env.config || typeof env.config !== 'object') env.config = {};
+    var inner = innerNodesOf(env.id).filter(function(n) { return n && !n.innerBorrowed; });
+    if (!inner.length) return false;
+    var pad = SUBAGENT_FIT_PAD;
+    var padTop = SUBAGENT_FIT_PAD_TOP;
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    inner.forEach(function(n) {
+      var box = nodeBox(n);
+      minX = Math.min(minX, box.x);
+      minY = Math.min(minY, box.y);
+      maxX = Math.max(maxX, box.x + box.w);
+      maxY = Math.max(maxY, box.y + box.h);
+    });
+    var nextX = Math.min(Number(env.x) || 0, minX - pad);
+    var nextY = Math.min(Number(env.y) || 0, minY - padTop);
+    var nextR = Math.max((Number(env.x) || 0) + envelopeWidth(env), maxX + pad);
+    var nextB = Math.max((Number(env.y) || 0) + envelopeHeight(env), maxY + pad);
+    var nextW = Math.max(SUBAGENT_MIN_W, nextR - nextX);
+    var nextH = Math.max(SUBAGENT_MIN_H, nextB - nextY);
+    var changed = nextX !== env.x || nextY !== env.y
+      || nextW !== envelopeWidth(env) || nextH !== envelopeHeight(env);
+    if (!changed) return false;
+    env.x = nextX;
+    env.y = nextY;
+    env.config.innerW = nextW;
+    env.config.innerH = nextH;
+    var canvas = document.getElementById('agentCanvas');
+    var el = canvas && canvas.querySelector('.agent-node[data-id="' + env.id + '"]');
+    if (el) {
+      el.style.left = nextX + 'px';
+      el.style.top = nextY + 'px';
+      el.style.width = nextW + 'px';
+      el.style.height = nextH + 'px';
+    }
+    return true;
+  }
+
+  function syncAllEnvelopeMembership(opts) {
+    state.nodes.filter(isLocalInsertableNode).forEach(function(env) {
+      syncEnvelopeMembership(env, opts);
+    });
+  }
+
+  function innerNodesOf(insertableId) {
+    var want = String(insertableId || '').trim();
+    if (!want) return [];
+    return state.nodes.filter(function(n) { return n && String(n.innerOf || '') === want; });
+  }
+
+  function isMainCanvasTab() {
+    return String(state.activeCanvasTab || 'main') === 'main';
+  }
+
+  function rewriteOutgoingIds(node, mapId) {
+    function mapList(list) {
+      var out = [];
+      var seen = {};
+      (list || []).forEach(function(id) {
+        var next = mapId(id);
+        var items = Array.isArray(next) ? next : [next];
+        items.forEach(function(item) {
+          var s = item == null ? '' : String(item);
+          if (!s || seen[s]) return;
+          seen[s] = true;
+          out.push(s);
+        });
+      });
+      return out;
+    }
+    node.nextIds = mapList(nodeNextIds(node));
+    node.nextFalseIds = mapList(nodeNextFalseIds(node));
+    var ports = nodeNextPortMap(node);
+    var nextMap = {};
+    Object.keys(ports).forEach(function(port) {
+      var mapped = mapList(ports[port]);
+      if (mapped.length) nextMap[port] = mapped;
+    });
+    node.nextPortIds = nextMap;
+    syncNextAliases(node);
+  }
+
+  function collectOuterChainIds(startId) {
+    var byId = {};
+    state.nodes.forEach(function(n) { if (n && n.id) byId[String(n.id)] = n; });
+    var out = [];
+    var seen = {};
+    var q = [String(startId || '')];
+    while (q.length) {
+      var id = String(q.shift() || '').trim();
+      if (!id || seen[id]) continue;
+      var n = byId[id];
+      if (!n || isInnerCanvasNode(n)) continue;
+      seen[id] = true;
+      out.push(id);
+      allOutgoingIds(n).forEach(function(next) { q.push(String(next)); });
+    }
+    return out;
+  }
+
+  function wrapSelectedNodes(ids, opts) {
+    opts = opts || {};
+    var selected = {};
+    (ids || []).forEach(function(id) {
+      var s = String(id || '').trim();
+      if (s) selected[s] = true;
+    });
+    var inner = state.nodes.filter(function(n) { return n && selected[String(n.id)]; });
+    if (inner.length < 1) return { ok: false, message: 'Sélection vide.' };
+    if (inner.some(isInnerCanvasNode)) {
+      return { ok: false, message: 'Impossible d’encapsuler des blocs déjà dans un sous-agent.' };
+    }
+    if (inner.some(isInsertableAction)) {
+      return { ok: false, message: 'Retirez le pavé sous-agent de la sélection.' };
+    }
+    var hasTrigger = inner.some(function(n) { return n.kind === 'trigger' || n.brickId === 'trigger'; });
+    var kind = hasTrigger ? 'trigger' : 'through';
+    var minX = Infinity;
+    var minY = Infinity;
+    var maxX = -Infinity;
+    var maxY = -Infinity;
+    inner.forEach(function(n) {
+      var nx = Number(n.x) || 0;
+      var ny = Number(n.y) || 0;
+      minX = Math.min(minX, nx);
+      minY = Math.min(minY, ny);
+      maxX = Math.max(maxX, nx + NODE_WIDTH);
+      maxY = Math.max(maxY, ny + NODE_HEIGHT);
+    });
+    var padX = SUBAGENT_FIT_PAD;
+    var padY = SUBAGENT_FIT_PAD_TOP;
+    var insertable = {
+      id: createId(),
+      brickId: 'action',
+      kind: 'action',
+      operation: 'action.run',
+      name: uniqueNodeName(String(opts.name || 'Sous-agent').trim() || 'Sous-agent'),
+      slug: '',
+      config: {
+        insertable: true,
+        innerKind: kind,
+        innerComment: String(opts.comment || '').trim(),
+        innerExpanded: true,
+        innerW: Math.max(SUBAGENT_MIN_W, maxX - minX + padX * 2),
+        innerH: Math.max(SUBAGENT_MIN_H, maxY - minY + padY + padX),
+        actionId: 'ia.compose',
+        operation: 'ia.compose'
+      },
+      x: minX - padX,
+      y: minY - padY,
+      nextIds: [],
+      nextFalseIds: [],
+      nextPortIds: {},
+      nextId: null,
+      nextFalseId: null
+    };
+    var innerIds = {};
+    inner.forEach(function(n) { innerIds[String(n.id)] = true; });
+    var exits = [];
+    state.nodes.forEach(function(n) {
+      if (!n) return;
+      if (innerIds[String(n.id)]) {
+        rewriteOutgoingIds(n, function(tid) {
+          if (innerIds[String(tid)]) return tid;
+          var s = String(tid || '').trim();
+          if (s && exits.indexOf(s) === -1) exits.push(s);
+          if (s) {
+            if (!insertable.config.innerOut || typeof insertable.config.innerOut !== 'object') {
+              insertable.config.innerOut = {};
+            }
+            var bag = insertable.config.innerOut[String(n.id)] || [];
+            if (bag.indexOf(s) === -1) bag.push(s);
+            insertable.config.innerOut[String(n.id)] = bag;
+          }
+          return insertable.id;
+        });
+        n.innerOf = insertable.id;
+        return;
+      }
+      rewriteOutgoingIds(n, function(tid) {
+        return innerIds[String(tid)] ? insertable.id : tid;
+      });
+    });
+    if (kind === 'trigger') {
+      state.nodes.forEach(function(n) {
+        if (!n || innerIds[String(n.id)] || String(n.id) === String(insertable.id)) return;
+        rewriteOutgoingIds(n, function(tid) {
+          return String(tid) === String(insertable.id) ? null : tid;
+        });
+      });
+    }
+    insertable.nextIds = exits.slice();
+    syncNextAliases(insertable);
+    ensureNodeSlug(insertable);
+    state.nodes.push(insertable);
+    return { ok: true, insertable: insertable, kind: kind };
+  }
+
+  function encapsulateSelection(ids) {
+    var list = (ids && ids.length) ? ids : selectedIdList();
+    if (list.length < 1) return false;
+    pushCanvasUndo();
+    var result = wrapSelectedNodes(list);
+    if (!result.ok) {
+      if (state.undoStack && state.undoStack.length) applyCanvasState(state.undoStack.pop());
+      alert(result.message || 'Impossible d’encapsuler.');
+      return false;
+    }
+    selectOnlyNode(result.insertable.id);
+    render();
+    return true;
+  }
+
+  function encapsulateTriggerChain(node) {
+    if (!node || (node.kind !== 'trigger' && node.brickId !== 'trigger')) return false;
+    return encapsulateSelection(collectOuterChainIds(node.id));
+  }
+
+  function toggleInsertableExpanded(node) {
+    if (!isInsertableAction(node)) return;
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    var next = !node.config.innerExpanded;
+    if (next && !isLocalInsertableNode(node) && String((node.config && node.config.subFlowId) || '').trim()) {
+      ensurePublishedInnerNodes(node).then(function() {
+        node.config.innerExpanded = true;
+        render();
+      });
+      return;
+    }
+    node.config.innerExpanded = next;
+    if (next) setActiveCanvasTab('main');
+    render();
+  }
+
+  function ensureCanvasTab(id, label, kind) {
+    if (!Array.isArray(state.canvasTabs) || !state.canvasTabs.length) {
+      state.canvasTabs = [{ id: 'main', label: 'Principal', kind: 'main' }];
+    }
+    var want = String(id || '').trim();
+    if (!want || state.canvasTabs.some(function(t) { return String(t.id) === want; })) return;
+    state.canvasTabs.push({
+      id: want,
+      label: String(label || 'Sous-agent').trim() || 'Sous-agent',
+      kind: kind || 'local'
+    });
+  }
+
+  function setActiveCanvasTab(id) {
+    state.activeCanvasTab = String(id || 'main') || 'main';
+    var vis = {};
+    visibleCanvasNodes().forEach(function(n) { if (n) vis[String(n.id)] = true; });
+    if (state.selectedNodeId && !vis[String(state.selectedNodeId)]) {
+      state.selectedNodeId = null;
+      state.selectedNodeIds = [];
+    }
+    state.selectedLink = null;
+  }
+
+  function closeCanvasTab(id) {
+    var want = String(id || '').trim();
+    if (!want || want === 'main') return;
+    state.canvasTabs = (state.canvasTabs || []).filter(function(t) { return String(t.id) !== want; });
+    if (String(state.activeCanvasTab || 'main') === want) state.activeCanvasTab = 'main';
+    render();
+  }
+
+  function openInnerTab(node) {
+    if (!isInsertableAction(node)) return;
+    var fid = String((node.config && node.config.subFlowId) || '').trim();
+    var kind = fid ? 'published' : 'local';
+    ensureCanvasTab(node.id, node.name || 'Sous-agent', kind);
+    var go = function() {
+      setActiveCanvasTab(node.id);
+      render();
+    };
+    if (fid && !innerNodesOf(node.id).length) {
+      ensurePublishedInnerNodes(node).then(go);
+      return;
+    }
+    go();
+  }
+
+  function remapPackedOutgoing(raw, idMap) {
+    function remap(list) {
+      return (list || []).map(function(id) { return idMap[String(id)] || ''; }).filter(Boolean);
+    }
+    raw.nextIds = remap(raw.nextIds || (raw.nextId ? [raw.nextId] : []));
+    raw.nextFalseIds = remap(raw.nextFalseIds || (raw.nextFalseId ? [raw.nextFalseId] : []));
+    var ports = raw.nextPortIds && typeof raw.nextPortIds === 'object' ? raw.nextPortIds : {};
+    var nextMap = {};
+    Object.keys(ports).forEach(function(p) {
+      var mapped = remap([].concat(ports[p] || []));
+      if (mapped.length) nextMap[p] = mapped;
+    });
+    raw.nextPortIds = nextMap;
+    syncNextAliases(raw);
+  }
+
+  function ensurePublishedInnerNodes(node) {
+    var fid = String((node && node.config && node.config.subFlowId) || '').trim();
+    if (!fid) return Promise.resolve(null);
+    if (innerNodesOf(node.id).length) return Promise.resolve(node);
+    return loadSubAgentPreview(fid).then(function(flow) {
+      var packed = packedCanvasNodes(flow);
+      var idMap = {};
+      packed.forEach(function(n) {
+        if (n && n.id) idMap[String(n.id)] = 'borrow-' + node.id + '-' + n.id;
+      });
+      packed.forEach(function(raw) {
+        if (!raw) return;
+        var brick = getBrick(raw.brickId);
+        var cloned = {
+          id: idMap[String(raw.id)] || createId(),
+          brickId: raw.brickId,
+          kind: raw.kind || (brick && brick.kind) || 'action',
+          operation: raw.operation || DEFAULT_OPS[raw.brickId] || null,
+          name: raw.name || (brick && brick.name) || raw.brickId,
+          slug: raw.slug || '',
+          lane: raw.lane || '',
+          config: clonePlain(raw.config || {}),
+          x: raw.x || 120,
+          y: raw.y || 80,
+          nextIds: asIdList(raw.nextIds, raw.nextId),
+          nextFalseIds: asIdList(raw.nextFalseIds, raw.nextFalseId),
+          nextPortIds: raw.nextPortIds && typeof raw.nextPortIds === 'object' ? clonePlain(raw.nextPortIds) : {},
+          innerOf: node.id,
+          innerBorrowed: true,
+          innerSourceId: String(raw.id)
+        };
+        remapPackedOutgoing(cloned, idMap);
+        state.nodes.push(cloned);
+      });
+      return node;
+    });
+  }
+
+  function publishedCanvasFromBorrowed(env) {
+    var kids = innerNodesOf(env && env.id).filter(function(n) { return n && n.innerBorrowed; });
+    var idMap = {};
+    kids.forEach(function(n) {
+      idMap[String(n.id)] = n.innerSourceId || n.id;
+    });
+    return kids.map(function(n) {
+      var copy = {
+        id: idMap[String(n.id)],
+        brickId: n.brickId,
+        kind: n.kind,
+        operation: n.operation,
+        name: n.name,
+        slug: n.slug || '',
+        lane: n.lane || '',
+        config: clonePlain(n.config || {}),
+        x: n.x,
+        y: n.y,
+        nextIds: nodeNextIds(n).map(function(id) { return idMap[String(id)] || id; }).filter(Boolean),
+        nextFalseIds: nodeNextFalseIds(n).map(function(id) { return idMap[String(id)] || id; }).filter(Boolean),
+        nextPortIds: {}
+      };
+      var ports = nodeNextPortMap(n);
+      Object.keys(ports).forEach(function(p) {
+        copy.nextPortIds[p] = ports[p].map(function(id) { return idMap[String(id)] || id; }).filter(Boolean);
+      });
+      return copy;
+    });
+  }
+
+  function extractInsertableToPublished(node) {
+    if (!isLocalInsertableNode(node)) return Promise.resolve(null);
+    var inner = innerNodesOf(node.id).filter(function(n) { return n && !n.innerBorrowed; });
+    if (!inner.length) {
+      alert('Sous-agent local vide — ajoutez des blocs avant de le sauver.');
+      return Promise.resolve(null);
+    }
+    var canvasNodes = inner.map(function(n) {
+      syncNextAliases(n);
+      return {
+        id: n.id,
+        brickId: n.brickId,
+        kind: n.kind,
+        operation: n.operation,
+        name: n.name,
+        slug: n.slug || '',
+        lane: n.lane || nodeLane(n),
+        config: n.config || {},
+        x: n.x,
+        y: n.y,
+        nextId: n.nextId,
+        nextFalseId: n.nextFalseId || null,
+        nextIds: nodeNextIds(n).filter(function(id) { return String(id) !== String(node.id); }),
+        nextFalseIds: nodeNextFalseIds(n).filter(function(id) { return String(id) !== String(node.id); }),
+        nextPortIds: (function() {
+          var ports = nodeNextPortMap(n);
+          var mapped = {};
+          Object.keys(ports).forEach(function(port) {
+            var list = (ports[port] || []).filter(function(id) { return String(id) !== String(node.id); });
+            if (list.length) mapped[port] = list;
+          });
+          return mapped;
+        }())
+      };
+    });
+    var innerTriggers = inner.filter(function(n) { return n.kind === 'trigger' || n.brickId === 'trigger'; });
+    var ident = insertableIdentityOf(node);
+    var payload = {
+      name: node.name || 'Sous-agent',
+      description: ident.description,
+      imageUrl: ident.logoUrl || null,
+      enabled: true,
+      official: isGdriAdmin && editorSpace === 'gdri',
+      importable: true,
+      palette: {
+        publish: true,
+        iconEmoji: ident.iconEmoji,
+        parentFamily: ident.parentFamily,
+        hookSurface: ident.hookSurface || 'palette',
+        description: ident.description,
+        rowId: String((node.config && (node.config.paletteRowId || (node.config.palette && node.config.palette.rowId))) || '').trim()
+      },
+      trigger: innerTriggers[0]
+        ? { id: innerTriggers[0].id, brickId: innerTriggers[0].brickId, config: innerTriggers[0].config || {} }
+        : { brickId: 'trigger', config: { mode: 'button' } },
+      triggers: innerTriggers.map(function(t) {
+        return { id: t.id, brickId: t.brickId, config: t.config || {} };
+      }),
+      canvas: { nodes: canvasNodes }
+    };
+    return fetch(API + '/flows', { method: 'POST', headers: headers(), body: JSON.stringify(payload) })
+      .then(parseJson)
+      .then(function(data) {
+        if (!data.success || !data.flow || !data.flow._id) {
+          throw new Error((data && data.message) || 'Création du sous-agent impossible.');
+        }
+        pushCanvasUndo();
+        if (!node.config || typeof node.config !== 'object') node.config = {};
+        node.config.subFlowId = String(data.flow._id);
+        node.config.innerExpanded = false;
+        var remove = {};
+        inner.forEach(function(n) { remove[String(n.id)] = true; });
+        state.nodes = state.nodes.filter(function(n) { return n && !remove[String(n.id)]; });
+        render();
+        return data.flow;
+      })
+      .catch(function(err) {
+        alert(err && err.message ? err.message : String(err));
+        return null;
+      });
+  }
+
+  function hookExtractedInsertableToPalette(node, flow) {
+    var ident = insertableIdentityOf(node);
+    var flowId = String((flow && (flow._id || flow.id)) || (node.config && node.config.subFlowId) || '').trim();
+    if (!flowId) return Promise.resolve(null);
+    var payload = {
+      name: node.name || 'Sous-agent',
+      iconEmoji: ident.iconEmoji || '📦',
+      logoUrl: ident.logoUrl,
+      parentFamily: ident.parentFamily || 'action',
+      description: ident.description,
+      flowId: flowId,
+      templateId: '',
+      hookSurface: ident.hookSurface || 'palette',
+      rowId: String((node.config && (node.config.paletteRowId || (node.config.palette && node.config.palette.rowId))) || '').trim()
+    };
+    return fetch(API + '/atelier/palette', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify(payload)
+    })
+      .then(parseJson)
+      .then(function(data) {
+        if (!data || !data.success) {
+          throw new Error((data && data.message) || 'Accroche palette impossible');
+        }
+        state.paletteCatalog = Array.isArray(data.rows) ? data.rows : state.paletteCatalog;
+        if (!node.config || typeof node.config !== 'object') node.config = {};
+        var rowId = String(data.elementId || '').trim();
+        if (rowId) {
+          node.config.paletteId = rowId;
+          node.config.paletteRowId = rowId;
+        }
+        writeInsertableIdentity(node, {});
+        if (node.config.palette) node.config.palette.publish = true;
+        render();
+        return data;
+      });
+  }
+
+  function publishLocalInsertable(node) {
+    var status = document.querySelector('[data-insertable-publish-status]');
+    if (status) status.textContent = 'Publication…';
+    return extractInsertableToPublished(node).then(function(flow) {
+      if (!flow) return null;
+      return hookExtractedInsertableToPalette(node, flow);
+    }).then(function(data) {
+      if (data && status) status.textContent = 'Accroché dans la palette · ' + hookSurfaceLabel(insertableIdentityOf(node).hookSurface);
+      return data;
+    }).catch(function(err) {
+      var msg = err && err.message ? err.message : String(err);
+      if (status) status.textContent = msg;
+      else alert(msg);
+      return null;
+    });
+  }
+
+  function syncCanvasTabs() {
+    var bar = document.getElementById('agentCanvasTabs');
+    if (!bar) return;
+    if (!Array.isArray(state.canvasTabs)) state.canvasTabs = [{ id: 'main', label: 'Principal', kind: 'main' }];
+    state.canvasTabs.forEach(function(tab) {
+      if (!tab || tab.id === 'main') return;
+      var env = state.nodes.find(function(n) { return n && String(n.id) === String(tab.id); });
+      if (env && env.name) tab.label = env.name;
+    });
+    if (state.canvasTabs.length < 2) {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    bar.hidden = false;
+    var active = String(state.activeCanvasTab || 'main');
+    bar.innerHTML = state.canvasTabs.map(function(tab) {
+      var on = String(tab.id) === active;
+      var close = tab.id === 'main'
+        ? ''
+        : '<button type="button" class="agent-canvas-tab-close" data-close-tab="'
+          + escapeHtml(tab.id) + '" title="Fermer l’onglet" aria-label="Fermer">×</button>';
+      return '<div class="agent-canvas-tab' + (on ? ' is-active' : '') + '">'
+        + '<button type="button" class="agent-canvas-tab-btn" data-canvas-tab="'
+        + escapeHtml(tab.id) + '">' + escapeHtml(tab.label || 'Onglet') + '</button>'
+        + close
+        + '</div>';
+    }).join('');
+  }
+
+  function initCanvasTabs() {
+    var bar = document.getElementById('agentCanvasTabs');
+    if (!bar || bar.getAttribute('data-bound') === '1') return;
+    bar.setAttribute('data-bound', '1');
+    bar.addEventListener('click', function(e) {
+      var close = e.target.closest('[data-close-tab]');
+      if (close) {
+        e.preventDefault();
+        closeCanvasTab(close.getAttribute('data-close-tab'));
+        return;
+      }
+      var btn = e.target.closest('[data-canvas-tab]');
+      if (!btn) return;
+      e.preventDefault();
+      setActiveCanvasTab(btn.getAttribute('data-canvas-tab'));
+      render();
+    });
+  }
+
+  function drawInnerFrames(canvas) {
+    canvas.querySelectorAll('.agent-inner-frame').forEach(function(el) { el.remove(); });
+    if (!isMainCanvasTab()) return;
+    state.nodes.forEach(function(env) {
+      if (!isInsertableAction(env) || isLocalInsertableNode(env)) return;
+      if (!env.config || !env.config.innerExpanded) return;
+      var kids = innerNodesOf(env.id);
+      if (!kids.length) return;
+      var minX = env.x;
+      var minY = env.y;
+      var maxX = env.x + NODE_WIDTH;
+      var maxY = env.y + 72;
+      kids.forEach(function(n) {
+        minX = Math.min(minX, n.x);
+        minY = Math.min(minY, n.y);
+        maxX = Math.max(maxX, (n.x || 0) + NODE_WIDTH);
+        maxY = Math.max(maxY, (n.y || 0) + 72);
+      });
+      var frame = document.createElement('div');
+      frame.className = 'agent-inner-frame';
+      frame.style.left = (minX - 16) + 'px';
+      frame.style.top = (minY - 16) + 'px';
+      frame.style.width = (maxX - minX + 32) + 'px';
+      frame.style.height = (maxY - minY + 32) + 'px';
+      frame.setAttribute('data-inner-of', env.id);
+      canvas.insertBefore(frame, canvas.firstChild);
+    });
+  }
+
+  function insertableIdentityOf(node) {
+    var cfg = (node && node.config) || {};
+    var pal = cfg.palette && typeof cfg.palette === 'object' ? cfg.palette : {};
+    var family = String(cfg.parentFamily || pal.parentFamily || 'action').trim();
+    if (['action', 'data', 'ia', 'output'].indexOf(family) < 0) family = 'action';
+    return {
+      iconEmoji: String(cfg.iconEmoji || pal.iconEmoji || '📦').trim() || '📦',
+      logoUrl: String(cfg.logoUrl || '').trim(),
+      parentFamily: family,
+      hookSurface: String(cfg.hookSurface || pal.hookSurface || '').trim(),
+      description: String(cfg.innerComment || pal.description || '').trim()
+    };
+  }
+
+  function writeInsertableIdentity(node, patch) {
+    if (!node) return insertableIdentityOf(node);
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    var next = Object.assign(insertableIdentityOf(node), patch || {});
+    if (next.description != null) next.description = String(next.description);
+    node.config.iconEmoji = next.iconEmoji;
+    node.config.logoUrl = next.logoUrl;
+    node.config.parentFamily = next.parentFamily;
+    node.config.hookSurface = next.hookSurface;
+    node.config.innerComment = next.description;
+    var rowId = String((node.config.paletteRowId || (node.config.palette && node.config.palette.rowId) || '')).trim();
+    node.config.palette = {
+      publish: !!(node.config.palette && node.config.palette.publish),
+      iconEmoji: next.iconEmoji,
+      parentFamily: next.parentFamily,
+      hookSurface: next.hookSurface,
+      rowId: rowId,
+      description: next.description
+    };
+    return next;
+  }
+
   function insertablePaletteLook(node) {
     if (!isInsertableAction(node)) return null;
+    var ident = insertableIdentityOf(node);
     var pid = String((node.config && node.config.paletteId) || '').trim();
     var tid = String((node.config && node.config.subTemplateId) || '').trim();
     var fid = String((node.config && node.config.subFlowId) || '').trim();
-    var cfgHook = String((node.config && node.config.hookSurface) || '').trim();
+    var cfgHook = ident.hookSurface;
     var isHook = tid === 'agent-hook' || String(node.name || '').toLowerCase() === 'hook';
+    if (isLocalInsertableNode(node)) {
+      return {
+        iconEmoji: ident.iconEmoji,
+        logoUrl: ident.logoUrl,
+        hookSurface: cfgHook || 'palette',
+        parentFamily: ident.parentFamily
+      };
+    }
     var row = (state.paletteCatalog || []).filter(function(r) {
       if (!r) return false;
       if (pid && String(r.id || '') === pid) return true;
@@ -4671,15 +7106,15 @@
     })[0];
     if (row) {
       return {
-        iconEmoji: String(row.iconEmoji || '').trim() || '📦',
-        logoUrl: String(row.logoUrl || '').trim(),
-        hookSurface: cfgHook || (isHook ? '' : (String(row.hookSurface || 'palette').trim() || 'palette'))
+        iconEmoji: String(row.iconEmoji || ident.iconEmoji || '').trim() || '📦',
+        logoUrl: String(row.logoUrl || ident.logoUrl || '').trim(),
+        hookSurface: String(row.hookSurface || '').trim() || cfgHook || (isHook ? '' : 'palette')
       };
     }
     if (isHook) {
-      return { iconEmoji: '🪝', logoUrl: '', hookSurface: cfgHook };
+      return { iconEmoji: ident.iconEmoji || '🪝', logoUrl: ident.logoUrl, hookSurface: cfgHook };
     }
-    return { iconEmoji: '📦', logoUrl: '', hookSurface: cfgHook || 'palette' };
+    return { iconEmoji: ident.iconEmoji || '📦', logoUrl: ident.logoUrl, hookSurface: cfgHook || 'palette' };
   }
 
   function isInsertableHookNode(node) {
@@ -4688,6 +7123,504 @@
     var name = String(node.name || '').toLowerCase();
     var pid = String((node.config && node.config.paletteId) || '').toLowerCase();
     return tid === 'agent-hook' || name === 'hook' || pid === 'hook';
+  }
+
+  function insertablePackedFlow(node) {
+    var fid = String((node && node.config && node.config.subFlowId) || '').trim();
+    if (!fid) return null;
+    var packed = state.subAgentById[fid];
+    if (!packed || packed._pending) return null;
+    return packed;
+  }
+
+  function packedCanvasNodes(flow) {
+    var nodes = flow && flow.canvas && flow.canvas.nodes;
+    return Array.isArray(nodes) ? nodes : [];
+  }
+
+  function packedVizRoleOf(node, nodes) {
+    if (!node) return 'apply';
+    var cfgRole = String((node.config && node.config.vizRole) || '').trim().toLowerCase();
+    if (cfgRole === 'choose' || cfgRole === 'apply') return cfgRole;
+    if (String(node.lane || '') === 'configurator' || String(node.lane || '') === 'parametre') return 'choose';
+    var slug = String(node.slug || '').toLowerCase();
+    if (slug === 'choix_hook' || slug.indexOf('choix') === 0) return 'choose';
+    var visited = {};
+    var triggers = [];
+    function walk(id) {
+      if (!id || visited[id]) return;
+      visited[id] = true;
+      (nodes || []).forEach(function(n) {
+        if (!n || allOutgoingIds(n).indexOf(id) === -1) return;
+        if (n.brickId === 'trigger' || n.kind === 'trigger') triggers.push(n);
+        walk(n.id);
+      });
+    }
+    walk(node.id);
+    var hasRun = triggers.some(function(t) {
+      var mode = String((t.config && t.config.mode) || 'button').toLowerCase();
+      return mode !== 'block' && mode !== 'select' && mode !== 'import';
+    });
+    if (hasRun) return 'apply';
+    var hasBlock = triggers.some(function(t) {
+      var mode = String((t.config && t.config.mode) || '').toLowerCase();
+      return mode === 'block' || mode === 'select' || mode === 'import';
+    });
+    return hasBlock ? 'choose' : 'apply';
+  }
+
+  function packedConfigVizNodes(flow) {
+    if (!flow) return [];
+    var nodes = packedCanvasNodes(flow);
+    var hits = nodes.filter(function(n) {
+      if (!n || n.brickId !== 'visualization') return false;
+      if (packedVizRoleOf(n, nodes) !== 'choose') return false;
+      var s = String((n.config && n.config.surface) || '').trim();
+      return s && hookScopeOf(s, n.config) === 'editor';
+    });
+    if (hits.length) return hits;
+    var meta = flow.hookEditor;
+    var surfaces = [];
+    if (meta && Array.isArray(meta.surfaces)) surfaces = meta.surfaces;
+    else if (meta && meta.surface) surfaces = [meta.surface];
+    return surfaces.filter(Boolean).map(function(s) {
+      return {
+        id: 'packed-config-viz-' + s,
+        brickId: 'visualization',
+        name: (meta && meta.name) || 'Visualisation',
+        slug: 'param_' + s,
+        config: { vizRole: 'choose', surface: String(s).trim() }
+      };
+    });
+  }
+
+  function packedChooseViz(flow) {
+    return packedConfigVizNodes(flow)[0] || null;
+  }
+
+  function packedEditorSurfaces(flow) {
+    return packedConfigVizNodes(flow).map(function(n) {
+      return String((n.config && n.config.surface) || '').trim();
+    }).filter(function(s) { return s && s !== 'palette'; });
+  }
+
+  function packedEditorSurface(flow) {
+    return packedEditorSurfaces(flow)[0] || '';
+  }
+
+  var HOOK_VALUE_SKIP = {
+    vizRole: 1, collectionPreset: 1, hookScope: 1, modelFields: 1, mapping: 1,
+    literals: 1, exportFields: 1, writeMode: 1, operation: 1, actionId: 1, kind: 1,
+    insertable: 1, subFlowId: 1, subTemplateId: 1, hookValues: 1, paletteId: 1,
+    fieldsFrom: 1, copyFrom: 1, hookKind: 1, activeZone: 1,
+    fields: 1, values: 1
+  };
+
+  function vizHookKey(node) {
+    var slug = String((node && node.slug) || '').trim();
+    return slug || slugifyNodeName((node && node.name) || 'visualisation', 'visualisation');
+  }
+
+  function matchHookName(a, b) {
+    var left = slugifyNodeName(a, '');
+    var right = slugifyNodeName(b, '');
+    return !!(left && right && left === right);
+  }
+
+  function hookValuePath(viz) {
+    var name = String((viz && (viz.name || viz.slug)) || 'visualisation').trim();
+    var slug = vizHookKey(viz);
+    if (!name || name === slug) return 'hook.' + slug + '.value';
+    return 'hook."' + name.replace(/"/g, '\\"') + '".value';
+  }
+
+  function packedVizNodes(flow) {
+    return packedCanvasNodes(flow).filter(function(n) {
+      return n && n.brickId === 'visualization';
+    });
+  }
+
+  function packedIncoming(nodes, targetId) {
+    return (nodes || []).filter(function(n) {
+      return n && allOutgoingIds(n).indexOf(targetId) >= 0;
+    });
+  }
+
+  function packedWalkUntilViz(nodes, startId, direction) {
+    var out = [];
+    var seen = {};
+    function visit(id) {
+      var next = [];
+      if (direction === 'in') {
+        next = packedIncoming(nodes, id);
+      } else {
+        var cur = (nodes || []).filter(function(n) { return n && n.id === id; })[0];
+        next = allOutgoingIds(cur).map(function(tid) {
+          return (nodes || []).filter(function(n) { return n && n.id === tid; })[0];
+        }).filter(Boolean);
+      }
+      next.forEach(function(n) {
+        if (!n || seen[n.id] || isTriggerNode(n) || n.brickId === 'visualization') return;
+        seen[n.id] = true;
+        out.push(n);
+        visit(n.id);
+      });
+    }
+    visit(startId);
+    return out;
+  }
+
+  function nodesForPackedViz(flow, viz) {
+    var nodes = packedCanvasNodes(flow);
+    if (!viz) return [];
+    var list = [];
+    var seen = {};
+    function add(n) {
+      if (!n || seen[n.id] || isTriggerNode(n)) return;
+      seen[n.id] = true;
+      list.push(n);
+    }
+    packedWalkUntilViz(nodes, viz.id, 'in').forEach(add);
+    add(viz);
+    packedWalkUntilViz(nodes, viz.id, 'out').forEach(add);
+    return list;
+  }
+
+  function blockParamsOf(node) {
+    if (!node || !node.config || typeof node.config !== 'object') return {};
+    var cfg = node.config;
+    var out = {};
+    var brick = String(node.brickId || '');
+    function put(key, value, force) {
+      var k = String(key || '').trim();
+      if (!k || HOOK_VALUE_SKIP[k]) return;
+      if (!force && (value == null || value === '')) return;
+      if (value && typeof value === 'object' && !Array.isArray(value)) return;
+      out[k] = value == null ? '' : value;
+    }
+    if (Array.isArray(cfg.variables) && cfg.variables.length) {
+      var values = cfg.values && typeof cfg.values === 'object' ? cfg.values : {};
+      cfg.variables.forEach(function(v) {
+        if (!v || !v.key) return;
+        put(v.key, values[v.key] != null ? values[v.key] : (v.default != null ? v.default : ''), true);
+      });
+      return out;
+    }
+    if (brick === 'ia' && cfg.values && typeof cfg.values === 'object') {
+      ['prompt', 'context', 'rag', 'outputHint'].forEach(function(k) { put(k, cfg.values[k], true); });
+      return out;
+    }
+    if (brick === 'data') {
+      ['provider', 'instanceId', 'collectionId', 'importName', 'presetId', 'modelName', 'collectionNamespace'].forEach(function(k) {
+        put(k, cfg[k], cfg[k] != null && String(cfg[k]).trim() !== '');
+      });
+      return out;
+    }
+    if (brick === 'visualization') {
+      ['surface', 'executionSurface', 'valueField', 'labelField', 'label', 'schemaSlug', 'vizWidget', 'chosenValues'].forEach(function(k) {
+        put(k, cfg[k], true);
+      });
+      if (cfg.values && typeof cfg.values === 'object') {
+        Object.keys(cfg.values).forEach(function(k) { put(k, cfg.values[k], true); });
+      }
+      return out;
+    }
+    if (brick === 'output') {
+      ['exportName', 'provider', 'connectorId'].forEach(function(k) { put(k, cfg[k], true); });
+      return out;
+    }
+    if (brick === 'condition' || brick === 'logic-if') {
+      ['field', 'op', 'value', 'mode'].forEach(function(k) { put(k, cfg[k], true); });
+      return out;
+    }
+    if (brick === 'loop') {
+      ['mode', 'times', 'field'].forEach(function(k) { put(k, cfg[k], true); });
+      return out;
+    }
+    if (brick === 'validation' || brick === 'human-doc-review') {
+      ['title', 'instructions'].forEach(function(k) { put(k, cfg[k], true); });
+      return out;
+    }
+    Object.keys(cfg).forEach(function(k) {
+      if (HOOK_VALUE_SKIP[k]) return;
+      if (cfg[k] == null || typeof cfg[k] === 'object') return;
+      put(k, cfg[k]);
+    });
+    return out;
+  }
+
+  function blockParamFieldsOf(node) {
+    var params = blockParamsOf(node);
+    var vars = (node && node.config && Array.isArray(node.config.variables)) ? node.config.variables : [];
+    return Object.keys(params).map(function(key) {
+      var v = vars.filter(function(row) { return row && row.key === key; })[0];
+      return {
+        key: key,
+        label: (v && (v.label || v.title)) || key,
+        type: (v && v.type) || 'text',
+        value: params[key]
+      };
+    });
+  }
+
+  function hookValueEntriesFromFlow(flow) {
+    var vizs = packedVizNodes(flow);
+    return vizs.map(function(viz) {
+      var slug = vizHookKey(viz);
+      var blocks = nodesForPackedViz(flow, viz).map(function(n) {
+        return {
+          slug: String(n.slug || '').trim() || slugifyNodeName(n.name || n.brickId, 'bloc'),
+          name: n.name || n.slug || n.brickId,
+          brickId: n.brickId,
+          fields: blockParamFieldsOf(n)
+        };
+      }).filter(function(b) { return b.fields && b.fields.length; });
+      return {
+        slug: slug,
+        name: viz.name || slug,
+        path: hookValuePath(viz),
+        surface: String((viz.config && (viz.config.executionSurface || viz.config.surface)) || '').trim(),
+        blocks: blocks
+      };
+    });
+  }
+
+  function applyNodeHookParam(node, key, value) {
+    if (!node) return;
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    var k = String(key || '').trim();
+    if (!k || HOOK_VALUE_SKIP[k]) return;
+    if (node.config.values && Object.prototype.hasOwnProperty.call(node.config.values, k)) {
+      node.config.values[k] = value;
+      return;
+    }
+    var vars = node.config.variables;
+    if (Array.isArray(vars) && vars.some(function(v) { return v && v.key === k; })) {
+      if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
+      node.config.values[k] = value;
+      return;
+    }
+    node.config[k] = value;
+  }
+
+  function findCanvasNodeBySlug(slug) {
+    var want = String(slug || '').trim();
+    if (!want) return null;
+    return state.nodes.filter(function(n) {
+      return n && (String(n.slug || '').trim() === want || matchHookName(n.slug, want) || matchHookName(n.name, want));
+    })[0] || null;
+  }
+
+  function insertableHookValuesBag(node) {
+    var bag = node && node.config && node.config.hookValues;
+    return bag && typeof bag === 'object' ? bag : {};
+  }
+
+  function readHookValueOverride(node, vizSlug, blockSlug, key) {
+    var bag = insertableHookValuesBag(node);
+    var viz = bag[vizSlug] || findHookVizBag(bag, vizSlug);
+    if (!viz || typeof viz !== 'object') return undefined;
+    var fromValue = viz.value && viz.value[blockSlug] && typeof viz.value[blockSlug] === 'object'
+      ? viz.value[blockSlug][key]
+      : undefined;
+    if (fromValue !== undefined) return fromValue;
+    if (viz[blockSlug] && typeof viz[blockSlug] === 'object') return viz[blockSlug][key];
+    return undefined;
+  }
+
+  function findHookVizBag(bag, vizSlug) {
+    if (!bag || !vizSlug) return null;
+    if (bag[vizSlug]) return bag[vizSlug];
+    var keys = Object.keys(bag);
+    for (var i = 0; i < keys.length; i += 1) {
+      if (matchHookName(keys[i], vizSlug)) return bag[keys[i]];
+    }
+    return null;
+  }
+
+  function setInsertableHookValue(node, vizSlug, blockSlug, key, value) {
+    if (!node || !node.config) return;
+    if (!node.config.hookValues || typeof node.config.hookValues !== 'object') node.config.hookValues = {};
+    if (!node.config.hookValues[vizSlug] || typeof node.config.hookValues[vizSlug] !== 'object') {
+      node.config.hookValues[vizSlug] = {};
+    }
+    if (!node.config.hookValues[vizSlug][blockSlug] || typeof node.config.hookValues[vizSlug][blockSlug] !== 'object') {
+      node.config.hookValues[vizSlug][blockSlug] = {};
+    }
+    node.config.hookValues[vizSlug][blockSlug][key] = value;
+  }
+
+  function hookContextFieldsOf(n) {
+    if (!n) return [];
+    var out = [];
+    function push(key, label, source) {
+      if (!key) return;
+      out.push({
+        key: key,
+        localKey: key.split('.').pop(),
+        label: label || key,
+        source: source || (n.name || n.slug || 'Hook'),
+        slug: 'hook',
+        brickId: n.brickId || '',
+        hint: 'Paramètres des blocs via la visualisation (hook).',
+        own: false
+      });
+    }
+    if (n.brickId === 'visualization') {
+      var path = hookValuePath(n);
+      push(path, (n.name || n.slug) + ' · value', n.name || 'Visualisation');
+      push('hook.' + vizHookKey(n) + '.value', (n.slug || n.name) + ' · value', n.name || 'Visualisation');
+      return out;
+    }
+    if (!isInsertableAction(n)) return out;
+    var packed = insertablePackedFlow(n);
+    if (!packed) return out;
+    var entries = [];
+    try { entries = hookValueEntriesFromFlow(packed); } catch (err) { return out; }
+    entries.forEach(function(entry) {
+      push(entry.path, entry.name + ' · value', n.name || 'Sous-agent');
+      push('hook.' + entry.slug + '.value', entry.slug + ' · value', n.name || 'Sous-agent');
+      (entry.blocks || []).forEach(function(block) {
+        (block.fields || []).forEach(function(f) {
+          push(entry.path + '.' + block.slug + '.' + f.key, block.name + ' · ' + (f.label || f.key), entry.name);
+        });
+      });
+    });
+    return out;
+  }
+
+  function hookValueEditorHtml(entries, opts) {
+    opts = opts || {};
+    var html = '';
+    if (!entries || !entries.length) {
+      html += '<p class="empty" style="margin:0;">Aucune visualisation. Posez un bloc Visualisation — c’est le hook. '
+        + 'Ensuite <code>hook."nom".value</code> liste les paramètres des blocs de sa chaîne.</p>';
+      return html;
+    }
+    entries.forEach(function(entry) {
+      html += '<div class="agent-hook-value" data-hook-viz="' + escapeHtml(entry.slug) + '">';
+      html += '<p class="agent-hook-value__title"><strong>' + escapeHtml(entry.name) + '</strong>';
+      html += ' <code>' + escapeHtml(entry.path) + '</code></p>';
+      if (!entry.blocks || !entry.blocks.length) {
+        html += '<p class="empty" style="margin:0 0 8px;">Aucun paramètre de bloc sur cette chaîne.</p>';
+      }
+      (entry.blocks || []).forEach(function(block) {
+        html += '<div class="agent-hook-value__block">';
+        html += '<p class="agent-hook-value__block-name">' + escapeHtml(block.name || block.slug) + '</p>';
+        (block.fields || []).forEach(function(f) {
+          var current = f.value;
+          if (opts.readOverride) {
+            var over = opts.readOverride(entry.slug, block.slug, f.key);
+            if (over !== undefined) current = over;
+          }
+          var path = entry.path + '.' + block.slug + '.' + f.key;
+          html += '<label class="agent-hook-value__field">' + escapeHtml(f.label || f.key);
+          if (isExpertView()) html += ' <code>{{' + escapeHtml(path) + '}}</code>';
+          html += '<input type="text" class="form-control" data-hook-value-viz="' + escapeHtml(entry.slug) + '"'
+            + ' data-hook-value-block="' + escapeHtml(block.slug) + '"'
+            + ' data-hook-value-key="' + escapeHtml(f.key) + '"'
+            + (opts.nodeId ? ' data-hook-value-node="' + escapeHtml(opts.nodeId) + '"' : '')
+            + ' value="' + escapeHtml(current == null ? '' : current) + '"'
+            + ' style="margin-top:4px;background:#0f172a;color:#e2e8f0;border-color:#1f2937;"></label>';
+        });
+        html += '</div>';
+      });
+      html += '</div>';
+    });
+    return html;
+  }
+
+  function bindHookValueEditor(host, mode) {
+    if (!host) return;
+    host.querySelectorAll('[data-hook-value-key]').forEach(function(input) {
+      input.addEventListener('change', function() {
+        var viz = input.getAttribute('data-hook-value-viz');
+        var block = input.getAttribute('data-hook-value-block');
+        var key = input.getAttribute('data-hook-value-key');
+        var val = input.value;
+        if (mode === 'insertable') {
+          var id = input.getAttribute('data-hook-value-node');
+          var node = state.nodes.filter(function(n) { return n && n.id === id; })[0];
+          setInsertableHookValue(node, viz, block, key, val);
+          return;
+        }
+        var target = findCanvasNodeBySlug(block);
+        if (target) applyNodeHookParam(target, key, val);
+        renderCanvas();
+      });
+    });
+  }
+
+  function requestInsertablePreview(node) {
+    if (!isInsertableAction(node)) return;
+    var fid = String((node.config && node.config.subFlowId) || '').trim();
+    if (!fid) return;
+    var cached = state.subAgentById[fid];
+    if (cached && !cached._pending && !cached._promise) return;
+    if (!state._insertablePreviewQueued) state._insertablePreviewQueued = {};
+    if (state._insertablePreviewQueued[fid]) return;
+    state._insertablePreviewQueued[fid] = true;
+    loadSubAgentPreview(fid).then(function() {
+      delete state._insertablePreviewQueued[fid];
+      updateConfigTabs();
+      renderCanvas();
+      if (state.selectedNodeId === node.id) renderConfig();
+      if (state.activeTab === 'design') renderDesignTab();
+    });
+  }
+
+  function ensureInsertableSubAgents() {
+    state.nodes.forEach(function(n) {
+      if (isInsertableAction(n) && n.config && n.config.subFlowId) requestInsertablePreview(n);
+    });
+  }
+
+  function hookSurfacesOf(node) {
+    if (!node || !node.config) return [];
+    if (node.brickId === 'visualization') {
+      if (isConfiguratorViz(node) || nodeLane(node) === 'parametre') return [];
+      return vizSurfacesOf(node).filter(function(s) { return s && s !== 'palette'; });
+    }
+    if (isHookAction(node)) {
+      var hooked = hookConfiguredSurface(node);
+      return hooked ? [hooked] : [];
+    }
+    if (isInsertableAction(node)) {
+      requestInsertablePreview(node);
+      if (isInsertableHookNode(node)) {
+        var chosen = insertableChosenSurface(node) || String(node.config.hookSurface || '').trim();
+        if (chosen === 'palette') chosen = '';
+        return chosen ? [chosen] : [];
+      }
+      var packedSurfaces = packedEditorSurfaces(insertablePackedFlow(node));
+      if (packedSurfaces.length) return packedSurfaces;
+      var raw = String(node.config.hookSurface || '').trim();
+      if (raw === 'palette') raw = '';
+      if (raw) return [raw];
+      if (!isInsertableHookNode(node)) {
+        var look = insertablePaletteLook(node);
+        var fromLook = look ? String(look.hookSurface || '').trim() : '';
+        if (fromLook === 'palette') fromLook = '';
+        if (fromLook) return [fromLook];
+        var packed = insertablePackedFlow(node);
+        var pal = packed && packed.palette && packed.palette.hookSurface;
+        if (pal && String(pal).trim() !== 'palette') return [String(pal).trim()];
+      }
+      return [];
+    }
+    var rawTop = String(node.config.hookSurface || '').trim();
+    if (rawTop === 'palette') rawTop = '';
+    return rawTop ? [rawTop] : [];
+  }
+
+  function effectiveHookSurface(node) {
+    return hookSurfacesOf(node)[0] || '';
+  }
+
+  function nodesHookedTo(surface) {
+    var want = String(surface || '').trim();
+    if (!want) return [];
+    return state.nodes.filter(function(n) { return hookSurfacesOf(n).indexOf(want) !== -1; });
   }
 
   function isHookAction(node) {
@@ -4701,7 +7634,8 @@
     var cfg = node.config || {};
     var ns = String(cfg.collectionNamespace || cfg.presetId || cfg.collectionPreset || '').toLowerCase();
     var name = String(cfg.modelName || node.name || '').toLowerCase();
-    return ns === 'atelier-hook' || ns === 'hook' || name === 'hook' || name === 'liste hooks';
+    return ns === 'atelier-hook' || ns === 'hook'
+      || name === 'hook' || name === 'liste hooks' || name === 'hook app';
   }
 
   function isHookComposeAction(node) {
@@ -4806,12 +7740,87 @@
     return html;
   }
 
+  function vizWriteTriggerForAction(action) {
+    if (!action) return null;
+    function isWriteTrig(n) {
+      return isTriggerNode(n) && /:(create|save|delete)$/.test(String((n.config && n.config.buttonTarget) || ''));
+    }
+    var hit = getIncomingNodes(action.id).filter(isWriteTrig)[0];
+    if (hit) return hit;
+    var envId = innerOwnerId(action);
+    if (envId) {
+      hit = getIncomingNodes(envId).filter(isWriteTrig)[0];
+      if (hit) return hit;
+    }
+    return (state.nodes || []).filter(isWriteTrig).filter(function(n) {
+      var nexts = nodeNextIds(n);
+      if (nexts.indexOf(action.id) >= 0) return true;
+      if (envId && nexts.indexOf(envId) >= 0) return true;
+      return nexts.some(function(id) {
+        var env = state.nodes.find(function(x) { return x && x.id === id; });
+        return env && isInsertableAction(env) && innerNodesOf(env.id).some(function(inner) {
+          return inner && inner.id === action.id;
+        });
+      });
+    })[0] || null;
+  }
+
+  function crudOpForAction(action) {
+    var trig = vizWriteTriggerForAction(action);
+    var parsed = parseCanvasButtonTarget(trig && trig.config && trig.config.buttonTarget);
+    if (parsed && parsed.op) return parsed.op;
+    var maps = action && action.config && action.config.outputMaps;
+    if (maps && typeof maps === 'object') {
+      var ids = Object.keys(maps);
+      for (var i = 0; i < ids.length; i++) {
+        var fn = String((maps[ids[i]] && maps[ids[i]].functionId) || '');
+        if (fn === 'collection.delete') return 'delete';
+        if (fn === 'collection.update' || fn === 'collection.upsert') return 'save';
+        if (fn === 'collection.insert') return 'create';
+      }
+    }
+    return '';
+  }
+
+  function writeModeForCrudOp(op) {
+    if (op === 'delete') return 'delete';
+    if (op === 'save') return 'update';
+    if (op === 'create') return 'insert';
+    return '';
+  }
+
   function actionFieldsHtml(node) {
     ensureActionConfig(node);
-    if (isInsertableAction(node)) {
-      return insertableActionFieldsHtml(node);
+    var writeTrig = vizWriteTriggerForAction(node);
+    if (writeTrig) {
+      var parsed = parseCanvasButtonTarget(writeTrig.config && writeTrig.config.buttonTarget);
+      var viz = parsed && state.nodes.find(function(n) {
+        return n && (n.id === parsed.nodeId || n.slug === parsed.nodeId);
+      });
+      ensureActionCollectionFields(node, collectionNodeForViz(viz), {
+        withId: !!(parsed && (parsed.op === 'save' || parsed.op === 'delete')),
+        onlyId: !!(parsed && parsed.op === 'delete'),
+        vizOp: true
+      });
+      var out = nodeNextIds(node).map(function(id) {
+        return state.nodes.find(function(n) { return n.id === id; });
+      }).filter(isCollectionOutput)[0];
+      if (out) proposeCollectionWriteMap(node, out);
     }
-    var html = actionKindSelectHtml(node);
+    if (isInsertableAction(node)) {
+      try {
+        return insertableActionFieldsHtml(node);
+      } catch (err) {
+        return '<p class="empty" style="color:#fca5a5;">Impossible d’afficher le sous-agent : '
+          + escapeHtml((err && err.message) || err) + '</p>';
+      }
+    }
+    var html = actionChoiceEditorHtml(node);
+    if (isGrouperAction(node)) {
+      html += grouperFieldsHtml(node);
+      return html;
+    }
+    html += actionKindSelectHtml(node);
     var currentId = normalizeClientActionId((node.config && (node.config.actionId || node.config.operation)) || '') || 'ia.compose';
 
     if (currentId === 'surface.hook') {
@@ -4855,6 +7864,12 @@
         });
         html += '</div>';
       }
+      if (currentId === 'table.group') {
+        html += '<div class="form-group"><label>Grouper par</label>';
+        html += '<input type="text" data-key="field" value="'
+          + escapeHtml(node.config.field || 'intention')
+          + '" placeholder="intention"></div>';
+      }
       return html;
     }
 
@@ -4862,11 +7877,17 @@
     node.config.operation = 'ia.compose';
     ensureComposeZones(node);
     pruneOutputMaps(node);
+    pruneMappedViz(node);
     var vars = node.config.variables || [];
     var mappedIds = node.config.mappedOutputIds || [];
-    html += '<h4 class="agent-config-section">Sorties mappées</h4>';
-    if (!mappedIds.length) {
-      html += '<p class="empty" style="margin:0 0 10px;">Aucun onglet sortie. Cliquez « Mapper une sortie » pour préparer le contenu d’un bloc Sortie branché derrière.</p>';
+    html += '<h4 class="agent-config-section">Blocs mappés</h4>';
+    var mappedVizIds = node.config.mappedVizIds || [];
+    if (!mappedIds.length && !mappedVizIds.length) {
+      html += connectedVisualizations(node).length
+        ? '<p class="empty" style="margin:0 0 10px;">Aucun onglet. Cliquez « '
+          + escapeHtml(mapTargetButtonLabel(node))
+          + ' » pour relier les champs à la visualisation branchée — pas besoin d’une Sortie.</p>'
+        : '<p class="empty" style="margin:0 0 10px;">Aucun onglet. Cliquez « Mapper une sortie » pour préparer le contenu d’un bloc Sortie branché derrière, ou branchez une Visualisation pour mapper son affichage.</p>';
     } else {
       html += '<div class="agent-zone-list">';
       mappedIds.forEach(function(oid) {
@@ -4879,10 +7900,19 @@
           + '<span class="agent-zone-preview-value">' + escapeHtml(mode) + '</span>'
           + '</button>';
       });
+      mappedVizIds.forEach(function(vid) {
+        var viz = state.nodes.find(function(n) { return n.id === vid; });
+        html += '<button type="button" class="agent-zone-preview" data-open-output-map="'
+          + escapeHtml(vid) + '">'
+          + '<span class="agent-zone-preview-name">' + escapeHtml(vizMapTabLabel(viz)) + '</span>'
+          + '<span class="agent-zone-preview-value">Affichage</span>'
+          + '</button>';
+      });
       html += '</div>';
     }
-    html += '<h4 class="agent-config-section">Champs libres</h4>';
-    if (node.config.fieldsFrom) {
+    html += '<h4 class="agent-config-section">Champs de la fiche</h4>';
+    var schemaSrc = schemaSourceNode(node);
+    if (schemaSrc && schemaSourceIsFieldDefs(schemaSrc)) {
       html += '<p class="empty" style="margin:0 0 10px;">Tableau <code>'
         + escapeHtml(node.config.fieldsFrom)
         + '</code> (nom / type) → champs de cette action.</p>';
@@ -4892,25 +7922,37 @@
     } else {
       html += '<div class="agent-zone-list">';
       vars.forEach(function(v) {
+        ensureFieldFill(v);
         var preview = zoneValuePreview(zoneValue(node, v.key));
         var inherited = !preview && copyFromInherits(node, v.key);
         var missing = !!v.required && !preview && !inherited;
+        if (v.fill === 'choice' && !preview) missing = true;
         html += '<button type="button" class="agent-zone-preview' + (missing ? ' is-warn' : '') + '" data-open-zone="'
           + escapeHtml(v.key) + '">'
           + '<span class="agent-zone-preview-name">' + escapeHtml(v.label || v.key);
+        html += ' <span class="agent-node-badge ' + (v.fill === 'choice' ? 'agent-node-badge--choice' : 'agent-node-badge--manual') + '">'
+          + (v.fill === 'choice' ? 'Choix' : 'Manuel') + '</span>';
         if (v.required) html += ' <span class="agent-zone-preview-req">*</span>';
         if (isExpertView()) {
           html += ' <code>{{' + escapeHtml(ensureNodeSlug(node) + '.' + v.key) + '}}</code>';
         }
         html += '</span>'
           + '<span class="agent-zone-preview-value' + (preview || inherited ? '' : ' is-empty') + '">'
-          + (preview ? escapeHtml(preview) : (inherited ? 'Repris de l’objet' : (v.required ? 'Obligatoire — vide' : 'Vide'))) + '</span>'
+          + (preview ? escapeHtml(preview) : (inherited ? 'Repris de l’objet' : (v.fill === 'choice' ? 'Choix non fait' : (v.required ? 'Obligatoire — vide' : 'Vide')))) + '</span>'
           + '</button>';
       });
       html += '</div>';
+      vars.filter(function(v) { return v && ensureFieldFill(v).fill === 'choice' && v.choice.place === 'panel'; })
+        .forEach(function(v) {
+          html += fieldChoiceEditorHtml(node, v, { compact: true });
+        });
     }
     html += '<button type="button" class="btn-agent" id="btnOpenActionCompose" data-open-action-compose="1">Éditer</button>';
-    html += '<button type="button" class="btn-agent" data-map-an-output="1" style="margin-left:8px;">Mapper une sortie</button>';
+    html += '<button type="button" class="btn-agent" data-map-an-output="1" style="margin-left:8px;">'
+      + escapeHtml(mapTargetButtonLabel(node)) + '</button>';
+    if (window.AgentFlowVizVars && typeof window.AgentFlowVizVars.actionAddHtml === 'function') {
+      html += window.AgentFlowVizVars.actionAddHtml(node);
+    }
     if (isHookComposeAction(node)) {
       html += hookVisualizationHtml(node);
     }
@@ -5024,13 +8066,56 @@
     return '';
   }
 
+  function isGrouperAction(node) {
+    if (!node || node.brickId !== 'action') return false;
+    var id = normalizeClientActionId((node.config && (node.config.actionId || node.config.operation)) || '');
+    return id === 'table.group' || id === 'table.unique-to';
+  }
+
+  function grouperFieldsHtml(node) {
+    var currentId = normalizeClientActionId((node.config && (node.config.actionId || node.config.operation)) || '')
+      || 'table.group';
+    if (currentId === 'table.unique-to') {
+      return '<p class="empty"><strong>Clé : l’adresse</strong> (colonne Tableau mail de la liste d’intentions, '
+        + 'ou règles de routage). Une ligne par adresse unique, avec les couples rattachés.</p>'
+        + '<p class="empty">Place-le <strong>après Grouper</strong>, puis une <strong>Boucle</strong> et une Sortie mail : un envoi par ligne.</p>';
+    }
+    var html = '<p class="empty">Tu as une <strong>liste de valeurs</strong> (intentions) dont on ne connaît pas la taille, '
+      + 'et un <strong>tableau de mails</strong> déjà couplés à une intention. '
+      + 'Le grouper crée <strong>une table par valeur de la liste</strong> et y range les mails correspondants.</p>';
+    html += '<div class="form-group"><label>Liste (les valeurs)</label>';
+    html += upstreamSlugSelectHtml(node, node.config.listSlug || '', 'listSlug', '— Liste d’intentions amont (auto) —');
+    html += '</div>';
+    html += '<div class="form-group"><label>Tableau (les mails)</label>';
+    html += upstreamSlugSelectHtml(node, node.config.sourceSlug || '', 'sourceSlug', '— Mails / couples amont (auto) —');
+    html += '</div>';
+    return html;
+  }
+
+  function upstreamSlugSelectHtml(node, selected, dataKey, emptyLabel) {
+    var nodes = node && node.id ? getUpstreamNodes(node.id) : [];
+    var html = '<select data-key="' + escapeHtml(dataKey) + '">';
+    html += '<option value="">' + escapeHtml(emptyLabel || '— auto —') + '</option>';
+    nodes.forEach(function(n) {
+      if (!n || n.brickId === 'trigger') return;
+      var slug = ensureNodeSlug(n);
+      if (!slug) return;
+      html += '<option value="' + escapeHtml(slug) + '"'
+        + (String(selected) === String(slug) ? ' selected' : '') + '>'
+        + escapeHtml((n.name || slug) + (isExpertView() ? ' (' + slug + ')' : ''))
+        + '</option>';
+    });
+    html += '</select>';
+    return html;
+  }
+
   function isFunctionAction(node) {
     if (!node || node.brickId !== 'action') return false;
     var id = normalizeClientActionId((node.config && (node.config.actionId || node.config.operation)) || '');
     if (!id || id.indexOf('ia.') === 0) return false;
     if (node.config && node.config.kind === 'function') return true;
     return id.indexOf('mail.') === 0 || id.indexOf('facebook.') === 0
-      || id.indexOf('surface.') === 0
+      || id.indexOf('surface.') === 0 || id.indexOf('table.') === 0
       || id === 'route-intention' || id === 'http' || id === 'backup';
   }
 
@@ -5262,17 +8347,173 @@
       node.config.outputMaps = {};
     }
     if (!Array.isArray(node.config.mappedOutputIds)) node.config.mappedOutputIds = [];
+    if (!Array.isArray(node.config.mappedVizIds)) node.config.mappedVizIds = [];
     if (!node.config.activeComposeTab) node.config.activeComposeTab = 'fields';
   }
 
   function isMappableOutput(node) {
-    if (!node || node.brickId !== 'output') return false;
-    if (isFlowOutput(node) || isCollectionOutput(node)) return false;
-    return true;
+    if (!node || isComposeAction(node) || node.brickId === 'trigger') return false;
+    if (node.brickId === 'output') return true;
+    if (node.brickId === 'visualization') {
+      return !String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    }
+    return brickInputContractFields(node).length > 0;
+  }
+
+  function FALLBACK_OUTPUT_FUNCTIONS() {
+    return {
+      mail: [{ id: 'mail.send', label: 'Envoyer', fieldMode: 'static', fields: [
+        { key: 'to', label: 'Destinataire', required: true, type: 'text' },
+        { key: 'subject', label: 'Sujet', required: false, type: 'text' },
+        { key: 'body', label: 'Corps', required: true, type: 'textarea' },
+        { key: 'attachments', label: 'Pièces jointes', required: false, type: 'file' }
+      ] }],
+      facebook: [
+        { id: 'facebook.reply', label: 'Répondre', apply: { action: 'reply' }, fieldMode: 'static', fields: [
+          { key: 'message', label: 'Message', required: true, type: 'textarea' }
+        ] },
+        { id: 'facebook.publish', label: 'Publier', apply: { action: 'publish' }, fieldMode: 'static', fields: [
+          { key: 'message', label: 'Message', required: true, type: 'textarea' }
+        ] }
+      ],
+      http: [{ id: 'http.emit', label: 'Émettre', fieldMode: 'static', fields: [
+        { key: 'body', label: 'Corps', required: false, type: 'textarea' }
+      ] }],
+      collection: [
+        { id: 'collection.insert', label: 'Créer une ligne', apply: { writeMode: 'insert' }, fieldMode: 'collection-model', fields: [] },
+        { id: 'collection.update', label: 'Mettre à jour', apply: { writeMode: 'update' }, fieldMode: 'collection-model+match', fields: [] },
+        { id: 'collection.upsert', label: 'Créer ou mettre à jour', apply: { writeMode: 'upsert' }, fieldMode: 'collection-model+match', fields: [] },
+        { id: 'collection.delete', label: 'Supprimer', apply: { writeMode: 'delete' }, fieldMode: 'collection-match', fields: [] }
+      ],
+      flow: [{ id: 'flow.publish', label: 'Publier', fieldMode: 'static', fields: [
+        { key: 'exportName', label: 'Nom de la sortie', required: true, type: 'text' }
+      ] }],
+      parametre: [{ id: 'parametre.publish', label: 'Publier', fieldMode: 'static', fields: [
+        { key: 'exportName', label: 'Nom', required: true, type: 'text' }
+      ] }],
+      disk: [{ id: 'disk.write', label: 'Écrire', fieldMode: 'static', fields: [
+        { key: 'path', label: 'Chemin', required: true, type: 'text' },
+        { key: 'body', label: 'Contenu', required: false, type: 'textarea' }
+      ] }]
+    };
+  }
+
+  function outputContractProviderKey(node) {
+    var p = nodeProvider(node);
+    var cid = String((node && node.config && node.config.connectorId) || '').toLowerCase();
+    if (p === 'webhook' || cid === 'http' || cid === 'http-generic') return 'http';
+    if (p === 'flux' || cid === 'flow' || cid === 'flux') return 'flow';
+    if (p === 'parameter' || p === 'self' || cid === 'parametre' || cid === 'parameter' || cid === 'self') return 'parametre';
+    if (p === 'collection' || cid === 'collection') return 'collection';
+    if (p === 'facebook') return 'facebook';
+    if (p === 'mail') return 'mail';
+    if (p === 'disk') return 'disk';
+    if (p === 'http') return 'http';
+    if (p === 'flow') return 'flow';
+    if (p === 'parametre') return 'parametre';
+    return p;
+  }
+
+  function listOutputFunctionsForNode(node) {
+    var key = outputContractProviderKey(node);
+    if (!key) return [];
+    var catalog = state.outputContracts && state.outputContracts.providers;
+    var group = catalog && (catalog[key] || null);
+    if (!group && catalog) {
+      Object.keys(catalog).forEach(function(id) {
+        if (group) return;
+        var aliases = (catalog[id] && catalog[id].aliases) || [];
+        if (aliases.indexOf(key) >= 0) group = catalog[id];
+      });
+    }
+    if (group && Array.isArray(group.functions) && group.functions.length) {
+      return group.functions.slice();
+    }
+    return (FALLBACK_OUTPUT_FUNCTIONS()[key] || []).slice();
+  }
+
+  function getOutputFunctionDef(node, functionId) {
+    var want = String(functionId || '').trim();
+    var list = listOutputFunctionsForNode(node);
+    return list.filter(function(fn) { return fn && String(fn.id) === want; })[0] || null;
+  }
+
+  function inferOutputFunctionId(node, map) {
+    var fromMap = String((map && map.functionId) || '').trim();
+    if (fromMap && getOutputFunctionDef(node, fromMap)) return fromMap;
+    var list = listOutputFunctionsForNode(node);
+    if (!list.length) return '';
+    var cfg = (node && node.config) || {};
+    var writeMode = String(cfg.writeMode || '').trim().toLowerCase();
+    if (writeMode === 'remove') writeMode = 'delete';
+    var action = String(cfg.action || '').trim().toLowerCase();
+    var hit = list.filter(function(fn) {
+      var apply = (fn && fn.apply) || {};
+      return (writeMode && apply.writeMode === writeMode) || (action && apply.action === action);
+    })[0];
+    return (hit && hit.id) || list[0].id;
+  }
+
+  function outputFunctionFields(node, functionId) {
+    var fn = getOutputFunctionDef(node, functionId);
+    if (!fn) return null;
+    var mode = String(fn.fieldMode || 'static');
+    var match = [
+      { key: 'matchField', label: 'Clé de ligne', required: false, type: 'text' },
+      { key: 'matchValue', label: 'Valeur de clé', required: false, type: 'text' }
+    ];
+    function modelFields() {
+      ensureJsonModel(node);
+      var list = ((node && node.config && node.config.modelFields) || []).filter(function(f) {
+        return f && f.key;
+      });
+      var seen = {};
+      list.forEach(function(f) { seen[f.key] = true; });
+      outputMapOwnerActions(node).forEach(function(action) {
+        var map = getOutputMap(action, node.id);
+        if (!map) return;
+        var values = (map.values && typeof map.values === 'object') ? map.values : {};
+        (Array.isArray(map.openKeys) ? map.openKeys : []).concat(Object.keys(values)).forEach(function(k) {
+          var key = String(k || '').trim();
+          if (!key || seen[key] || key === 'matchField' || key === 'matchValue') return;
+          seen[key] = true;
+          list.push({ key: key, label: humanizeFieldKey(key), type: 'text' });
+        });
+      });
+      return list.map(function(f) {
+        return {
+          key: f.key,
+          label: f.label || f.key,
+          required: !!f.required && mode === 'collection-model',
+          type: f.type || 'text',
+          table: !!f.table
+        };
+      });
+    }
+    if (mode === 'collection-match') return match;
+    if (mode === 'collection-model') return modelFields();
+    if (mode === 'collection-model+match') return modelFields().concat(match);
+    return (Array.isArray(fn.fields) ? fn.fields : []).map(function(f) {
+      return {
+        key: f.key,
+        label: f.label || f.key,
+        required: !!f.required,
+        type: f.type || 'text'
+      };
+    }).filter(function(f) { return f.key; });
   }
 
   function mappableOutgoingOutputs(action) {
-    return outgoingNodes(action, 'output').filter(isMappableOutput);
+    if (!action) return [];
+    var seen = {};
+    var out = [];
+    allOutgoingIds(action).forEach(function(id) {
+      var n = state.nodes.find(function(x) { return x.id === id; });
+      if (!n || seen[n.id] || !isMappableOutput(n)) return;
+      seen[n.id] = true;
+      out.push(n);
+    });
+    return out;
   }
 
   function pruneOutputMaps(node) {
@@ -5280,6 +8521,7 @@
     ensureOutputMaps(node);
     var live = {};
     mappableOutgoingOutputs(node).forEach(function(o) { live[o.id] = true; });
+    connectedVisualizations(node).forEach(function(v) { live[v.id] = true; });
     node.config.mappedOutputIds = node.config.mappedOutputIds.filter(function(id) {
       return !!live[id];
     });
@@ -5287,9 +8529,121 @@
       if (!live[id]) delete node.config.outputMaps[id];
     });
     if (node.config.activeComposeTab && node.config.activeComposeTab !== 'fields'
-        && node.config.mappedOutputIds.indexOf(node.config.activeComposeTab) < 0) {
+        && node.config.mappedOutputIds.indexOf(node.config.activeComposeTab) < 0
+        && (node.config.mappedVizIds || []).indexOf(node.config.activeComposeTab) < 0) {
       node.config.activeComposeTab = 'fields';
     }
+  }
+
+  function connectedVisualizations(action) {
+    if (!action) return [];
+    var seen = {};
+    var out = [];
+    function push(n) {
+      if (!n || n.brickId !== 'visualization' || seen[n.id]) return;
+      if (!String((n.config && (n.config.visualizationId || n.config.productionTemplateId)) || '').trim()) return;
+      seen[n.id] = true;
+      out.push(n);
+    }
+    allOutgoingIds(action).forEach(function(id) {
+      push(state.nodes.find(function(n) { return n.id === id; }));
+    });
+    getIncomingNodes(action.id).forEach(push);
+    return out;
+  }
+
+  function vizHasMappedSlots(viz) {
+    if (!viz || viz.brickId !== 'visualization') return false;
+    var slots = vizMapSlotsOf(viz);
+    if (slots.length) {
+      return slots.some(function(slot) {
+        return slot && slot.key && String(vizMappedValue(viz, slot) || '').trim();
+      });
+    }
+    var cfg = viz.config || {};
+    var map = cfg.map && typeof cfg.map === 'object' ? cfg.map : {};
+    if (Object.keys(map).some(function(k) { return String(map[k] || '').trim(); })) return true;
+    return !!(String(cfg.labelField || '').trim()
+      || String(cfg.logoField || '').trim()
+      || String(cfg.valueField || '').trim());
+  }
+
+  function composeActionHasPreparedWork(node) {
+    var cfg = (node && node.config) || {};
+    if ((cfg.variables || []).length) return true;
+    if ((cfg.mappedOutputIds || []).length) return true;
+    if ((cfg.mappedVizIds || []).length) return true;
+    return connectedVisualizations(node).some(vizHasMappedSlots);
+  }
+
+  function pruneMappedViz(node) {
+    if (!node) return;
+    ensureOutputMaps(node);
+    var live = {};
+    connectedVisualizations(node).forEach(function(v) { live[v.id] = true; });
+    var keepViz = [];
+    (node.config.mappedVizIds || []).forEach(function(id) {
+      var viz = state.nodes.find(function(n) { return n.id === id; });
+      var legacyViz = viz && String((viz.config && (viz.config.visualizationId || viz.config.productionTemplateId)) || '').trim();
+      if (viz && viz.brickId === 'visualization' && !legacyViz) {
+        if (allOutgoingIds(node).indexOf(id) >= 0 && node.config.mappedOutputIds.indexOf(id) < 0) {
+          node.config.mappedOutputIds.push(id);
+        }
+        return;
+      }
+      if (live[id]) keepViz.push(id);
+    });
+    node.config.mappedVizIds = keepViz;
+    if (node.config.activeComposeTab && node.config.activeComposeTab !== 'fields'
+        && node.config.mappedOutputIds.indexOf(node.config.activeComposeTab) < 0
+        && node.config.mappedVizIds.indexOf(node.config.activeComposeTab) < 0) {
+      node.config.activeComposeTab = 'fields';
+    }
+  }
+
+  function unmappedConnectedVisualizations(action) {
+    pruneMappedViz(action);
+    var have = {};
+    (action.config.mappedVizIds || []).forEach(function(id) { have[id] = true; });
+    return connectedVisualizations(action).filter(function(v) { return !have[v.id]; });
+  }
+
+  function addVizMap(action, viz) {
+    if (!action || !viz || viz.brickId !== 'visualization') return false;
+    ensureOutputMaps(action);
+    if (action.config.mappedVizIds.indexOf(viz.id) < 0) {
+      action.config.mappedVizIds.push(viz.id);
+    }
+    action.config.activeComposeTab = viz.id;
+    action.config.pickingOutput = false;
+    action.config.pickingFunctionFor = '';
+    return true;
+  }
+
+  function removeVizMap(action, vizId) {
+    if (!action) return;
+    ensureOutputMaps(action);
+    action.config.mappedVizIds = (action.config.mappedVizIds || []).filter(function(id) {
+      return id !== vizId;
+    });
+    if (action.config.activeComposeTab === vizId) action.config.activeComposeTab = 'fields';
+  }
+
+  function vizMapTabLabel(viz) {
+    if (!viz) return 'Visualisation';
+    var name = String(viz.name || '').trim() || 'Visualisation';
+    var tid = String((viz.config && (viz.config.visualizationId || viz.config.productionTemplateId)) || '').trim();
+    if (tid === 'collection-card') return name + ' · cards';
+    if (tid === 'collection-tabs') return name + ' · onglets';
+    if (tid === 'collection-items') return name + ' · items';
+    if (tid === 'page-layout') return name + ' · page';
+    return name;
+  }
+
+  function mapTargetButtonLabel(action) {
+    var n = mappableOutgoingOutputs(action).length + connectedVisualizations(action).length;
+    if (!n) return 'Mapper une sortie';
+    return 'Mapper un bloc';
   }
 
   function unmappedOutgoingOutputs(action) {
@@ -5300,17 +8654,25 @@
   }
 
   function outputMapKindLabel(out) {
-    var p = nodeProvider(out);
+    var p = outputContractProviderKey(out) || nodeProvider(out);
     if (p === 'mail') return 'Mail';
     if (p === 'facebook') return 'Facebook';
-    if (p === 'webhook' || p === 'http') return 'Webhook';
+    if (p === 'http' || p === 'webhook') return 'HTTP';
+    if (p === 'collection') return 'Collection';
+    if (p === 'flow') return 'Flux';
+    if (p === 'parametre') return 'Paramètres';
+    if (p === 'disk') return 'Fichier';
     return 'Sortie';
   }
 
   function outputMapTabLabel(out) {
     if (!out) return 'Sortie';
-    var name = String(out.name || '').trim();
-    return name || outputMapKindLabel(out);
+    var name = String(out.name || '').trim() || outputMapKindLabel(out);
+    var owner = outputMapOwnerAction(out);
+    var map = owner ? getOutputMap(owner, out.id) : null;
+    var fn = getOutputFunctionDef(out, inferOutputFunctionId(out, map));
+    if (fn && fn.label) return name + ' · ' + fn.label;
+    return name;
   }
 
   function outputMapNewLabel(out) {
@@ -5329,19 +8691,34 @@
   }
 
   function outputMapHasValue(map, key) {
-    return !!(map && map.values && String(map.values[key] || '').trim());
+    var v = map && map.values ? map.values[key] : null;
+    if (Array.isArray(v)) return v.length > 0;
+    return !!(v && String(v).trim());
+  }
+
+  function outputMapFieldIsTable(map, key) {
+    var meta = outputMapFieldMeta(map, key);
+    return !!(meta && meta.table);
   }
 
   function outputMapVisibleSlots(output, map) {
-    var slots = brickInputContractFields(output);
+    var slots = brickInputContractFields(output, inferOutputFunctionId(output, map));
     var copy = outputMapUsesObject(map);
     var extra = {};
+    var tableOn = outputMapIsTable(map);
+    var mailKeys = {};
+    if (tableOn) {
+      outputMapMailSlots(output).forEach(function(s) { mailKeys[s.key] = true; });
+    }
     outputMapOpenKeys(map).forEach(function(k) { extra[k] = true; });
+    var anyRequired = slots.some(function(slot) { return slot && slot.required; });
     return slots.filter(function(slot) {
       if (!slot || !slot.key) return false;
+      if (tableOn && mailKeys[slot.key]) return false;
+      if (outputMapFieldIsTable(map, slot.key)) return true;
       if (outputMapHasValue(map, slot.key)) return true;
       if (extra[slot.key]) return true;
-      if (!copy && slot.required) return true;
+      if (!copy && (slot.required || !anyRequired)) return true;
       return false;
     });
   }
@@ -5349,7 +8726,10 @@
   function outputMapHiddenSlots(output, map) {
     var shown = {};
     outputMapVisibleSlots(output, map).forEach(function(s) { shown[s.key] = true; });
-    return brickInputContractFields(output).filter(function(s) { return s && s.key && !shown[s.key]; });
+    if (outputMapIsTable(map)) {
+      outputMapMailSlots(output).forEach(function(s) { shown[s.key] = true; });
+    }
+    return brickInputContractFields(output, inferOutputFunctionId(output, map)).filter(function(s) { return s && s.key && !shown[s.key]; });
   }
 
   function outputMapCanRemoveField(map, slot) {
@@ -5358,40 +8738,947 @@
     return true;
   }
 
+  function seedOutputMapFromNode(map, output) {
+    if (!map || !output || !output.config) return;
+    if (!map.values || typeof map.values !== 'object') map.values = {};
+    var mapping = output.config.mapping && typeof output.config.mapping === 'object' ? output.config.mapping : {};
+    var literals = output.config.literals && typeof output.config.literals === 'object' ? output.config.literals : {};
+    brickInputContractFields(output).forEach(function(slot) {
+      if (!slot || !slot.key) return;
+      if (map.values[slot.key] != null && String(map.values[slot.key]).trim()) return;
+      var path = String(mapping[slot.key] || '').trim();
+      if (!path) return;
+      if (path === '__literal__') {
+        var lit = literals[slot.key];
+        if (lit != null && String(lit).trim()) map.values[slot.key] = String(lit);
+        return;
+      }
+      map.values[slot.key] = '{{' + path + '}}';
+    });
+  }
+
   function getOutputMap(action, outputId) {
     ensureOutputMaps(action);
     return action.config.outputMaps[outputId] || null;
   }
 
-  function defaultOutputMap() {
+  function defaultOutputMap(functionId) {
     return {
       mode: 'write',
+      functionId: String(functionId || '').trim(),
       copyFrom: '',
+      table: false,
+      tableVar: 'ligne',
       values: {},
+      fields: {},
       openKeys: []
     };
+  }
+
+  function outputMapCanBeTable(output) {
+    return nodeProvider(output) === 'mail';
+  }
+
+  function outputMapTableKey(output) {
+    if (nodeProvider(output) === 'facebook') return 'message';
+    return 'to';
+  }
+
+  function outputMapMailSlots(output) {
+    return brickInputContractFields(output).filter(function(s) {
+      if (!s || !s.key) return false;
+      var p = String(s.providers || '').toLowerCase();
+      if (Array.isArray(s.providers) && s.providers.length) {
+        return s.providers.indexOf('mail') >= 0;
+      }
+      return s.key === 'to' || s.key === 'subject' || s.key === 'body' || s.key === 'attachments';
+    });
+  }
+
+  var OUTPUT_SLOT_GUESSES = {
+    to: ['to', 'destinataire', 'mail', 'email', 'mails', 'from'],
+    subject: ['subject', 'sujet'],
+    body: ['body', 'text', 'message', 'html', 'corps'],
+    attachments: ['attachments', 'files']
+  };
+
+  function ensureOutputMapSlotMap(map) {
+    if (!map.slotMap || typeof map.slotMap !== 'object' || Array.isArray(map.slotMap)) map.slotMap = {};
+    if (!map.slotFlags || typeof map.slotFlags !== 'object' || Array.isArray(map.slotFlags)) map.slotFlags = {};
+    if (!map.slotSource || typeof map.slotSource !== 'object' || Array.isArray(map.slotSource)) map.slotSource = {};
+    if (!Array.isArray(map.rows)) map.rows = [];
+    return map;
+  }
+
+  function outputMapSlotSourceOf(map, slot) {
+    ensureOutputMapSlotMap(map);
+    if (Object.prototype.hasOwnProperty.call(map.slotSource, slot)) {
+      return String(map.slotSource[slot] || '').trim();
+    }
+    if (Object.keys(map.slotSource).length) return '';
+    return String(map.tableSource || '').trim();
+  }
+
+  function guessOutputSlotColumn(map, slot, sourceNode) {
+    ensureOutputMapSlotMap(map);
+    if (String(map.slotMap[slot] || '').trim()) return;
+    var keys = discoverTableColumns(sourceNode).map(function(c) { return c && c.key; }).filter(Boolean);
+    var guesses = OUTPUT_SLOT_GUESSES[slot] || [slot];
+    var hit = guesses.filter(function(k) { return keys.indexOf(k) >= 0; })[0];
+    if (hit) map.slotMap[slot] = hit;
+    if (slot === 'to' && map.slotFlags.to == null) map.slotFlags.to = { explode: true, unique: false };
+  }
+
+  function outputMapToList(map) {
+    ensureOutputMapSlotMap(map);
+    var raw = map.values && map.values.to;
+    if (Array.isArray(raw) && raw.length) {
+      return raw.map(function(item) {
+        if (item && typeof item === 'object' && !Array.isArray(item)) {
+          return String(item.to || item.mail || item.email || '');
+        }
+        return String(item == null ? '' : item);
+      });
+    }
+    if (Array.isArray(map.rows) && map.rows.length) {
+      return map.rows.map(function(row) {
+        if (row && typeof row === 'object' && !Array.isArray(row)) {
+          return String(row.to || row.mail || '');
+        }
+        return String(row == null ? '' : row);
+      });
+    }
+    if (raw != null && !Array.isArray(raw) && String(raw).trim()) return [String(raw)];
+    return [''];
+  }
+
+  function syncOutputMapToList(map, list) {
+    ensureOutputMapSlotMap(map);
+    if (!map.values || typeof map.values !== 'object') map.values = {};
+    map.values.to = list;
+    map.rows = list;
+  }
+
+  function outputMapMailRows(map) {
+    ensureOutputMapSlotMap(map);
+    if (map.rows.length) {
+      return map.rows.map(function(row) {
+        if (row && typeof row === 'object' && !Array.isArray(row)) return row;
+        return { to: String(row == null ? '' : row), subject: '', body: '' };
+      });
+    }
+    var raw = map.values && map.values.to;
+    if (!Array.isArray(raw) || !raw.length) return [];
+    return raw.map(function(item) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) return item;
+      return { to: String(item == null ? '' : item), subject: '', body: '' };
+    });
+  }
+
+  function syncOutputMapMailRows(map) {
+    ensureOutputMapSlotMap(map);
+    map.values.to = map.rows;
+  }
+
+  function flattenMailMapTemplates(map) {
+    ensureOutputMapSlotMap(map);
+    if (!map.values || typeof map.values !== 'object') map.values = {};
+    var first = outputMapMailRows(map)[0] || {};
+    if (!String(map.values.subject || '').trim() && first.subject) {
+      map.values.subject = String(first.subject);
+    }
+    if (!String(map.values.body || '').trim() && first.body) {
+      map.values.body = String(first.body);
+    }
+    if (Array.isArray(map.values.to) || (Array.isArray(map.rows) && map.rows.length)) {
+      var t = first.to;
+      map.values.to = typeof t === 'string' && t.indexOf('{{') >= 0 ? t : '';
+    }
+    map.rows = [];
+    if (map.slotMap) map.slotMap.to = '';
+  }
+
+  function sanitizeTableVar(raw, fallback) {
+    var fb = String(fallback || 'ligne').trim() || 'ligne';
+    var s = String(raw || '').trim();
+    if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(s)) return s;
+    var n = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z0-9_]+/g, '_')
+      .replace(/^(\d)/, '_$1')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '');
+    return /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(n) ? n : fb;
+  }
+
+  function mailMapTableVar(map) {
+    return sanitizeTableVar(map && map.tableVar, 'ligne');
+  }
+
+  function mailMapCurrentRowToken(slug, field, varName) {
+    var s = String(slug || '').trim();
+    var f = String(field || '').trim();
+    var v = sanitizeTableVar(varName, 'ligne');
+    if (!s || !f) return '';
+    return '{{' + s + '.' + f + '[' + v + ']}}';
+  }
+
+  function composeObjSourceName(slug) {
+    var s = String(slug || '').trim();
+    if (!s) return '';
+    var n = findCanvasNodeBySlug(s);
+    if (n) return String(n.name || n.slug || s).trim();
+    return s;
+  }
+
+  function composeObjFieldLabel(slug, fieldKey) {
+    var f = String(fieldKey || '').trim();
+    if (!f) return '';
+    if (f === 'length' || f === 'itemsCount') return 'nombre';
+    var n = findCanvasNodeBySlug(slug);
+    if (n) {
+      var hit = (nodeLocalFields(n) || []).filter(function(x) { return x && x.key === f; })[0];
+      if (hit && hit.label) return String(hit.label);
+      var cols = typeof discoverTableColumns === 'function' ? (discoverTableColumns(n) || []) : [];
+      var col = cols.filter(function(c) { return c && c.key === f; })[0];
+      if (col && col.label) return String(col.label);
+    }
+    return humanizeFieldKey(f) || f;
+  }
+
+  function composeObjIsRowAlias(part, rowVarHint) {
+    var p = String(part || '').trim();
+    var hint = String(rowVarHint || '').trim();
+    if (!p) return false;
+    if (hint && p === hint) return true;
+    return p === 'ligne' || p === 'item';
+  }
+
+  function composeObjParseWhere(raw) {
+    var out = [];
+    var re = /\s+where\s+([a-zA-Z0-9_À-ÿ.]+)\s*=\s*([a-zA-Z0-9_À-ÿ.]+|this\.[a-zA-Z0-9_]+)/gi;
+    var m;
+    while ((m = re.exec(String(raw || '')))) {
+      out.push({ key: m[1], value: m[2] });
+    }
+    return out;
+  }
+
+  function composeObjFormatWhere(clauses) {
+    var s = '';
+    (clauses || []).forEach(function(c) {
+      if (!c || !c.key || c.value == null || String(c.value).trim() === '') return;
+      s += ' where ' + c.key + '=' + c.value;
+    });
+    return s;
+  }
+
+  function composeObjWhereIsDestRef(ref) {
+    var v = String(ref || '').trim().toLowerCase();
+    if (v.indexOf('this.') === 0) v = v.slice(5);
+    else if (v.indexOf('.') >= 0) return false;
+    return v === 'to' || v === 'destinataire' || v === 'liste_mail'
+      || v === 'adresse' || v === 'email';
+  }
+
+  function composeObjWhereKeyLabel(ref) {
+    var v = String(ref || '').trim();
+    if (!v) return '';
+    var local = v.indexOf('.') >= 0 ? v.split('.').pop() : v;
+    var low = local.toLowerCase();
+    if (low === 'mail' || low === 'email' || low === 'to') return 'mail';
+    if (low === 'intention' || low === 'intention_principale') return 'intention';
+    return composeObjFieldLabel('', local) || humanizeFieldKey(local) || local;
+  }
+
+  function composeObjWhereValueLabel(ref) {
+    var v = String(ref || '').trim();
+    if (!v) return '';
+    if (composeObjWhereIsDestRef(v)) return 'adresse destinataire';
+    var parts = v.split('.');
+    var root = parts[0];
+    var field = parts.slice(1).join('.');
+    var tableOn = (typeof isWhereTableRef === 'function' && isWhereTableRef(v))
+      || root === 'intentions';
+    if (tableOn) {
+      var tableName = (typeof whereTableLabel === 'function' ? whereTableLabel(v) : '')
+        || composeObjSourceName(root)
+        || root;
+      var fieldLow = String(field || 'name').toLowerCase();
+      var fieldLabel = (fieldLow === 'name' || fieldLow === 'nom' || !field)
+        ? 'nom'
+        : (composeObjFieldLabel(root, field) || humanizeFieldKey(field) || field);
+      if (root === 'intentions' || tableName === 'Liste d’intentions') {
+        return fieldLabel + ' de la liste d’intentions';
+      }
+      return fieldLabel + ' de ' + tableName;
+    }
+    if (v.indexOf('this.') === 0) {
+      var local = v.slice(5);
+      return composeObjFieldLabel('', local) || humanizeFieldKey(local) || local;
+    }
+    if (parts.length >= 2) {
+      var fieldLabel2 = composeObjFieldLabel(root, field);
+      var src = composeObjSourceName(root);
+      if (src && fieldLabel2) return fieldLabel2 + ' de ' + src;
+      if (fieldLabel2) return fieldLabel2;
+    }
+    var named = composeObjSourceName(v);
+    if (named) return named;
+    return humanizeFieldKey(v) || v;
+  }
+
+  function composeObjWhereRefLabel(ref) {
+    return composeObjWhereValueLabel(ref);
+  }
+
+  function composeObjWhereObjectName(chip, token) {
+    if (chip) {
+      var named = chip.querySelector('.agent-compose-obj-name');
+      var n = named ? String(named.textContent || '').trim() : '';
+      if (n) return n;
+      var slug = chip.getAttribute('data-obj-slug') || '';
+      if (slug) return composeObjSourceName(slug) || slug;
+    }
+    var raw = String(token || '').replace(/^\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
+    raw = raw.replace(/^#\s*/, '').replace(/^each\s+/i, '');
+    var ident = raw.match(/^([a-zA-Z0-9_À-ÿ]+)/);
+    if (ident) {
+      var key = ident[1];
+      if (!/^item$/i.test(key)) return composeObjSourceName(key) || key;
+    }
+    return '';
+  }
+
+  function composeObjWhereFilledChains(clauses) {
+    var raw = (typeof clausesToWhereChains === 'function')
+      ? clausesToWhereChains(clauses)
+      : (Array.isArray(clauses) ? clauses : []);
+    return (raw || []).filter(function(c) {
+      return c && String(c.key || '').trim() && String(c.value || c.from || '').trim();
+    });
+  }
+
+  function composeObjWhereCompactValue(ref) {
+    var v = String(ref || '').trim();
+    if (!v) return '';
+    if (composeObjWhereIsDestRef(v)) return 'destinataire';
+    if (v.indexOf('this.') === 0) {
+      var local = v.slice(5);
+      return composeObjWhereKeyLabel(local) || local;
+    }
+    return composeObjWhereKeyLabel(v) || humanizeFieldKey(v) || v;
+  }
+
+  function composeObjWhereListName(ref) {
+    var v = String(ref || '').trim();
+    var root = v.split('.')[0];
+    if (root === 'intentions') return 'liste d’intentions';
+    var tableName = (typeof whereTableLabel === 'function' ? whereTableLabel(v) : '')
+      || composeObjSourceName(root)
+      || v;
+    if (tableName === 'Liste d’intentions') return 'liste d’intentions';
+    return tableName;
+  }
+
+  function composeObjWhereFormula(chain, objectName) {
+    if (!chain || !chain.key) return '';
+    var obj = String(objectName || '').trim();
+    var key = composeObjWhereKeyLabel(chain.key);
+    var rhs = chain.from || chain.value;
+    var head = 'where' + (obj ? ' ' + obj : '') + ' — ' + key + ' = ';
+    var tableOn = typeof isWhereTableRef === 'function' && isWhereTableRef(rhs);
+    if (tableOn) {
+      var list = composeObjWhereListName(rhs);
+      if (chain.subKey && (chain.subValue || chain.subFrom)) {
+        return head + '(' + list
+          + ' where ' + composeObjWhereKeyLabel(chain.subKey)
+          + ' = ' + composeObjWhereCompactValue(chain.subFrom || chain.subValue)
+          + ')';
+      }
+      return head + list;
+    }
+    return head + composeObjWhereCompactValue(rhs);
+  }
+
+  function composeObjWhereSentence(clauses, objectName) {
+    var chains = composeObjWhereFilledChains(clauses);
+    if (!chains.length) return '';
+    return chains.map(function(chain) {
+      return composeObjWhereFormula(chain, objectName);
+    }).join(' ; ');
+  }
+
+  function composeObjWhereBadgeHtml(clauses, objectName) {
+    var chains = composeObjWhereFilledChains(clauses);
+    if (!chains.length) return '';
+    var html = '<span class="agent-compose-obj-where">';
+    chains.forEach(function(chain) {
+      var obj = String(objectName || '').trim();
+      var key = composeObjWhereKeyLabel(chain.key);
+      var rhs = chain.from || chain.value;
+      var tableOn = typeof isWhereTableRef === 'function' && isWhereTableRef(rhs);
+      html += '<span class="agent-compose-obj-where-line">';
+      html += '<span class="agent-compose-obj-where-k">where</span>';
+      if (obj) html += '<span class="agent-compose-obj-where-obj">' + escapeHtml(obj) + '</span>';
+      html += '<span class="agent-compose-obj-where-dash">—</span>';
+      html += '<span class="agent-compose-obj-where-key">' + escapeHtml(key) + '</span>';
+      html += '<span class="agent-compose-obj-where-eq">=</span>';
+      if (tableOn) {
+        html += '<span class="agent-compose-obj-where-nest">(';
+        html += escapeHtml(composeObjWhereListName(rhs));
+        if (chain.subKey && (chain.subValue || chain.subFrom)) {
+          html += ' <span class="agent-compose-obj-where-k">where</span> '
+            + escapeHtml(composeObjWhereKeyLabel(chain.subKey))
+            + ' = '
+            + escapeHtml(composeObjWhereCompactValue(chain.subFrom || chain.subValue));
+        }
+        html += ')</span>';
+      } else {
+        html += '<span class="agent-compose-obj-where-val">'
+          + escapeHtml(composeObjWhereCompactValue(rhs))
+          + '</span>';
+      }
+      html += '</span>';
+    });
+    html += '</span>';
+    return html;
+  }
+
+  function composeObjSetWhereBadge(chip, clauses, objectName) {
+    if (!chip) return;
+    var existing = chip.querySelector('.agent-compose-obj-where');
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    var html = composeObjWhereBadgeHtml(clauses, objectName || composeObjWhereObjectName(chip));
+    if (!html) return;
+    var wrap = document.createElement('div');
+    wrap.innerHTML = html;
+    var badge = wrap.firstChild;
+    if (!badge) return;
+    composeObjInsertChipExtra(chip, badge);
+  }
+
+  function composeObjInsertChipExtra(chip, el) {
+    if (!chip || !el) return;
+    var before = null;
+    if (!el.classList || !el.classList.contains('agent-compose-obj-loop')) {
+      before = chip.querySelector('.agent-compose-obj-loop');
+    }
+    if (!before) before = chip.querySelector('[data-obj-remove]');
+    if (before) chip.insertBefore(el, before);
+    else chip.appendChild(el);
+  }
+
+  function composeObjSplitInner(inner) {
+    var s = String(inner || '').replace(/^\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
+    var idx = s.search(/\s+where\s+/i);
+    if (idx < 0) return { path: s, clauses: [] };
+    return { path: s.slice(0, idx).trim(), clauses: composeObjParseWhere(s.slice(idx)) };
+  }
+
+  function composeObjHasClause(clauses, key, value) {
+    return (clauses || []).some(function(c) {
+      return String(c.key || '') === key && String(c.value || '') === value;
+    });
+  }
+
+  function composeObjInfo(token, rowVarHint, sourceHint) {
+    var split = composeObjSplitInner(token);
+    var inner = split.path;
+    var clauses = split.clauses;
+    var bracket = inner.match(/\[([a-zA-Z_][a-zA-Z0-9_]*)\]/);
+    var rowVar = (bracket && bracket[1]) || '';
+    var stripped = inner.replace(/\[[^\]]+\]/g, '');
+    var parts = stripped.split('.').filter(Boolean);
+    var hint = String(rowVarHint || '').trim();
+    var sourceSlug = String(sourceHint || '').trim();
+    var slug = '';
+    var fieldKey = '';
+    if (!parts.length) {
+      fieldKey = stripped;
+    } else if (composeObjIsRowAlias(parts[0], hint)) {
+      slug = sourceSlug;
+      fieldKey = parts.length > 1 ? parts[parts.length - 1] : '';
+    } else if (parts.length === 1) {
+      if (findCanvasNodeBySlug(parts[0])) {
+        slug = parts[0];
+        fieldKey = '';
+      } else {
+        slug = sourceSlug;
+        fieldKey = parts[0];
+      }
+    } else {
+      slug = parts[0];
+      fieldKey = parts[parts.length - 1];
+    }
+    if (fieldKey === slug) fieldKey = '';
+    var object = composeObjSourceName(slug);
+    var field = composeObjFieldLabel(slug, fieldKey);
+    var current = !!rowVar;
+    if (!current && composeObjIsRowAlias(parts[0], hint)) current = true;
+    return {
+      object: object,
+      field: field,
+      fieldKey: fieldKey,
+      slug: slug,
+      current: current,
+      rowVar: rowVar || hint || 'ligne',
+      clauses: clauses
+    };
+  }
+
+  function composeObjChipHtml(token, rowVarHint, sourceHint) {
+    var info = composeObjInfo(token, rowVarHint, sourceHint);
+    var isLength = info.fieldKey === 'length' || info.fieldKey === 'itemsCount';
+    var title = (info.current ? 'Ligne courante · ' : '')
+      + (info.object || '')
+      + (isLength ? ' · nombre de lignes' : '')
+      + (!isLength && info.object && info.field ? ' → ' : '')
+      + (!isLength ? (info.field || '') : '');
+    if (info.clauses && info.clauses.length) {
+      var search = composeObjWhereSentence(info.clauses, info.object || info.slug);
+      if (search) title += (title ? ' · ' : '') + search;
+    }
+    var html = '<span class="agent-compose-obj' + (info.current ? ' is-current-row' : '')
+      + '" contenteditable="false" data-token="' + escapeHtml(token) + '"';
+    if (info.slug) html += ' data-obj-slug="' + escapeHtml(info.slug) + '"';
+    if (info.fieldKey) html += ' data-obj-field="' + escapeHtml(info.fieldKey) + '"';
+    if (info.current) html += ' data-obj-current="1"';
+    html += ' title="' + escapeHtml(title.trim() || 'Objet du flux')
+      + '" role="button" tabindex="-1">';
+    html += '<span class="agent-compose-obj-id">';
+    html += '<span class="agent-compose-obj-head">';
+    html += '<span class="agent-compose-obj-kind">' + (info.object ? 'objet' : 'valeur') + '</span>';
+    html += '<span class="agent-compose-obj-name">' + escapeHtml(info.object || info.field || 'valeur') + '</span>';
+    html += '</span>';
+    if (isLength) {
+      html += '<span class="agent-compose-obj-meta">nombre de lignes</span>';
+    } else if (info.object && info.field && info.field !== info.object) {
+      html += '<span class="agent-compose-obj-prop">';
+      html += '<span class="agent-compose-obj-kind">champ</span>';
+      html += '<span class="agent-compose-obj-field">' + escapeHtml(info.field) + '</span>';
+      html += '</span>';
+    }
+    html += '</span>';
+    if (info.current) {
+      html += '<span class="agent-compose-obj-row">ligne courante</span>';
+    }
+    html += composeObjWhereBadgeHtml(info.clauses, info.object || info.slug);
+    html += '<button type="button" class="agent-node-delete" data-obj-remove="1" title="Supprimer cet objet" aria-label="Supprimer">×</button>';
+    html += '</span>';
+    return html;
+  }
+
+  function composeMixRowVar(el) {
+    if (!el || !el.getAttribute) return '';
+    return String(el.getAttribute('data-row-var') || '').trim();
+  }
+
+  function composeMixSourceSlug(el) {
+    if (!el || !el.getAttribute) return '';
+    return String(el.getAttribute('data-source-slug') || '').trim();
+  }
+
+  function isComposeItemLoopOpen(inner) {
+    return /^item(\s+where\s+|\s*\[)/i.test(String(inner || '').trim());
+  }
+
+  function isComposeItemLoopClose(inner) {
+    return /^\/\s*item\s*$/i.test(String(inner || '').trim());
+  }
+
+  function isComposeObjToken(inner) {
+    var s = String(inner || '').trim();
+    if (!s) return false;
+    if (/^[#\/]/.test(s)) return false;
+    if (isComposeItemLoopOpen(s) || isComposeItemLoopClose(s)) return false;
+    return true;
+  }
+
+  function composeLoopOpenInfo(inner) {
+    var s = String(inner || '').trim();
+    if (isComposeItemLoopOpen(s)) return { key: 'item' };
+    var hash = s.match(/^#\s*([a-zA-Z0-9_À-ÿ]+)/);
+    return hash ? { key: hash[1] } : null;
+  }
+
+  function composeLoopCloseKey(inner) {
+    var m = String(inner || '').trim().match(/^\/\s*([a-zA-Z0-9_À-ÿ]+)/);
+    return m ? m[1] : '';
+  }
+
+  function composeLoopKeysMatch(a, b) {
+    var x = String(a || '').toLowerCase();
+    var y = String(b || '').toLowerCase();
+    if (!x || !y) return false;
+    if (x === y) return true;
+    return (x === 'item' && y === 'items') || (x === 'items' && y === 'item');
+  }
+
+  function composeLoopSplitInner(innerHtml) {
+    var wrap = document.createElement('div');
+    wrap.innerHTML = innerHtml || '';
+    var node = wrap.firstChild;
+    var leading = '';
+    while (node && node.nodeType === 3) {
+      leading += node.nodeValue || '';
+      node = node.nextSibling;
+    }
+    if (node && node.nodeType === 1 && node.classList && node.classList.contains('agent-compose-obj') && !String(leading || '').trim()) {
+      var chip = node;
+      chip.parentNode.removeChild(chip);
+      return { chipHtml: chip.outerHTML, bodyHtml: wrap.innerHTML };
+    }
+    var named = wrap.querySelector('.agent-compose-obj-name');
+    return {
+      chipHtml: '',
+      bodyHtml: innerHtml || '',
+      title: named ? String(named.textContent || '').trim() : ''
+    };
+  }
+
+  function composeLoopFrameHtml(openToken, closeToken, innerHtml) {
+    var split = composeLoopSplitInner(innerHtml);
+    var clauses = composeObjParseWhere(openToken);
+    var chipHtml = split.chipHtml || '';
+    if (chipHtml) {
+      var wrap = document.createElement('div');
+      wrap.innerHTML = chipHtml;
+      composeObjSetWhereBadge(wrap.firstChild, clauses);
+      chipHtml = wrap.innerHTML;
+    }
+    var head = '<span class="agent-compose-loop-head">'
+      + '<span class="agent-compose-loop-label">pour chaque</span>'
+      + (chipHtml || (split.title
+        ? '<span class="agent-compose-loop-obj-name">' + escapeHtml(split.title) + '</span>'
+        : ''))
+      + (chipHtml ? '' : composeObjWhereBadgeHtml(
+        clauses,
+        split.title || composeObjWhereObjectName(null, openToken)
+      ))
+      + '</span>';
+    return '<span class="agent-compose-loop-frame" contenteditable="false" data-loop-open="'
+      + escapeHtml(openToken) + '" data-loop-close="' + escapeHtml(closeToken) + '">'
+      + head
+      + '<span class="agent-compose-loop-body" contenteditable="true" data-loop-body="1" data-placeholder="Texte ou objets de chaque ligne…">'
+      + (split.bodyHtml || '')
+      + '</span></span>';
+  }
+
+  function createComposeLoopFrame(openToken, closeToken, chip) {
+    var frame = document.createElement('span');
+    frame.className = 'agent-compose-loop-frame';
+    frame.setAttribute('contenteditable', 'false');
+    frame.setAttribute('data-loop-open', openToken);
+    frame.setAttribute('data-loop-close', closeToken);
+    var head = document.createElement('span');
+    head.className = 'agent-compose-loop-head';
+    var label = document.createElement('span');
+    label.className = 'agent-compose-loop-label';
+    label.textContent = 'pour chaque';
+    head.appendChild(label);
+    if (chip) {
+      head.appendChild(chip);
+      composeObjSetWhereBadge(chip, composeObjParseWhere(openToken));
+    } else {
+      var badgeWrap = document.createElement('div');
+      badgeWrap.innerHTML = composeObjWhereBadgeHtml(
+        composeObjParseWhere(openToken),
+        composeObjWhereObjectName(chip, openToken)
+      );
+      if (badgeWrap.firstChild) head.appendChild(badgeWrap.firstChild);
+    }
+    var body = document.createElement('span');
+    body.className = 'agent-compose-loop-body';
+    body.setAttribute('contenteditable', 'true');
+    body.setAttribute('data-loop-body', '1');
+    body.setAttribute('data-placeholder', 'Texte ou objets de chaque ligne…');
+    frame.appendChild(head);
+    frame.appendChild(body);
+    return frame;
+  }
+
+  function composeMixInnerHtml(raw, rowVar, sourceSlug) {
+    var s = String(raw || '');
+    if (!s) return '';
+    var parts = [];
+    var re = /\{\{[^{}]*\}\}/g;
+    var last = 0;
+    var m;
+    while ((m = re.exec(s))) {
+      if (m.index > last) parts.push({ type: 'text', value: s.slice(last, m.index) });
+      parts.push({ type: 'token', token: m[0], inner: m[0].slice(2, -2).trim() });
+      last = m.index + m[0].length;
+    }
+    if (last < s.length) parts.push({ type: 'text', value: s.slice(last) });
+
+    function renderRange(from, to) {
+      var html = '';
+      var i = from;
+      while (i < to) {
+        var part = parts[i];
+        if (part.type === 'text') {
+          html += escapeHtml(part.value);
+          i += 1;
+          continue;
+        }
+        var open = composeLoopOpenInfo(part.inner);
+        if (open) {
+          var depth = 1;
+          var end = -1;
+          var j = i + 1;
+          while (j < to) {
+            var other = parts[j];
+            if (other.type === 'token') {
+              var nested = composeLoopOpenInfo(other.inner);
+              if (nested && composeLoopKeysMatch(nested.key, open.key)) depth += 1;
+              var closeKey = composeLoopCloseKey(other.inner);
+              if (closeKey && composeLoopKeysMatch(closeKey, open.key)) {
+                depth -= 1;
+                if (!depth) {
+                  end = j;
+                  break;
+                }
+              }
+            }
+            j += 1;
+          }
+          if (end >= 0) {
+            html += composeLoopFrameHtml(part.token, parts[end].token, renderRange(i + 1, end));
+            i = end + 1;
+            continue;
+          }
+        }
+        if (!isComposeObjToken(part.inner)) html += escapeHtml(part.token);
+        else html += composeObjChipHtml(part.token, rowVar, sourceSlug);
+        i += 1;
+      }
+      return html;
+    }
+
+    return renderRange(0, parts.length);
+  }
+
+  function serializeComposeMix(el) {
+    if (!el) return '';
+    var out = '';
+    function walk(node) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        out += node.nodeValue || '';
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node.classList && node.classList.contains('agent-compose-loop-frame')) {
+        out += node.getAttribute('data-loop-open') || '';
+        Array.prototype.forEach.call(node.childNodes || [], function(child) {
+          if (child.nodeType !== 1 || !child.classList) return;
+          if (child.classList.contains('agent-compose-loop-head')) {
+            Array.prototype.forEach.call(child.childNodes || [], function(bit) {
+              if (bit.nodeType === 1 && bit.classList && bit.classList.contains('agent-compose-obj')) walk(bit);
+            });
+          } else if (child.classList.contains('agent-compose-loop-body')) {
+            walk(child);
+          }
+        });
+        out += node.getAttribute('data-loop-close') || '{{/item}}';
+        return;
+      }
+      var token = node.getAttribute && node.getAttribute('data-token');
+      if (token) {
+        out += token;
+        return;
+      }
+      var tag = String(node.tagName || '').toLowerCase();
+      if (tag === 'br') {
+        out += '\n';
+        return;
+      }
+      if ((tag === 'div' || tag === 'p') && out && !/\n$/.test(out)) out += '\n';
+      Array.prototype.forEach.call(node.childNodes || [], walk);
+    }
+    walk(el);
+    return out.replace(/^\n+/, '').replace(/\u00a0/g, ' ');
+  }
+
+  function composeEditorValue(el) {
+    if (!el) return '';
+    if (el.getAttribute && el.getAttribute('data-compose-mix') === '1') return serializeComposeMix(el);
+    return el.value != null ? String(el.value) : '';
+  }
+
+  function insertComposeObjectChip(el, token) {
+    if (!el || !token) return;
+    var chip = document.createElement('span');
+    var wrap = document.createElement('div');
+    wrap.innerHTML = composeObjChipHtml(token, composeMixRowVar(el), composeMixSourceSlug(el));
+    var node = wrap.firstChild;
+    if (node) chip = node;
+    else {
+      chip.className = 'agent-compose-obj';
+      chip.setAttribute('contenteditable', 'false');
+      chip.setAttribute('data-token', token);
+    }
+    el.focus();
+    var sel = window.getSelection();
+    if (sel && sel.rangeCount && el.contains(sel.anchorNode)) {
+      var range = sel.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(chip);
+      var after = document.createTextNode('\u00a0');
+      chip.parentNode.insertBefore(after, chip.nextSibling);
+      range.setStart(after, 1);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else {
+      var selected = el.querySelector('.agent-compose-obj.is-selected');
+      var host = selected && selected.closest('.agent-compose-loop-frame');
+      var body = host ? composeObjLoopBody(host) : el.querySelector('.agent-compose-loop-body:focus');
+      if (body) body.appendChild(chip);
+      else el.appendChild(chip);
+    }
+  }
+
+  function composeValueEditorHtml(value, opts) {
+    opts = opts || {};
+    var raw = value == null ? '' : String(value);
+    var ph = opts.placeholder || '';
+    var multiline = !!opts.multiline;
+    var attr = '';
+    if (opts.mapKey) attr += ' data-output-map-key="' + escapeHtml(opts.mapKey) + '"';
+    if (opts.fieldKey) attr += ' data-field-key="' + escapeHtml(opts.fieldKey) + '"';
+    if (opts.mailRow != null && opts.mailRow !== '') {
+      attr += ' data-output-mail-row="' + escapeHtml(String(opts.mailRow)) + '"';
+    }
+    if (opts.mailSlot) attr += ' data-output-mail-slot="' + escapeHtml(opts.mailSlot) + '"';
+    if (opts.rowVar) attr += ' data-row-var="' + escapeHtml(opts.rowVar) + '"';
+    if (opts.sourceSlug) attr += ' data-source-slug="' + escapeHtml(opts.sourceSlug) + '"';
+    if (isExpertView()) {
+      if (multiline) {
+        return '<textarea class="form-control agent-compose-editor" rows="' + (opts.rows || 4) + '"'
+          + attr + ' placeholder="' + escapeHtml(ph) + '">' + escapeHtml(raw) + '</textarea>';
+      }
+      return '<input type="text" class="form-control agent-compose-editor"'
+        + attr + ' placeholder="' + escapeHtml(ph) + '" value="' + escapeHtml(raw) + '">';
+    }
+    return '<div class="form-control agent-compose-editor agent-compose-mix'
+      + (multiline ? ' is-multiline' : '') + '" contenteditable="true" data-compose-mix="1"'
+      + attr + ' data-placeholder="' + escapeHtml(ph) + '" role="textbox">'
+      + composeMixInnerHtml(raw, opts.rowVar, opts.sourceSlug) + '</div>';
+  }
+
+  function guessMailMapToToken(map, sourceNode) {
+    if (!map.values || typeof map.values !== 'object') map.values = {};
+    if (String(map.values.to || '').trim()) return;
+    var slug = sourceNode ? ensureNodeSlug(sourceNode) : '';
+    if (!slug) return;
+    var keys = discoverTableColumns(sourceNode).map(function(c) { return c && c.key; }).filter(Boolean);
+    var hit = ['mail', 'email', 'to', 'from', 'destinataire', 'liste_mail', 'texte', 'text', 'rendu'].filter(function(k) {
+      return keys.indexOf(k) >= 0;
+    })[0];
+    if (hit) map.values.to = mailMapCurrentRowToken(slug, hit, mailMapTableVar(map));
+  }
+
+  function outputMapIsTable(map) {
+    if (!map) return false;
+    if (map.table) return true;
+    var fields = map.fields && typeof map.fields === 'object' ? map.fields : {};
+    return Object.keys(fields).some(function(k) { return fields[k] && fields[k].table; });
+  }
+
+  function liftOutputMapTable(map, output) {
+    if (!map) return;
+    if (map.table) return;
+    var fields = map.fields && typeof map.fields === 'object' ? map.fields : {};
+    var key = outputMapTableKey(output);
+    if (fields[key] && fields[key].table) {
+      map.table = true;
+      return;
+    }
+    Object.keys(fields).forEach(function(k) {
+      if (map.table) return;
+      if (fields[k] && fields[k].table) map.table = true;
+    });
   }
 
   function ensureOutputMap(action, output) {
     if (!action || !output) return null;
     ensureOutputMaps(action);
     if (!action.config.outputMaps[output.id]) {
-      action.config.outputMaps[output.id] = defaultOutputMap();
+      action.config.outputMaps[output.id] = defaultOutputMap(inferOutputFunctionId(output, null));
     }
     var map = action.config.outputMaps[output.id];
     if (!map.values || typeof map.values !== 'object') map.values = {};
+    if (!map.fields || typeof map.fields !== 'object') map.fields = {};
     if (!Array.isArray(map.openKeys)) map.openKeys = [];
+    if (!String(map.functionId || '').trim()) {
+      map.functionId = inferOutputFunctionId(output, map);
+    }
+    liftOutputMapTable(map, output);
     map.mode = outputMapUsesObject(map) ? 'object' : 'write';
+    seedOutputMapFromNode(map, output);
     if (action.config.mappedOutputIds.indexOf(output.id) < 0) {
       action.config.mappedOutputIds.push(output.id);
     }
     return map;
   }
 
-  function addOutputMap(action, output) {
+  function activeOutputMap(node) {
+    if (!node || !node.config) return null;
+    var tab = node.config.activeComposeTab;
+    if (!tab || tab === 'fields') return null;
+    return getOutputMap(node, tab);
+  }
+
+  function ensureOutputMapField(map, key) {
+    var k = String(key || '').trim();
+    if (!map || !k) return null;
+    if (!map.fields || typeof map.fields !== 'object') map.fields = {};
+    if (!map.fields[k] || typeof map.fields[k] !== 'object') {
+      map.fields[k] = {
+        table: false,
+        tableSource: '',
+        tableColumns: [],
+        tableWhere: { key: '', from: '', value: '' }
+      };
+    }
+    map.fields[k].key = k;
+    return map.fields[k];
+  }
+
+  function outputMapFieldMeta(map, key) {
+    if (!map || !map.fields || typeof map.fields !== 'object') return null;
+    var found = map.fields[key];
+    return found && typeof found === 'object' ? found : null;
+  }
+
+  function beginPickFunction(action, output) {
+    if (!action || !output) return false;
+    var fns = listOutputFunctionsForNode(output);
+    if (!fns.length) {
+      if (output.brickId === 'output') {
+        window.alert('Choisissez d’abord le type de cette Sortie (mail, collection, flux…).');
+        return false;
+      }
+      addOutputMap(action, output, '');
+      return true;
+    }
+    action.config.pickingOutput = false;
+    action.config.pickingFunctionFor = output.id;
+    return true;
+  }
+
+  function addOutputMap(action, output, functionId) {
     var map = ensureOutputMap(action, output);
+    var fn = String(functionId || '').trim() || inferOutputFunctionId(output, map);
+    map.functionId = fn;
     action.config.activeComposeTab = output.id;
     action.config.pickingOutput = false;
+    action.config.pickingFunctionFor = '';
+    if (isCollectionOutput(output) || String(fn).indexOf('collection.') === 0) {
+      proposeCollectionWriteMap(action, output);
+      return getOutputMap(action, output && output.id) || map;
+    }
     syncOutputMapToNode(action, output);
     return map;
   }
@@ -5399,19 +9686,25 @@
   function startMapOutput(action) {
     if (!action) return false;
     pruneOutputMaps(action);
+    pruneMappedViz(action);
+    action.config.pickingFunctionFor = '';
     var available = unmappedOutgoingOutputs(action);
     var all = mappableOutgoingOutputs(action);
-    if (!all.length) {
-      window.alert('Branchez d’abord une sortie derrière cette action (mail, Facebook…).');
+    var availableViz = unmappedConnectedVisualizations(action);
+    var allViz = connectedVisualizations(action);
+    if (!all.length && !allViz.length) {
+      window.alert('Branchez d’abord un bloc qui a un contrat (sortie, visualisation, IA…).');
       return false;
     }
-    if (!available.length) {
-      window.alert('Toutes les sorties branchées ont déjà un onglet.');
+    if (!available.length && !availableViz.length) {
+      window.alert('Tous les blocs branchés ont déjà un onglet. Ouvrez l’onglet pour changer le mapping.');
       return false;
     }
-    if (available.length === 1) {
-      addOutputMap(action, available[0]);
-      return true;
+    if (!available.length && availableViz.length === 1) {
+      return addVizMap(action, availableViz[0]);
+    }
+    if (available.length === 1 && !availableViz.length) {
+      return beginPickFunction(action, available[0]);
     }
     action.config.pickingOutput = true;
     return true;
@@ -5426,10 +9719,287 @@
   }
 
   function outputMapOwnerAction(output) {
-    if (!output) return null;
-    return getIncomingNodes(output.id).filter(function(n) {
-      return isComposeAction(n) && n.config && (n.config.mappedOutputIds || []).indexOf(output.id) >= 0;
-    })[0] || null;
+    return outputMapOwnerActions(output)[0] || null;
+  }
+
+  function outputMapOwnerActions(output) {
+    if (!output) return [];
+    var want = String(output.id || '');
+    if (!want) return [];
+    var hit = {};
+    var out = [];
+    function take(n) {
+      if (!n || !isComposeAction(n) || hit[n.id]) return;
+      var mapped = n.config && (n.config.mappedOutputIds || []).indexOf(want) >= 0;
+      var wired = nodeNextIds(n).indexOf(want) >= 0;
+      var hasMap = !!(n.config && n.config.outputMaps && n.config.outputMaps[want]);
+      if (!mapped && !hasMap && !wired) return;
+      hit[n.id] = true;
+      out.push(n);
+    }
+    getIncomingNodes(want).forEach(take);
+    (state.nodes || []).forEach(take);
+    return out;
+  }
+
+  function collectionWritePayloadRows(output) {
+    var rows = [];
+    var seen = {};
+    function add(key, label, from) {
+      var k = String(key || '').trim();
+      if (!k || k === 'matchField' || k === '__vizOp' || seen[k]) return;
+      seen[k] = true;
+      rows.push({
+        key: k,
+        label: label || humanizeFieldKey(k),
+        from: from ? String(from) : ''
+      });
+    }
+    outputMapOwnerActions(output).forEach(function(action) {
+      var map = getOutputMap(action, output.id);
+      if (!map) return;
+      var values = (map.values && typeof map.values === 'object') ? map.values : {};
+      var mapping = (output.config && output.config.mapping && typeof output.config.mapping === 'object')
+        ? output.config.mapping
+        : {};
+      (Array.isArray(map.openKeys) ? map.openKeys : []).concat(Object.keys(values)).forEach(function(k) {
+        if (k === 'matchField' || k === 'matchValue') return;
+        var from = outputMapValueLabel(values[k]);
+        if (!from && mapping[k] && mapping[k] !== '__literal__') from = '{{' + mapping[k] + '}}';
+        add(k, null, from);
+      });
+    });
+    collectionFieldsOfNode(output).forEach(function(f) {
+      if (!f || !f.key) return;
+      var mapped = String((output.config && output.config.mapping && output.config.mapping[f.key]) || '');
+      add(f.key, f.label, mapped && mapped !== '__literal__' ? '{{' + mapped + '}}' : mapped);
+    });
+    return rows;
+  }
+
+  function outputMapValueLabel(raw) {
+    if (raw == null || raw === '') return '';
+    if (Array.isArray(raw)) return raw.filter(Boolean).join(', ');
+    return String(raw);
+  }
+
+  function outputInputSlotsForMap(output, map) {
+    var slots = brickInputContractFields(output, inferOutputFunctionId(output, map)) || [];
+    if (slots.length || !isCollectionOutput(output)) return slots;
+    return collectionWritePayloadRows(output).map(function(row) {
+      return { key: row.key, label: row.label, required: false, type: 'text' };
+    });
+  }
+
+  function outputBrickOutFields(node) {
+    var fields = nodeLocalFields(node) || [];
+    if (isCollectionOutput(node)) {
+      ((node.config && node.config.modelFields) || []).forEach(function(f) {
+        if (!f || !f.key) return;
+        if (fields.some(function(x) { return x.key === f.key; })) return;
+        fields.push({
+          key: f.key,
+          label: f.label || humanizeFieldKey(f.key),
+          hint: 'Champ écrit dans la collection'
+        });
+      });
+    }
+    return fields;
+  }
+
+  function collectionWriteIoHtml(node, side) {
+    if (!node) return '<p class="empty">Aucun contrat.</p>';
+    var owners = outputMapOwnerActions(node);
+    owners.forEach(function(action) { proposeCollectionWriteMap(action, node); });
+    var mode = collectionWriteModeOf(node);
+    var modeLabel = mode === 'insert' ? 'Créer une ligne'
+      : mode === 'update' ? 'Modifier une ligne'
+      : mode === 'delete' ? 'Supprimer une ligne'
+      : mode === 'upsert' ? 'Créer ou mettre à jour'
+      : mode;
+    if (side === 'out') {
+      var htmlOut = '<div class="agent-io-panel">';
+      htmlOut += '<h4>Sortie — après écriture</h4>';
+      htmlOut += '<p class="empty" style="margin:0 0 8px;">Résultat du '
+        + escapeHtml(modeLabel) + ' (<code>{{' + escapeHtml(ensureNodeSlug(node)) + '.*}}</code>).</p>';
+      htmlOut += '<ul class="agent-output-contract-out">';
+      [
+        { key: 'id', label: 'Id de la ligne' },
+        { key: 'success', label: 'Succès' },
+        { key: 'writeMode', label: 'Mode' },
+        { key: 'name', label: 'Libellé' }
+      ].forEach(function(f) {
+        htmlOut += '<li><strong>' + escapeHtml(f.label) + '</strong> <code>'
+          + escapeHtml(f.key) + '</code></li>';
+      });
+      htmlOut += '</ul></div>';
+      return htmlOut;
+    }
+    var rows = collectionWritePayloadRows(node).filter(function(r) {
+      if (!r || !r.key) return false;
+      if (mode === 'insert' && (r.key === 'id' || r.key === 'matchValue')) return false;
+      if (mode === 'delete' && r.key !== 'id' && r.key !== 'matchValue') return false;
+      return true;
+    });
+    var html = '<div class="agent-mapping-panel agent-io-panel">';
+    html += '<h4>Entrée — ' + escapeHtml(modeLabel) + '</h4>';
+    if (!rows.length) {
+      html += '<p class="empty" style="color:#fca5a5;">Aucun champ de ligne n’est branché.</p></div>';
+      return html;
+    }
+    html += '<div class="agent-run-table"><table class="json-model-table json-model-table--preview"><thead><tr>'
+      + '<th>Champ</th><th>Source</th></tr></thead><tbody>';
+    rows.forEach(function(r) {
+      html += '<tr><td>' + escapeHtml(r.label || r.key) + ' <code>' + escapeHtml(r.key) + '</code></td><td>'
+        + (r.from ? escapeHtml(r.from) : '<span class="empty">non branché</span>')
+        + '</td></tr>';
+    });
+    html += '</tbody></table></div></div>';
+    return html;
+  }
+
+  function outputBrickContractPreviewHtml(node, side) {
+    if (!node) return '<p class="empty">Aucun contrat.</p>';
+    if (isCollectionOutput(node)) {
+      return collectionWriteIoHtml(node, side);
+    }
+    if (side !== 'in') {
+      var outFields = outputBrickOutFields(node);
+      if (!outFields.length) {
+        return '<p class="empty">Ce bloc n’émet pas de champs métier (succès d’envoi / d’écriture).</p>';
+      }
+      var htmlOut = '<p class="empty" style="margin:0 0 8px;">Après exécution, ces champs sont dans le flux (<code>{{'
+        + escapeHtml(ensureNodeSlug(node)) + '.*}}</code>).</p>';
+      htmlOut += '<ul style="margin:0; padding-left:1.1rem; color:#cbd5e1; font-size:0.85rem;">';
+      outFields.forEach(function(f) {
+        htmlOut += '<li><strong>' + escapeHtml(f.label || f.key) + '</strong> <code>'
+          + escapeHtml(f.key) + '</code></li>';
+      });
+      htmlOut += '</ul>';
+      return htmlOut;
+    }
+    var owners = outputMapOwnerActions(node);
+    var maps = owners.length
+      ? owners.map(function(action) { return { action: action, map: getOutputMap(action, node.id) }; })
+      : [{ action: null, map: null }];
+    var html = '';
+    maps.forEach(function(row) {
+      var map = row.map;
+      var action = row.action;
+      var fnId = inferOutputFunctionId(node, map);
+      var fn = getOutputFunctionDef(node, fnId);
+      var slots = outputInputSlotsForMap(node, map);
+      html += '<p style="margin:12px 0 6px; color:#93c5fd; font-size:0.85rem;">';
+      html += action
+        ? ('Depuis « ' + escapeHtml(action.name || 'Action') + ' »')
+        : 'Contrat de ce bloc';
+      html += ' · ' + escapeHtml((fn && fn.label) || fnId || 'fonction') + '</p>';
+      if (!slots.length) {
+        html += '<p class="empty">Aucun champ à mapper'
+          + (outputContractProviderKey(node) === 'collection'
+            ? ' (schéma de collection vide, ou suppression par clé seule).'
+            : '.')
+          + '</p>';
+        return;
+      }
+      html += '<ul style="margin:0; padding-left:1.1rem; color:#cbd5e1; font-size:0.85rem;">';
+      slots.forEach(function(slot) {
+        var shown = map ? outputMapValueLabel(map.values && map.values[slot.key]) : '';
+        html += '<li><strong>' + escapeHtml(slot.label || slot.key) + '</strong> <code>'
+          + escapeHtml(slot.key) + '</code>';
+        if (slot.required) html += ' *';
+        if (shown) html += ' ← ' + escapeHtml(shown);
+        else html += ' <span style="color:#64748b;">non branché</span>';
+        html += '</li>';
+      });
+      html += '</ul>';
+    });
+    return html || '<p class="empty">Aucun champ d’entrée.</p>';
+  }
+
+  function outputOwnedMapSummaryHtml(node) {
+    if (isCollectionOutput(node)) return '';
+    var owners = outputMapOwnerActions(node);
+    var html = '<div class="agent-mapping-panel">';
+    html += '<h4>Contrat entrée / sortie</h4>';
+    html += '<div class="agent-io-shortcut" style="display:flex; gap:8px;">';
+    html += '<button type="button" class="btn-agent" data-open-port-contract="in">Contrat entrée</button>';
+    html += '<button type="button" class="btn-agent" data-open-port-contract="out">Contrat sortie</button>';
+    html += '</div>';
+    if (!owners.length) {
+      var fnId = inferOutputFunctionId(node, null);
+      var fn = getOutputFunctionDef(node, fnId);
+      var slots = outputInputSlotsForMap(node, null);
+      html += '<div class="agent-output-contract-card">';
+      html += '<p style="margin:0 0 6px; color:#e2e8f0; font-size:0.85rem;"><strong>Contrat de ce bloc</strong> · '
+        + escapeHtml((fn && fn.label) || fnId || 'fonction') + '</p>';
+      if (!slots.length) {
+        html += '<p class="empty" style="margin:0;">Aucun champ à mapper'
+          + (isCollectionOutput(node)
+            ? ' (schéma de collection vide, ou suppression par clé seule).'
+            : '.')
+          + '</p>';
+      } else {
+        html += '<ul>';
+        slots.forEach(function(slot) {
+          var mapped = String((node.config && node.config.mapping && node.config.mapping[slot.key]) || '');
+          var literal = String((node.config && node.config.literals && node.config.literals[slot.key]) || '');
+          var shown = mapped === '__literal__' ? literal : mapped;
+          html += '<li><strong>' + escapeHtml(slot.label || slot.key) + '</strong>';
+          if (shown) html += ' ← ' + escapeHtml(shown);
+          else html += ' <span class="empty">non branché</span>';
+          html += '</li>';
+        });
+        html += '</ul>';
+      }
+      html += '</div>';
+    }
+    owners.forEach(function(action) {
+      var map = getOutputMap(action, node.id);
+      var fnId = inferOutputFunctionId(node, map);
+      var fn = getOutputFunctionDef(node, fnId);
+      var slots = outputInputSlotsForMap(node, map);
+      html += '<div class="agent-output-contract-card">';
+      html += '<p style="margin:0 0 6px; color:#e2e8f0; font-size:0.85rem;"><strong>'
+        + escapeHtml(action.name || 'Action') + '</strong> · '
+        + escapeHtml((fn && fn.label) || fnId || 'fonction') + '</p>';
+      if (!slots.length) {
+        html += '<p class="empty" style="margin:0;">Aucun champ à mapper pour cette fonction.</p>';
+      } else {
+        html += '<ul>';
+        slots.forEach(function(slot) {
+          var shown = outputMapValueLabel(map && map.values && map.values[slot.key]);
+          html += '<li><strong>' + escapeHtml(slot.label || slot.key) + '</strong>';
+          if (shown) html += ' ← ' + escapeHtml(shown);
+          else html += ' <span class="empty">non branché</span>';
+          html += '</li>';
+        });
+        html += '</ul>';
+      }
+      html += '<button type="button" class="btn-agent-ghost" style="margin-top:8px;" data-open-output-map-owner="'
+        + escapeHtml(action.id) + '" data-output-id="' + escapeHtml(node.id)
+        + '">Ouvrir le mapping</button>';
+      html += '</div>';
+    });
+    html += '<h4>Ce bloc émet</h4>';
+    html += '<ul class="agent-output-contract-out">';
+    outputBrickOutFields(node).forEach(function(f) {
+      html += '<li><strong>' + escapeHtml(f.label || f.key) + '</strong> <code>'
+        + escapeHtml(f.key) + '</code></li>';
+    });
+    html += '</ul>';
+    html += '</div>';
+    return html;
+  }
+
+  function openOutputMapOnAction(actionId, outputId) {
+    var action = state.nodes.find(function(n) { return n && n.id === actionId; });
+    if (!action) return;
+    setNodeSelection([action.id], action.id);
+    state.selectedLink = null;
+    if (!action.config || typeof action.config !== 'object') action.config = {};
+    action.config.activeComposeTab = outputId || action.config.activeComposeTab || 'fields';
+    render();
   }
 
   function actionOwnsOutputMap(output) {
@@ -5441,7 +10011,32 @@
     if (!map || !output) return;
     if (!output.config || typeof output.config !== 'object') output.config = {};
     ensureMappingConfig(output);
-    var slots = brickInputContractFields(output);
+    var slots = brickInputContractFields(output, inferOutputFunctionId(output, map));
+    var seen = {};
+    slots.forEach(function(s) { if (s && s.key) seen[s.key] = true; });
+    var extraKeys = [];
+    (Array.isArray(map.openKeys) ? map.openKeys : []).forEach(function(k) {
+      var key = String(k || '').trim();
+      if (key && key !== '__vizOp' && !seen[key]) extraKeys.push(key);
+    });
+    if (map.values && typeof map.values === 'object') {
+      Object.keys(map.values).forEach(function(k) {
+        var key = String(k || '').trim();
+        if (key && key !== '__vizOp' && !seen[key] && extraKeys.indexOf(key) < 0) extraKeys.push(key);
+      });
+    }
+    extraKeys.forEach(function(key) {
+      slots.push({ key: key, label: humanizeFieldKey(key) });
+      seen[key] = true;
+    });
+    if (isCollectionOutput(output)) {
+      if (!Array.isArray(output.config.modelFields)) output.config.modelFields = [];
+      extraKeys.forEach(function(key) {
+        if (key === 'matchField' || key === 'matchValue') return;
+        if (output.config.modelFields.some(function(f) { return f && f.key === key; })) return;
+        output.config.modelFields.push({ key: key, label: humanizeFieldKey(key), type: 'text' });
+      });
+    }
     if (outputMapUsesObject(map)) {
       output.config.copyFrom = String(map.copyFrom || '').trim();
       delete output.config.copyFromOff;
@@ -5451,15 +10046,45 @@
     }
     slots.forEach(function(slot) {
       if (!slot || !slot.key) return;
-      var ov = map.values && map.values[slot.key] != null ? String(map.values[slot.key]) : '';
-      if (ov.trim()) {
+      if (outputMapIsTable(map) && (slot.key === 'to' || slot.key === 'subject' || slot.key === 'body' || slot.key === 'attachments')) {
+        if (slot.key === 'to') {
+          var slug = ensureNodeSlug(action);
+          output.config.mapping.to = slug ? (slug + '.to') : 'to';
+          if (output.config.literals) delete output.config.literals.to;
+        } else {
+          delete output.config.mapping[slot.key];
+          if (output.config.literals) delete output.config.literals[slot.key];
+        }
+        return;
+      }
+      var raw = map.values && map.values[slot.key];
+      var ov = Array.isArray(raw) ? '' : (raw != null ? String(raw) : '');
+      var token = ov.trim();
+      var ns = /^\{\{([\w.]+)\}\}$/.exec(token);
+      if (ns) {
+        output.config.mapping[slot.key] = ns[1];
+        if (output.config.literals) delete output.config.literals[slot.key];
+        return;
+      }
+      if (token) {
         output.config.mapping[slot.key] = '__literal__';
         output.config.literals[slot.key] = ov;
-      } else {
-        delete output.config.mapping[slot.key];
-        if (output.config.literals) delete output.config.literals[slot.key];
+        return;
       }
+      if (isCollectionOutput(output) && actionHasZone(action, slot.key)) {
+        output.config.mapping[slot.key] = ensureNodeSlug(action) + '.' + slot.key;
+        if (output.config.literals) delete output.config.literals[slot.key];
+        return;
+      }
+      delete output.config.mapping[slot.key];
+      if (output.config.literals) delete output.config.literals[slot.key];
     });
+    if (isCollectionOutput(output) && collectionWriteModeOf(output) === 'insert'
+        && output.config.mapping) {
+      delete output.config.mapping.id;
+      delete output.config.mapping.matchValue;
+      output.config.matchValue = '';
+    }
   }
 
   function setOutputMapValue(action, output, key, value) {
@@ -5493,12 +10118,274 @@
     if (!k) return;
     map.openKeys = outputMapOpenKeys(map).filter(function(x) { return x !== k; });
     if (map.values) delete map.values[k];
+    if (map.fields) delete map.fields[k];
     syncOutputMapToNode(action, output);
   }
 
-  function outputMapFieldHtml(output, slot, map) {
+  function setOutputMapTable(action, output, on) {
+    var map = ensureOutputMap(action, output);
+    if (!map) return;
+    var key = outputMapTableKey(output);
+    ensureOutputMapField(map, key);
+    ensureOutputMapSlotMap(map);
+    if (!on) {
+      var first = outputMapMailRows(map)[0] || {};
+      if (!map.values || typeof map.values !== 'object') map.values = {};
+      map.values.to = first.to != null ? String(first.to) : '';
+      map.values.subject = first.subject != null ? String(first.subject) : String(map.values.subject || '');
+      map.values.body = first.body != null ? String(first.body) : String(map.values.body || '');
+    }
+    map.table = !!on;
+    setComposeFieldTable(action, key, on);
+    map.table = !!on;
+    if (map.fields && map.fields[key]) map.fields[key].table = !!on;
+    if (on) {
+      map.copyFrom = '';
+      map.mode = 'write';
+      if (!String(map.tableSource || (map.fields[key] && map.fields[key].tableSource) || '').trim()) {
+        var rows = outputMapMailRows(map);
+        if (!rows.length) {
+          var prevTo = map.values && map.values.to;
+          rows = [{
+            to: Array.isArray(prevTo) ? '' : String(prevTo || ''),
+            subject: String((map.values && map.values.subject) || ''),
+            body: String((map.values && map.values.body) || '')
+          }];
+        }
+        map.rows = rows.map(function(row) {
+          if (row && typeof row === 'object' && !Array.isArray(row)) {
+            return {
+              to: row.to || '',
+              subject: row.subject || '',
+              body: row.body || '',
+              attachments: row.attachments || ''
+            };
+          }
+          return { to: String(row == null ? '' : row), subject: '', body: '' };
+        });
+        syncOutputMapMailRows(map);
+      }
+    }
+    syncOutputMapToNode(action, output);
+  }
+
+  function setOutputMapMailCell(action, output, index, slot, value) {
+    var map = ensureOutputMap(action, output);
+    if (!map) return;
+    var rows = outputMapMailRows(map);
+    var i = Number(index);
+    if (!Number.isFinite(i) || i < 0) return;
+    while (rows.length <= i) rows.push({ to: '', subject: '', body: '' });
+    if (!rows[i] || typeof rows[i] !== 'object') rows[i] = { to: '', subject: '', body: '' };
+    rows[i][slot] = value;
+    map.rows = rows;
+    syncOutputMapMailRows(map);
+    syncOutputMapToNode(action, output);
+  }
+
+  function addOutputMapMailRow(action, output) {
+    var map = ensureOutputMap(action, output);
+    if (!map) return;
+    var rows = outputMapMailRows(map);
+    rows.push({ to: '', subject: '', body: '' });
+    map.rows = rows;
+    syncOutputMapMailRows(map);
+    syncOutputMapToNode(action, output);
+  }
+
+  function removeOutputMapMailRow(action, output, index) {
+    var map = ensureOutputMap(action, output);
+    if (!map) return;
+    var rows = outputMapMailRows(map);
+    var i = Number(index);
+    if (!Number.isFinite(i) || i < 0) return;
+    rows.splice(i, 1);
+    if (!rows.length) rows = [{ to: '', subject: '', body: '' }];
+    map.rows = rows;
+    syncOutputMapMailRows(map);
+    syncOutputMapToNode(action, output);
+  }
+
+  function setOutputMapSlotMap(action, output, slot, sourceCol) {
+    var map = ensureOutputMap(action, output);
+    if (!map) return;
+    ensureOutputMapSlotMap(map);
+    map.slotMap[slot] = String(sourceCol || '').trim();
+    var field = ensureOutputMapField(map, outputMapTableKey(output));
+    field.tableColumns = outputMapSlotColumns(map);
+    syncOutputMapToNode(action, output);
+  }
+
+  function setOutputMapSlotFlag(action, output, slot, flag, on) {
+    var map = ensureOutputMap(action, output);
+    if (!map) return;
+    ensureOutputMapSlotMap(map);
+    if (!map.slotFlags[slot] || typeof map.slotFlags[slot] !== 'object') map.slotFlags[slot] = {};
+    map.slotFlags[slot][flag] = !!on;
+    var field = ensureOutputMapField(map, outputMapTableKey(output));
+    field.tableColumns = outputMapSlotColumns(map);
+    syncOutputMapToNode(action, output);
+  }
+
+  function outputMapSlotColumns(map) {
+    ensureOutputMapSlotMap(map);
+    var driver = outputMapSlotSourceOf(map, 'to');
+    var cols = [];
+    if (!driver) return cols;
+    ['to', 'subject', 'body', 'attachments'].forEach(function(slot) {
+      if (outputMapSlotSourceOf(map, slot) !== driver) return;
+      var src = String(map.slotMap[slot] || '').trim();
+      if (!src) return;
+      var flag = map.slotFlags[slot] || {};
+      cols.push({
+        key: src,
+        as: slot,
+        label: slot,
+        explode: slot === 'to' ? flag.explode !== false : !!flag.explode,
+        unique: !!flag.unique
+      });
+    });
+    return cols;
+  }
+
+  function outputMapTableToggleHtml(output, map) {
+    var on = outputMapIsTable(map);
+    var html = '<div class="agent-output-map-table-toggle">';
+    html += '<label class="agent-compose-req agent-check" title="Un mail par ligne : destinataire, sujet, corps.">'
+      + '<input type="checkbox" data-set-output-map-table="1"' + (on ? ' checked' : '') + '>'
+      + '<span>Tableau</span></label>';
+    html += '<p class="empty" style="margin:6px 0 0;">Choisissez une source (ex. liste de destinataires) : un mail par ligne. Insérez les variables du flux dans les champs.</p>';
+    html += '</div>';
+    return html;
+  }
+
+  function outputMapMailTableHtml(action, output, map) {
+    ensureOutputMapSlotMap(map);
+    var field = ensureOutputMapField(map, outputMapTableKey(output));
+    field.table = true;
+    var sourceSlug = String(field.tableSource || map.tableSource || '').trim();
+    field.tableSource = sourceSlug;
+    map.tableSource = sourceSlug;
+    var tableVar = mailMapTableVar(map);
+    map.tableVar = tableVar;
+    field.tableVar = tableVar;
+    var sources = tableSourceNodes(action);
+    var mailSlots = outputMapMailSlots(output);
+    var html = '<div class="agent-compose-field-block is-table agent-output-map-table">';
+    html += '<div class="agent-compose-table" data-table-key="to">';
+    html += '<div class="agent-compose-table-source"><label>Source</label>';
+    html += '<select data-table-source="to">';
+    html += '<option value="">— Saisie manuelle —</option>';
+    sources.forEach(function(n) {
+      var slug = ensureNodeSlug(n);
+      if (!slug) return;
+      html += '<option value="' + escapeHtml(slug) + '"' + (sourceSlug === slug ? ' selected' : '') + '>'
+        + escapeHtml((n.name || slug) + (n.brickId === 'ia' ? ' (IA)' : ''))
+        + '</option>';
+    });
+    html += '</select>';
+    html += '<label class="agent-compose-table-var-label agent-expert-only" title="Nom de la ligne courante du tableau source">var</label>';
+    html += '<input type="text" class="form-control agent-compose-table-var agent-expert-only" data-table-var="to" value="'
+      + escapeHtml(tableVar) + '" placeholder="ligne" spellcheck="false">';
+    html += '</div>';
+    if (sourceSlug) {
+      var srcNode = sources.find(function(n) { return ensureNodeSlug(n) === sourceSlug; });
+      var available = discoverTableColumns(srcNode);
+      if (!field.tableWhere || typeof field.tableWhere !== 'object') {
+        field.tableWhere = map.tableWhere && typeof map.tableWhere === 'object'
+          ? map.tableWhere
+          : { key: '', from: '', value: '' };
+      }
+      html += isExpertView()
+        ? ('<p class="empty" style="margin:0 0 8px;">Un mail par ligne. Destinataire : <code>{{'
+          + escapeHtml(sourceSlug) + '.liste_mail[' + escapeHtml(tableVar) + ']}}</code>.</p>')
+        : '<p class="empty" style="margin:0 0 8px;">Un mail par ligne de cette source. Cliquez le nom de l’objet dans le Flux pour l’insérer, ou un champ. Cliquez la pastille pour choisir un sous-champ.</p>';
+      var wherePair = tableWhereOf(field, map);
+      var whereChoices = composeObjWhereValueFields(action, sourceSlug, { rowLocal: false });
+      html += '<div class="agent-compose-table-where is-pair">';
+      html += '<span>where</span>';
+      html += '<select data-table-where-key="to" title="Champ dans l’objet source">';
+      html += '<option value="">— Choisir un champ —</option>';
+      html += groupedSelectOptionsHtml(composeObjWhereKeyFields(action, sourceSlug), wherePair.key);
+      html += '</select><span>=</span>';
+      html += '<select data-table-where-from="to" title="Champ dans la cible, classé par objet">';
+      html += '<option value="">Valeur fixe…</option>';
+      html += groupedSelectOptionsHtml(whereChoices, wherePair.from);
+      html += '</select>';
+      if (!wherePair.from) {
+        html += '<input type="text" class="form-control" data-table-where-value="to" value="'
+          + escapeHtml(wherePair.value || '') + '" placeholder="ex. devis">';
+      }
+      html += '</div>';
+      if (String(wherePair.from || '').indexOf('this.') === 0) {
+        html += '<p class="empty">« Destinataire de ce mail » se met dans Destinataire ou Corps, pas ici : ici il viderait la source avant d’avoir une ligne.</p>';
+      }
+      mailSlots.forEach(function(slot) {
+        var sk = slot.key;
+        var isArea = sk === 'body' || sk === 'message';
+        var rawVal = map.values && map.values[sk] != null ? map.values[sk] : '';
+        var val = Array.isArray(rawVal) ? '' : String(rawVal);
+        var mailCol = (available || []).map(function(c) { return c && c.key; }).filter(Boolean);
+        var destCol = ['liste_mail', 'mail', 'email', 'to', 'destinataire', 'texte', 'text', 'rendu'].filter(function(k) {
+          return mailCol.indexOf(k) >= 0;
+        })[0] || 'liste_mail';
+        var toPh = mailMapCurrentRowToken(sourceSlug, destCol, tableVar);
+        html += '<div class="agent-output-mail-field" data-output-mail-field="' + escapeHtml(sk) + '">';
+        html += '<div class="agent-compose-field-head"><label>' + escapeHtml(slot.label || sk);
+        if (slot.required) html += ' <span class="agent-zone-preview-req">*</span>';
+        html += '</label></div>';
+        html += composeValueEditorHtml(val, {
+          mapKey: sk,
+          multiline: isArea,
+          rows: isArea ? 4 : 1,
+          rowVar: tableVar,
+          sourceSlug: sourceSlug,
+          placeholder: isExpertView()
+            ? (sk === 'to' ? toPh : (sk === 'body' ? 'Vous avez reçu {{ia.length where intention=intentions where mail=this.destinataire}} nouveau(s) message(s).' : (slot.label || sk)))
+            : (sk === 'to' ? 'Objet du Flux (ligne courante), ou texte + objet' : (slot.label || sk))
+        });
+        html += '</div>';
+      });
+      html += '</div></div>';
+      return html;
+    }
+    var rows = outputMapMailRows(map);
+    if (!rows.length) {
+      rows = [{ to: '', subject: '', body: '' }];
+      map.rows = rows;
+      syncOutputMapMailRows(map);
+    }
+    html += '<p class="empty" style="margin:0 0 8px;">Ou saisie manuelle : un mail par ligne, avec variables du flux.</p>';
+    rows.forEach(function(row, i) {
+      html += '<div class="agent-output-mail-row" data-output-mail-index="' + i + '">';
+      html += '<div class="agent-output-mail-row-head"><strong>Mail ' + (i + 1) + '</strong>';
+      html += '<button type="button" class="agent-compose-chip" data-output-mail-remove="' + i + '" title="Retirer">✕</button></div>';
+      mailSlots.forEach(function(slot) {
+        var sk = slot.key;
+        var isArea = sk === 'body' || sk === 'message';
+        var val = row && row[sk] != null ? String(row[sk]) : '';
+        html += '<label class="agent-output-mail-slot">' + escapeHtml(slot.label || sk);
+        if (slot.required) html += ' <span class="agent-zone-preview-req">*</span>';
+        html += '</label>';
+        html += composeValueEditorHtml(val, {
+          mailRow: i,
+          mailSlot: sk,
+          multiline: isArea,
+          rows: isArea ? 3 : 1,
+          placeholder: slot.label || sk
+        });
+      });
+      html += '</div>';
+    });
+    html += '<button type="button" class="agent-compose-chip" data-output-mail-add="1">+ Ajouter un mail</button>';
+    html += '</div></div>';
+    return html;
+  }
+
+  function outputMapFieldHtml(action, output, slot, map) {
     var key = slot.key;
-    var val = (map.values && map.values[key] != null) ? String(map.values[key]) : '';
+    var rawVal = map.values && map.values[key] != null ? map.values[key] : '';
+    var val = Array.isArray(rawVal) ? '' : String(rawVal);
     var type = String(slot.type || '').toLowerCase();
     var isArea = type === 'textarea' || type === 'file' || type === 'array'
       || key === 'body' || key === 'message';
@@ -5515,21 +10402,18 @@
         ? '<span class="agent-output-map-badge is-override">Écrit ici</span>'
         : '<span class="agent-output-map-badge">Surcharge</span>';
     }
-    if (outputMapCanRemoveField(map, slot)) {
+    var contractHasRequired = brickInputContractFields(output).some(function(s) { return s && s.required; });
+    if (contractHasRequired && outputMapCanRemoveField(map, slot)) {
       html += '<button type="button" class="agent-compose-zone-remove" data-remove-output-slot="'
         + escapeHtml(key) + '" title="Retirer">×</button>';
     }
     html += '</div>';
-    if (isArea) {
-      html += '<textarea data-output-map-key="' + escapeHtml(key) + '" rows="'
-        + (key === 'body' || key === 'message' ? '6' : '3')
-        + '" class="form-control agent-compose-editor" placeholder="'
-        + escapeHtml(ph) + '">' + escapeHtml(val) + '</textarea>';
-    } else {
-      html += '<input type="text" data-output-map-key="' + escapeHtml(key)
-        + '" class="form-control agent-compose-editor" placeholder="'
-        + escapeHtml(ph) + '" value="' + escapeHtml(val) + '">';
-    }
+    html += composeValueEditorHtml(val, {
+      mapKey: key,
+      multiline: isArea,
+      rows: key === 'body' || key === 'message' ? 6 : 3,
+      placeholder: isExpertView() ? ph : (slot.label || key)
+    });
     html += '</div>';
     return html;
   }
@@ -5550,8 +10434,10 @@
     html += '</select>';
     if (cur) {
       html += '<p class="empty" style="margin-top:6px;">L’objet est repris tel quel. Surchargez seulement ce que vous changez.</p>';
-    } else {
+    } else if (brickInputContractFields(output).some(function(s) { return s && s.required; })) {
       html += '<p class="empty" style="margin-top:6px;">Champs obligatoires. Ajoutez les autres si besoin.</p>';
+    } else {
+      html += '<p class="empty" style="margin-top:6px;">Champs du contrat. Remplissez ceux que le flux fournit.</p>';
     }
     html += '</div>';
     return html;
@@ -5572,17 +10458,48 @@
     return html;
   }
 
+  function outputMapFunctionSelectHtml(output, map) {
+    var fns = listOutputFunctionsForNode(output);
+    if (!fns.length) return '';
+    var cur = inferOutputFunctionId(output, map);
+    var html = '<div class="form-group"><label>Fonction</label>';
+    html += '<select data-output-function="1">';
+    fns.forEach(function(fn) {
+      html += '<option value="' + escapeHtml(fn.id) + '"' + (cur === fn.id ? ' selected' : '') + '>'
+        + escapeHtml(fn.label || fn.id) + '</option>';
+    });
+    html += '</select>';
+    var def = getOutputFunctionDef(output, cur);
+    if (def && def.description) {
+      html += '<p class="empty" style="margin-top:6px;">' + escapeHtml(def.description) + '</p>';
+    } else {
+      html += '<p class="empty" style="margin-top:6px;">Contrat de champs de cette fonction.</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function outputMapEditorHtml(action, output) {
     var map = ensureOutputMap(action, output);
-    var slots = brickInputContractFields(output);
+    var fnId = inferOutputFunctionId(output, map);
+    var slots = brickInputContractFields(output, fnId);
+    var tableOn = outputMapCanBeTable(output) && outputMapIsTable(map);
     var visible = outputMapVisibleSlots(output, map);
     var html = '<div class="agent-output-map" data-output-map="' + escapeHtml(output.id) + '">';
-    html += outputMapCopyFromHtml(action, output, map);
+    html += outputMapFunctionSelectHtml(output, map);
+    if (outputMapCanBeTable(output)) html += outputMapTableToggleHtml(output, map);
+    if (tableOn) {
+      html += outputMapMailTableHtml(action, output, map);
+    } else {
+      html += outputMapCopyFromHtml(action, output, map);
+    }
     if (!slots.length) {
-      html += '<p class="empty">Cette sortie n’a pas encore de contrat (choisissez mail, Facebook… sur le bloc Sortie).</p>';
+      html += '<p class="empty">Cette fonction n’a pas de champs à mapper'
+        + (outputContractProviderKey(output) === 'collection' ? ' (schéma de collection vide, ou suppression par clé seule).' : '.')
+        + '</p>';
     }
     visible.forEach(function(slot) {
-      html += outputMapFieldHtml(output, slot, map);
+      html += outputMapFieldHtml(action, output, slot, map);
     });
     html += outputMapAddSlotHtml(output, map);
     html += '</div>';
@@ -5591,7 +10508,9 @@
 
   function composeTabsHtml(node) {
     pruneOutputMaps(node);
+    pruneMappedViz(node);
     var ids = node.config.mappedOutputIds || [];
+    var vizIds = node.config.mappedVizIds || [];
     var tab = node.config.activeComposeTab || 'fields';
     var html = '<div class="agent-compose-tabs">';
     html += '<button type="button" class="agent-compose-tab' + (tab === 'fields' ? ' is-active' : '')
@@ -5602,17 +10521,45 @@
         + '" data-compose-tab="' + escapeHtml(id) + '">'
         + escapeHtml(outputMapTabLabel(out)) + '</button>';
     });
+    vizIds.forEach(function(id) {
+      var viz = state.nodes.find(function(n) { return n.id === id; });
+      html += '<button type="button" class="agent-compose-tab' + (tab === id ? ' is-active' : '')
+        + '" data-compose-tab="' + escapeHtml(id) + '">'
+        + escapeHtml(vizMapTabLabel(viz)) + '</button>';
+    });
     html += '</div>';
     return html;
   }
 
   function outputPickerHtml(node) {
     var available = unmappedOutgoingOutputs(node);
+    var availableViz = unmappedConnectedVisualizations(node);
     var html = '<div class="agent-output-picker">';
-    html += '<p class="empty" style="margin:0 0 8px;">Quelle sortie mapper ?</p>';
+    html += '<p class="empty" style="margin:0 0 8px;">Quel bloc mapper ?</p>';
+    availableViz.forEach(function(viz) {
+      html += '<button type="button" class="agent-compose-chip" data-pick-viz="'
+        + escapeHtml(viz.id) + '">' + escapeHtml(vizMapTabLabel(viz)) + '</button>';
+    });
     available.forEach(function(out) {
       html += '<button type="button" class="agent-compose-chip" data-pick-output="'
-        + escapeHtml(out.id) + '">' + escapeHtml(outputMapTabLabel(out)) + '</button>';
+        + escapeHtml(out.id) + '">' + escapeHtml(String(out.name || '').trim() || outputMapKindLabel(out)) + '</button>';
+    });
+    html += '<button type="button" class="agent-compose-chip" data-cancel-pick-output>Annuler</button>';
+    html += '</div>';
+    return html;
+  }
+
+  function functionPickerHtml(node) {
+    var outId = String((node && node.config && node.config.pickingFunctionFor) || '').trim();
+    var out = state.nodes.find(function(n) { return n.id === outId; });
+    var fns = listOutputFunctionsForNode(out);
+    var html = '<div class="agent-output-picker">';
+    html += '<p class="empty" style="margin:0 0 8px;">Quelle fonction de '
+      + escapeHtml((out && (out.name || outputMapKindLabel(out))) || 'cette sortie')
+      + ' ?</p>';
+    fns.forEach(function(fn) {
+      html += '<button type="button" class="agent-compose-chip" data-pick-output-fn="'
+        + escapeHtml(fn.id) + '">' + escapeHtml(fn.label || fn.id) + '</button>';
     });
     html += '<button type="button" class="agent-compose-chip" data-cancel-pick-output>Annuler</button>';
     html += '</div>';
@@ -5636,26 +10583,40 @@
     }
     if (isLoopNode(node)) return 'Boucle';
     if (isConditionNode(node) || (brick && brick.category === 'logic')) return 'Condition';
-    if (node.brickId === 'validation' || (brick && brick.interaction === 'human')) return 'Sous-agent';
+    if (node.brickId === 'validation' || (brick && brick.interaction === 'human')) {
+      var sub = String((node.config && (node.config.subTemplateId || node.config.subFlowId)) || '').trim();
+      return sub ? 'Validation · sous-agent' : 'Validation · comment / quand';
+    }
     if (node.brickId === 'visualization') {
-      var vt = String((node.config && node.config.vizType) || 'select');
-      if (vt === 'select') return 'Visualisation · liste';
-      if (vt === 'page') return 'Visualisation · page';
-      return 'Visualisation';
+      var hooked = String((node.config && node.config.surface) || '').trim();
+      var legacy = String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+      if (!legacy) {
+        var projectName = String((node.config && node.config.project) || 'projet').trim() || 'projet';
+        var shown = String((node.config && node.config.displayType) || '').trim();
+        return shown ? ('Visualisation · ' + projectName + ' · ' + shown) : ('Visualisation · ' + projectName);
+      }
+      return hooked ? ('Visualisation · ' + hookSurfaceLabel(hooked)) : 'Visualisation';
     }
     if (node.brickId === 'output') return 'Sortie';
     if (node.brickId === 'ia') return 'IA · exécute le prompt';
     if (isInsertableAction(node)) return 'Action · sous-action';
     if (isHookAction(node) || isHookComposeAction(node)) return 'Action · surface';
-    if (isFunctionAction(node)) return 'Action';
-    if (isComposeAction(node)) {
-      pruneOutputMaps(node);
-      var maps = (node.config.mappedOutputIds || []).length;
-      var n = ((node.config && node.config.variables) || []).length;
-      var bits = [];
-      if (maps) bits.push(maps + ' sortie' + (maps > 1 ? 's' : ''));
-      if (n) bits.push(n + ' champ' + (n > 1 ? 's' : ''));
-      return bits.length ? ('Action · ' + bits.join(' + ')) : 'Action · champs';
+    if (isFunctionAction(node) || isComposeAction(node)) {
+      var modeCap = actionChoiceBadgeLabel(node);
+      if (isComposeAction(node)) {
+        pruneOutputMaps(node);
+        pruneMappedViz(node);
+        var maps = (node.config.mappedOutputIds || []).length;
+        var vizMaps = (node.config.mappedVizIds || []).length;
+        var n = ((node.config && node.config.variables) || []).length;
+        var bits = [];
+        if (modeCap) bits.push(modeCap);
+        if (maps) bits.push(maps + ' sortie' + (maps > 1 ? 's' : ''));
+        if (vizMaps) bits.push(vizMaps + ' visualisation' + (vizMaps > 1 ? 's' : ''));
+        if (n) bits.push(n + ' champ' + (n > 1 ? 's' : ''));
+        return bits.length ? ('Action · ' + bits.join(' · ')) : 'Action · champs';
+      }
+      return modeCap ? ('Action · ' + modeCap) : 'Action';
     }
     return 'Action';
   }
@@ -5693,6 +10654,22 @@
             type: 'textarea',
             required: true,
             placeholder: 'Nouveau mail\nde :\n{{#donnees}}\n\n{{/donnees}}'
+          },
+          { key: 'attachments', label: 'Pièces jointes', type: 'file', placeholder: '{{attachments}}' }
+        ]
+      },
+      'output.mail.digest-dest': {
+        id: 'output.mail.digest-dest',
+        label: 'Digest par destinataire',
+        variables: [
+          { key: 'to', label: 'Destinataire', type: 'text', required: true, placeholder: '{{to}}' },
+          { key: 'subject', label: 'Sujet', type: 'text', placeholder: 'Synthèse ({{couplesCount}})' },
+          {
+            key: 'body',
+            label: 'Réponse',
+            type: 'textarea',
+            required: true,
+            placeholder: 'Tu as reçu {{couplesCount}} nouveau(x) message(s).\n\n{{#chapitres}}\nPour l’intention {{intention}} ({{couplesCount}}) :\n{{#couples}}\nde {{from}} — {{subject}}\n{{resume}}\n{{/couples}}\n{{/chapitres}}'
           },
           { key: 'attachments', label: 'Pièces jointes', type: 'file', placeholder: '{{attachments}}' }
         ]
@@ -5878,6 +10855,15 @@
     if (presetId === 'output.mail.digest' && field.key === 'subject') {
       return slug ? ('Nouveau mail ({{' + slug + '.length}})') : '';
     }
+    if (presetId === 'output.mail.digest-dest' && field.key === 'body') {
+      return destDigestSnippet();
+    }
+    if (presetId === 'output.mail.digest-dest' && field.key === 'subject') {
+      return 'Synthèse ({{couplesCount}})';
+    }
+    if (presetId === 'output.mail.digest-dest' && field.key === 'to') {
+      return '{{to}}';
+    }
     return fillFromPlaceholder(node, field.placeholder);
   }
 
@@ -5933,6 +10919,7 @@
       target.config.mapping[key] = actionSlug + '.' + key;
       if (target.config.literals) delete target.config.literals[key];
     });
+    if (isCollectionOutput(target)) proposeCollectionWriteMap(actionNode, target);
   }
 
   function wireDownstreamFromAction(actionNode) {
@@ -5957,6 +10944,15 @@
     outgoingNodes(actionNode, 'action').forEach(function(act) {
       if (isHookAction(act)) wireNodeMappingFromAction(actionNode, act);
     });
+    mappableOutgoingOutputs(actionNode).forEach(function(target) {
+      if (target.brickId === 'output') return;
+      if (target.brickId === 'visualization') ensureVizInputContract(target);
+      if (getOutputMap(actionNode, target.id)) {
+        syncOutputMapToNode(actionNode, target);
+        return;
+      }
+      wireNodeMappingFromAction(actionNode, target);
+    });
   }
 
   function addComposeZone(node, key, label) {
@@ -5969,8 +10965,10 @@
       label: String(label || k),
       type: 'textarea',
       required: false,
+      table: false,
       description: '',
-      placeholder: ''
+      placeholder: '',
+      fill: 'manual'
     });
     if (node.config.values[k] == null) node.config.values[k] = '';
     node.config.activeZone = k;
@@ -5990,6 +10988,678 @@
     if (!found) return;
     found.type = normalizeComposeFieldType(type);
     node.config.activeZone = key;
+  }
+
+  function composeValueStore(node, key) {
+    var map = activeOutputMap(node);
+    if (map) {
+      if (!map.values || typeof map.values !== 'object') map.values = {};
+      return map.values;
+    }
+    if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
+    return node.config.values;
+  }
+
+  function tableZoneValues(node, key) {
+    var raw = composeValueStore(node, key)[key];
+    if (Array.isArray(raw)) {
+      return raw.map(function(x) { return x == null ? '' : String(x); });
+    }
+    if (raw == null || raw === '') return [];
+    return [String(raw)];
+  }
+
+  function setTableRowValue(node, key, index, value) {
+    var list = tableZoneValues(node, key);
+    var i = Number(index);
+    if (!Number.isFinite(i) || i < 0) return;
+    while (list.length <= i) list.push('');
+    list[i] = value;
+    setZoneValue(node, key, list);
+  }
+
+  function addTableRow(node, key) {
+    var list = tableZoneValues(node, key);
+    list.push('');
+    setZoneValue(node, key, list);
+  }
+
+  function removeTableRow(node, key, index) {
+    var list = tableZoneValues(node, key);
+    var i = Number(index);
+    if (!Number.isFinite(i) || i < 0) return;
+    list.splice(i, 1);
+    setZoneValue(node, key, list);
+  }
+
+  function setComposeFieldTable(node, key, on) {
+    ensureComposeZones(node);
+    var found = composeFieldOf(node, key);
+    if (!found) return;
+    found.table = !!on;
+    var store = composeValueStore(node, key);
+    if (found.table) {
+      var cur = store[key];
+      if (!Array.isArray(cur) && !found.tableSource) {
+        store[key] = (cur == null || String(cur).trim() === '') ? [] : [String(cur)];
+      }
+      if (!Array.isArray(found.tableColumns)) found.tableColumns = [];
+    } else {
+      found.tableSource = '';
+      found.tableColumns = [];
+      found.tableWhere = { key: '', from: '', value: '' };
+      if (Array.isArray(store[key])) {
+        store[key] = store[key].filter(function(x) {
+          return String(x == null ? '' : x).trim() !== '';
+        }).join('\n');
+      }
+    }
+    var map = activeOutputMap(node);
+    if (map) {
+      if (found.table) map.table = true;
+      else if (!Object.keys(map.fields || {}).some(function(k) {
+        return k !== key && map.fields[k] && map.fields[k].table;
+      })) {
+        map.table = false;
+      }
+      var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+      if (out) syncOutputMapToNode(node, out);
+    }
+  }
+
+  var TABLE_SOURCE_SKIP_COLS = {
+    items: 1, item: 1, itemsCount: 1, itemIndex: 1, itemNumber: 1,
+    type: 1, ok: 1, empty: 1, payload: 1, json: 1, debug: 1,
+    success: 1, rendered: 1, response: 1, model: 1, prompt: 1
+  };
+
+  function tableSourceNodes(node) {
+    var nodes = node && node.id ? getUpstreamNodes(node.id) : [];
+    return nodes.filter(function(n) {
+      if (!n || n.brickId === 'trigger' || n.kind === 'trigger') return false;
+      return n.brickId === 'data' || n.brickId === 'ia' || n.brickId === 'action' || n.brickId === 'loop';
+    });
+  }
+
+  var WHERE_REF_SKIP = {
+    items: 1, item: 1, itemsCount: 1, itemIndex: 1, itemNumber: 1,
+    type: 1, ok: 1, empty: 1, payload: 1, json: 1, debug: 1,
+    success: 1, rendered: 1, response: 1, model: 1, prompt: 1,
+    loopIteration: 1, loopDone: 1
+  };
+
+  function whereRefChoices(node, field) {
+    var sourceSlug = String((field && field.tableSource) || '').trim();
+    var fields = collectContextFieldsForNode(node && node.id);
+    var out = [];
+    var seen = {};
+    (fields || []).forEach(function(f) {
+      if (!f || !f.key || f.own || seen[f.key]) return;
+      if (WHERE_REF_SKIP[f.localKey]) return;
+      if (sourceSlug && f.slug === sourceSlug) return;
+      seen[f.key] = true;
+      out.push(f);
+    });
+    tableSourceNodes(node).forEach(function(n) {
+      if (!n || n.brickId !== 'ia') return;
+      var slug = ensureNodeSlug(n);
+      if (!slug || slug === sourceSlug) return;
+      var key = slug + '.intention';
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push({
+        key: key,
+        localKey: 'intention',
+        label: 'Intention',
+        source: n.name || slug,
+        slug: slug,
+        brickId: 'ia'
+      });
+    });
+    out.sort(function(a, b) {
+      var ia = (a.brickId === 'ia' ? 0 : 1) - (b.brickId === 'ia' ? 0 : 1);
+      if (ia) return ia;
+      var ai = String(a.localKey || '') === 'intention' ? 0 : 1;
+      var bi = String(b.localKey || '') === 'intention' ? 0 : 1;
+      if (ai !== bi) return ai - bi;
+      return String(a.label || a.key).localeCompare(String(b.label || b.key), 'fr');
+    });
+    return out;
+  }
+
+  function composeObjWhereKeyFields(node, slug) {
+    var s = String(slug || '').trim();
+    var srcNode = s ? findCanvasNodeBySlug(s) : null;
+    var name = composeObjSourceName(s) || (srcNode && (srcNode.name || srcNode.slug)) || s || 'Objet';
+    var seen = {};
+    var out = [];
+    function push(key, label) {
+      key = String(key || '').trim();
+      if (!key || key === 'length' || key === 'itemsCount' || seen[key]) return;
+      if (WHERE_REF_SKIP[key]) return;
+      seen[key] = true;
+      out.push({
+        key: key,
+        localKey: key,
+        label: label || humanizeFieldKey(key),
+        source: name,
+        slug: s
+      });
+    }
+    (srcNode ? discoverTableColumns(srcNode) : []).forEach(function(c) {
+      if (c) push(c.key, c.label);
+    });
+    if (srcNode) {
+      (nodeLocalFields(srcNode) || []).forEach(function(f) {
+        if (f) push(f.key, f.label);
+      });
+    }
+    (collectContextFieldsForNode(node && node.id) || []).forEach(function(f) {
+      if (!f || f.slug !== s) return;
+      var local = f.localKey || String(f.key || '').split('.').pop();
+      push(local, contextFieldLabel(f) || f.label);
+    });
+    return out;
+  }
+
+  function composeObjWhereValueFields(node, excludeSlug, opts) {
+    var allowRowLocal = !opts || opts.rowLocal !== false;
+    var out = [];
+    var seen = {};
+    function push(f) {
+      if (!f || !f.key || seen[f.key] || f.own) return;
+      if (WHERE_REF_SKIP[f.localKey]) return;
+      if (excludeSlug && f.slug === excludeSlug) return;
+      seen[f.key] = true;
+      out.push(f);
+    }
+    if (allowRowLocal) {
+      var loopSlug = String((opts && opts.loopSlug) || '').trim();
+      if (loopSlug) {
+        (composeObjWhereKeyFields(node, loopSlug) || []).forEach(function(f) {
+          if (!f || !f.key) return;
+          push({
+            key: 'this.' + f.key,
+            localKey: f.key,
+            label: f.label || humanizeFieldKey(f.key),
+            source: 'Ligne en cours'
+          });
+        });
+      }
+      push({
+        key: 'this.destinataire',
+        localKey: 'destinataire',
+        label: 'Adresse destinataire',
+        source: 'Ligne en cours'
+      });
+      push({
+        key: 'this.to',
+        localKey: 'to',
+        label: 'Adresse destinataire',
+        source: 'Ligne en cours'
+      });
+    }
+    push({
+      key: 'intentions',
+      localKey: 'intentions',
+      label: 'Nom',
+      source: 'Liste d’intentions',
+      table: true,
+      tableRoot: 'intentions'
+    });
+    push({
+      key: 'intentions.intention',
+      localKey: 'intention',
+      label: 'Intention',
+      source: 'Liste d’intentions',
+      table: true,
+      tableRoot: 'intentions'
+    });
+    (collectContextFieldsForNode(node && node.id) || []).forEach(push);
+    (whereRefChoices(node, { tableSource: excludeSlug }) || []).forEach(push);
+    return out;
+  }
+
+  function discoverTableColumns(sourceNode) {
+    var seen = {};
+    var out = [];
+    function push(f) {
+      var key = String((f && (f.key || f.name || f.localKey)) || '').trim();
+      if (!key || TABLE_SOURCE_SKIP_COLS[key] || seen[key]) return;
+      seen[key] = true;
+      out.push({
+        key: key,
+        label: String((f && f.label) || humanizeFieldKey(key)),
+        unique: false,
+        explode: false,
+        table: !!(f && f.table),
+        where: '',
+        whereFrom: ''
+      });
+    }
+    if (!sourceNode) return out;
+    nodeLocalFields(sourceNode).forEach(push);
+    if (sourceNode.brickId === 'ia') {
+      [
+        { key: 'intention', label: 'Intention' },
+        { key: 'from', label: 'De' },
+        { key: 'subject', label: 'Sujet' },
+        { key: 'text', label: 'Texte' },
+        { key: 'resume', label: 'Résumé' },
+        { key: 'confiance', label: 'Confiance' },
+        { key: 'name', label: 'Nom' }
+      ].forEach(push);
+    }
+    ((sourceNode.config && sourceNode.config.modelFields) || []).forEach(push);
+    ((sourceNode.config && sourceNode.config.variables) || []).forEach(push);
+    return out;
+  }
+
+  function composeFieldOf(node, key) {
+    var map = activeOutputMap(node);
+    if (map) return ensureOutputMapField(map, key);
+    return ((node && node.config && node.config.variables) || []).find(function(v) {
+      return v && v.key === key;
+    }) || null;
+  }
+
+  function outputMapTableFieldStore(node, key) {
+    var map = activeOutputMap(node);
+    if (!map || !outputMapIsTable(map)) return { found: composeFieldOf(node, key), map: null, mapField: null };
+    return {
+      found: composeFieldOf(node, key),
+      map: map,
+      mapField: ensureOutputMapField(map, key)
+    };
+  }
+
+  function setTableFieldSource(node, key, slug) {
+    var store = outputMapTableFieldStore(node, key);
+    var found = store.found || store.mapField;
+    if (!found) return;
+    found.table = true;
+    found.tableSource = String(slug || '').trim();
+    if (store.mapField) {
+      store.mapField.table = true;
+      store.mapField.tableSource = found.tableSource;
+    }
+    if (store.map) {
+      store.map.table = true;
+      store.map.tableSource = found.tableSource;
+      if (!store.map.tableVar) store.map.tableVar = mailMapTableVar(store.map);
+    }
+    if (!found.tableSource) {
+      found.tableColumns = [];
+      found.tableWhere = { key: '', from: '', value: '' };
+      if (store.mapField) {
+        store.mapField.tableColumns = [];
+        store.mapField.tableWhere = { key: '', from: '', value: '' };
+      }
+      if (store.map) {
+        store.map.tableWhere = { key: '', from: '', value: '' };
+        if (!outputMapMailRows(store.map).length) {
+          var keepSub = String((store.map.values && store.map.values.subject) || '');
+          var keepBody = String((store.map.values && store.map.values.body) || '');
+          store.map.rows = [{ to: '', subject: keepSub, body: keepBody }];
+          syncOutputMapMailRows(store.map);
+        }
+        var outClear = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (outClear) syncOutputMapToNode(node, outClear);
+      }
+      return;
+    }
+    var src = tableSourceNodes(node).find(function(n) { return ensureNodeSlug(n) === found.tableSource; });
+    found.tableWhere = found.tableWhere && typeof found.tableWhere === 'object'
+      ? found.tableWhere
+      : { key: '', from: '', value: '' };
+    if (store.map && store.map.table) {
+      found.tableColumns = [];
+      if (store.mapField) store.mapField.tableColumns = [];
+      flattenMailMapTemplates(store.map);
+      guessMailMapToToken(store.map, src);
+      var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+      if (out) syncOutputMapToNode(node, out);
+      return;
+    }
+    found.tableColumns = discoverTableColumns(src);
+    if (store.map) {
+      var outLinked = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+      if (outLinked) syncOutputMapToNode(node, outLinked);
+    }
+  }
+
+  function rewriteMailMapRowVar(map, prev, next) {
+    if (!map || !map.values || prev === next || !prev) return;
+    ['to', 'subject', 'body', 'attachments'].forEach(function(slot) {
+      var v = map.values[slot];
+      if (typeof v !== 'string' || !v) return;
+      if (v.indexOf('[' + prev + ']') >= 0) {
+        map.values[slot] = v.split('[' + prev + ']').join('[' + next + ']');
+      }
+    });
+  }
+
+  function setTableFieldVar(node, key, raw) {
+    var store = outputMapTableFieldStore(node, key);
+    var found = store.found || store.mapField;
+    if (!found && !store.map) return;
+    var name = sanitizeTableVar(raw, 'ligne');
+    var prev = sanitizeTableVar((store.map && store.map.tableVar) || (found && found.tableVar), 'ligne');
+    if (found) found.tableVar = name;
+    if (store.mapField) store.mapField.tableVar = name;
+    if (store.map) {
+      store.map.tableVar = name;
+      rewriteMailMapRowVar(store.map, prev, name);
+      var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+      if (out) syncOutputMapToNode(node, out);
+    }
+  }
+
+  function tableWhereOf(field, map) {
+    var w = field && field.tableWhere && typeof field.tableWhere === 'object' ? field.tableWhere : null;
+    if ((!w || (!w.key && !w.from && !w.value)) && map && map.tableWhere && typeof map.tableWhere === 'object') {
+      w = map.tableWhere;
+    }
+    w = w || {};
+    var key = String(w.key || '').trim();
+    var from = String(w.from || w.whereFrom || '').trim();
+    var value = String(w.value || w.where || '').trim();
+    if (!key) {
+      var cols = Array.isArray(field && field.tableColumns) ? field.tableColumns : [];
+      var hit = cols.find(function(c) { return c && (c.whereFrom || c.where); });
+      if (hit) {
+        key = String(hit.key || '').trim();
+        from = String(hit.whereFrom || '').trim();
+        value = from ? '' : String(hit.where || '').trim();
+      }
+    }
+    return { key: key, from: from, value: from ? '' : value };
+  }
+
+  function setTableWhere(node, fieldKey, patch) {
+    var store = outputMapTableFieldStore(node, fieldKey);
+    var map = store.map || activeOutputMap(node);
+    var found = store.found || store.mapField;
+    if (!found && map) found = ensureOutputMapField(map, fieldKey);
+    if (!found) return;
+    var cur = tableWhereOf(found, map);
+    var next = {
+      key: patch.key !== undefined ? String(patch.key || '').trim() : cur.key,
+      from: patch.from !== undefined ? String(patch.from || '').trim() : cur.from,
+      value: patch.value !== undefined ? String(patch.value || '').trim() : cur.value
+    };
+    if (next.from) next.value = '';
+    found.tableWhere = next;
+    if (store.mapField && store.mapField !== found) store.mapField.tableWhere = next;
+    if (map) map.tableWhere = next;
+  }
+
+  function setTableColumnFlag(node, fieldKey, colKey, patch) {
+    var found = composeFieldOf(node, fieldKey);
+    if (!found) return;
+    if (!Array.isArray(found.tableColumns)) found.tableColumns = [];
+    var col = found.tableColumns.find(function(c) { return c && c.key === colKey; });
+    if (!col) return;
+    Object.keys(patch || {}).forEach(function(k) { col[k] = patch[k]; });
+  }
+
+  function removeTableColumn(node, fieldKey, colKey) {
+    var found = composeFieldOf(node, fieldKey);
+    if (!found || !Array.isArray(found.tableColumns)) return;
+    found.tableColumns = found.tableColumns.filter(function(c) { return c && c.key !== colKey; });
+  }
+
+  function addTableColumn(node, fieldKey, colKey) {
+    var found = composeFieldOf(node, fieldKey);
+    if (!found || !colKey) return;
+    if (!Array.isArray(found.tableColumns)) found.tableColumns = [];
+    if (found.tableColumns.some(function(c) { return c && c.key === colKey; })) return;
+    var src = tableSourceNodes(node).find(function(n) { return ensureNodeSlug(n) === String(found.tableSource || ''); });
+    var hit = discoverTableColumns(src).find(function(c) { return c.key === colKey; });
+    found.tableColumns.push(hit || {
+      key: colKey,
+      label: humanizeFieldKey(colKey),
+      unique: false,
+      explode: false,
+      table: false,
+      where: '',
+      whereFrom: ''
+    });
+  }
+
+  function composeTableEditorHtml(node, field) {
+    var html = '<div class="agent-compose-table" data-table-key="' + escapeHtml(field.key) + '">';
+    var sources = tableSourceNodes(node);
+    var sourceSlug = String((field && field.tableSource) || '').trim();
+    html += '<div class="agent-compose-table-source"><label>Source</label>';
+    html += '<select data-table-source="' + escapeHtml(field.key) + '">';
+    html += '<option value="">— Saisie manuelle —</option>';
+    sources.forEach(function(n) {
+      var slug = ensureNodeSlug(n);
+      if (!slug) return;
+      html += '<option value="' + escapeHtml(slug) + '"' + (sourceSlug === slug ? ' selected' : '') + '>'
+        + escapeHtml((n.name || slug) + (n.brickId === 'ia' ? ' (IA)' : ''))
+        + '</option>';
+    });
+    html += '</select></div>';
+    if (!sourceSlug) {
+      var rows = tableZoneValues(node, field.key);
+      if (!rows.length) {
+        html += '<p class="empty" style="margin:0 0 8px;">Aucune ligne. Choisissez une source (ex. sortie IA) ou ajoutez une valeur.</p>';
+      }
+      rows.forEach(function(val, i) {
+        html += '<div class="agent-compose-table-row">'
+          + '<input type="text" class="form-control agent-compose-editor agent-compose-editor--field" data-field-key="'
+          + escapeHtml(field.key) + '" data-table-row="' + i + '" value="' + escapeHtml(val)
+          + '" placeholder="Valeur">'
+          + '<button type="button" class="agent-compose-chip" data-table-remove="'
+          + escapeHtml(field.key) + '" data-table-index="' + i + '" title="Retirer la ligne">✕</button>'
+          + '</div>';
+      });
+      html += '<button type="button" class="agent-compose-chip" data-table-add="'
+        + escapeHtml(field.key) + '">+ Ajouter une ligne</button>';
+      html += '</div>';
+      return html;
+    }
+    var srcNode = sources.find(function(n) { return ensureNodeSlug(n) === sourceSlug; });
+    var available = discoverTableColumns(srcNode);
+    var cols = Array.isArray(field.tableColumns) ? field.tableColumns : [];
+    var wherePair = tableWhereOf(field);
+    var whereChoices = composeObjWhereValueFields(node, sourceSlug, { rowLocal: false });
+    html += '<p class="empty" style="margin:0 0 8px;">Colonnes du bloc source. Croix pour retirer. Séparer = une ligne par valeur. Where compare un champ de cette source à un champ de la cible (ex. nom d’intention = intention IA).</p>';
+    html += '<div class="agent-compose-table-where is-pair">';
+    html += '<span>where</span>';
+    html += '<select data-table-where-key="' + escapeHtml(field.key) + '" title="Champ dans l’objet source">';
+    html += '<option value="">— Choisir un champ —</option>';
+    html += groupedSelectOptionsHtml(composeObjWhereKeyFields(node, sourceSlug), wherePair.key);
+    html += '</select>';
+    html += '<span>=</span>';
+    html += '<select data-table-where-from="' + escapeHtml(field.key) + '" title="Champ dans la cible, classé par objet">';
+    html += '<option value="">Valeur fixe…</option>';
+    html += groupedSelectOptionsHtml(whereChoices, wherePair.from);
+    html += '</select>';
+    if (!wherePair.from) {
+      html += '<input type="text" class="form-control" data-table-where-value="'
+        + escapeHtml(field.key) + '" value="' + escapeHtml(wherePair.value || '')
+        + '" placeholder="ex. devis" title="Valeur fixe">';
+    }
+    html += '</div>';
+    html += '<div class="agent-compose-table-group">';
+    html += '<div class="agent-compose-table-cols">';
+    if (!cols.length) {
+      html += '<p class="empty" style="margin:0;">Aucune colonne. Ajoutez-en ci-dessous.</p>';
+    }
+    cols.forEach(function(col) {
+      if (!col || !col.key) return;
+      html += '<div class="agent-compose-table-col" data-table-col="' + escapeHtml(col.key) + '">';
+      html += '<div class="agent-compose-table-col-head">';
+      html += '<strong>' + escapeHtml(col.label || col.key) + '</strong>';
+      html += '<code>' + escapeHtml(col.key) + '</code>';
+      if (col.table || (available.some(function(c) { return c && c.key === col.key && c.table; }))) {
+        html += '<span class="agent-compose-table-col-badge">tableau</span>';
+      }
+      html += '<button type="button" class="agent-compose-chip" data-table-col-remove="'
+        + escapeHtml(field.key) + '" data-table-col-key="' + escapeHtml(col.key)
+        + '" title="Retirer la colonne">✕</button>';
+      html += '</div>';
+      html += '<label class="agent-check" title="Si la colonne est un tableau : une ligne par valeur. Décoché : on recopie le tableau entier."><input type="checkbox" data-table-col-explode="'
+        + escapeHtml(field.key) + '" data-table-col-key="' + escapeHtml(col.key) + '"'
+        + (col.explode ? ' checked' : '') + '><span>séparer</span></label>';
+      html += '<label class="agent-check"><input type="checkbox" data-table-col-unique="'
+        + escapeHtml(field.key) + '" data-table-col-key="' + escapeHtml(col.key) + '"'
+        + (col.unique ? ' checked' : '') + '><span>unique</span></label>';
+      html += '</div>';
+    });
+    var used = {};
+    cols.forEach(function(c) { if (c && c.key) used[c.key] = true; });
+    var extras = available.filter(function(c) { return c && c.key && !used[c.key]; });
+    if (extras.length) {
+      html += '<div class="agent-compose-table-col agent-compose-table-col--add">';
+      html += '<label class="agent-compose-table-col-add-label">+ Colonne</label>';
+      html += '<select data-table-col-add="' + escapeHtml(field.key) + '">';
+      html += '<option value="">Choisir une colonne à ajouter…</option>';
+      extras.forEach(function(c) {
+        html += '<option value="' + escapeHtml(c.key) + '">' + escapeHtml(c.label || c.key) + '</option>';
+      });
+      html += '</select>';
+      html += '</div>';
+    }
+    html += '</div></div>';
+    html += '</div>';
+    return html;
+  }
+
+  function bindComposeTableControls(root, node, refresh) {
+    if (!root || !node) return;
+    var locked = false;
+    function go() {
+      if (typeof refresh !== 'function') return;
+      locked = true;
+      try { refresh(); } finally { locked = false; }
+    }
+    function bindWhereValueInput(input) {
+      if (!input || input._whereBound) return;
+      input._whereBound = true;
+      input.addEventListener('input', function() {
+        if (locked || !input.isConnected) return;
+        setTableWhere(node, input.getAttribute('data-table-where-value'), { value: input.value, from: '' });
+      });
+    }
+    function syncWhereValueInput(wrap, fieldKey, from) {
+      if (!wrap) return;
+      var input = wrap.querySelector('[data-table-where-value]');
+      if (from) {
+        if (input && input.parentNode) input.parentNode.removeChild(input);
+        return;
+      }
+      if (!input) {
+        input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'form-control';
+        input.setAttribute('data-table-where-value', fieldKey);
+        input.setAttribute('placeholder', 'ex. devis');
+        input.setAttribute('title', 'Valeur fixe');
+        wrap.appendChild(input);
+      }
+      bindWhereValueInput(input);
+    }
+    root.querySelectorAll('[data-table-source]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        if (locked || !sel.isConnected) return;
+        setTableFieldSource(node, sel.getAttribute('data-table-source'), sel.value);
+        go();
+      });
+    });
+    root.querySelectorAll('[data-table-var]').forEach(function(input) {
+      input.addEventListener('change', function() {
+        if (locked || !input.isConnected) return;
+        setTableFieldVar(node, input.getAttribute('data-table-var'), input.value);
+        go();
+      });
+    });
+    root.querySelectorAll('[data-table-col-unique]').forEach(function(box) {
+      box.addEventListener('change', function() {
+        setTableColumnFlag(node, box.getAttribute('data-table-col-unique'), box.getAttribute('data-table-col-key'), {
+          unique: box.checked
+        });
+      });
+    });
+    root.querySelectorAll('[data-table-col-explode]').forEach(function(box) {
+      box.addEventListener('change', function() {
+        setTableColumnFlag(node, box.getAttribute('data-table-col-explode'), box.getAttribute('data-table-col-key'), {
+          explode: box.checked
+        });
+      });
+    });
+    root.querySelectorAll('[data-table-where-key]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        if (locked || !sel.isConnected) return;
+        setTableWhere(node, sel.getAttribute('data-table-where-key'), { key: sel.value });
+      });
+    });
+    root.querySelectorAll('[data-table-where-from]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        if (locked || !sel.isConnected) return;
+        var fieldKey = sel.getAttribute('data-table-where-from');
+        setTableWhere(node, fieldKey, { from: sel.value });
+        syncWhereValueInput(sel.closest('.agent-compose-table-where'), fieldKey, String(sel.value || '').trim());
+      });
+    });
+    root.querySelectorAll('[data-table-where-value]').forEach(bindWhereValueInput);
+    root.querySelectorAll('[data-table-col-remove]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        removeTableColumn(node, btn.getAttribute('data-table-col-remove'), btn.getAttribute('data-table-col-key'));
+        go();
+      });
+    });
+    root.querySelectorAll('[data-table-col-add]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        if (!sel.value) return;
+        addTableColumn(node, sel.getAttribute('data-table-col-add'), sel.value);
+        go();
+      });
+    });
+    root.querySelectorAll('[data-table-add]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        addTableRow(node, btn.getAttribute('data-table-add'));
+        go();
+      });
+    });
+    root.querySelectorAll('[data-table-remove]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        removeTableRow(node, btn.getAttribute('data-table-remove'), btn.getAttribute('data-table-index'));
+        go();
+      });
+    });
+  }
+
+  function applyComposeFieldInput(node, input) {
+    if (!node || !input) return;
+    var value = composeEditorValue(input);
+    var mapKey = input.getAttribute('data-output-map-key');
+    if (mapKey) {
+      var outMap = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+      if (outMap) setOutputMapValue(node, outMap, mapKey, value);
+      return;
+    }
+    var mailSlot = input.getAttribute('data-output-mail-slot');
+    var mailRow = input.getAttribute('data-output-mail-row');
+    if (mailSlot != null && mailRow != null && mailRow !== '') {
+      var outMail = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+      if (outMail) setOutputMapMailCell(node, outMail, mailRow, mailSlot, value);
+      return;
+    }
+    var key = input.getAttribute('data-field-key');
+    if (!key) return;
+    var row = input.getAttribute('data-table-row');
+    if (row != null && row !== '') {
+      setTableRowValue(node, key, row, value);
+      return;
+    }
+    setZoneValue(node, key, value);
   }
 
   function rewriteComposeTokens(node, fromKey, toKey) {
@@ -6037,6 +11707,59 @@
     }
   }
 
+  function schemaSourceIsFieldDefs(source) {
+    if (!source || !source.config) return false;
+    if (isIntentionListNode(source)) return false;
+    return !!(source.config.schemaSlug || source.slug === 'collection_design');
+  }
+
+  function pruneItemRowsFromCompose(node) {
+    if (!node || !node.config) return;
+    var source = schemaSourceNode(node);
+    if (!source || schemaSourceIsFieldDefs(source)) return;
+    var fieldKeys = {};
+    collectionFieldsOfNode(source).forEach(function(f) {
+      if (f && f.key) fieldKeys[f.key] = true;
+    });
+    var mapped = {};
+    var maps = (node.config.outputMaps && typeof node.config.outputMaps === 'object')
+      ? node.config.outputMaps
+      : {};
+    Object.keys(maps).forEach(function(id) {
+      var map = maps[id];
+      if (!map || typeof map !== 'object') return;
+      (Array.isArray(map.openKeys) ? map.openKeys : []).forEach(function(k) {
+        if (k) mapped[String(k)] = true;
+      });
+      if (map.values && typeof map.values === 'object') {
+        Object.keys(map.values).forEach(function(k) { if (k) mapped[k] = true; });
+      }
+    });
+    var rowKeys = {};
+    (Array.isArray(source.config.modelRows) ? source.config.modelRows : []).forEach(function(r) {
+      var k = String((r && (r.name || r.key)) || '').trim();
+      if (k && !fieldKeys[k]) rowKeys[k] = true;
+    });
+    if (isIntentionListNode(source) && Array.isArray(node.config.variables)) {
+      node.config.variables.forEach(function(v) {
+        if (!v || !v.key || v.key === '__vizOp') return;
+        if (fieldKeys[v.key] || mapped[v.key]) return;
+        rowKeys[v.key] = true;
+      });
+    }
+    if (!Object.keys(rowKeys).length) return;
+    if (!Array.isArray(node.config.variables)) node.config.variables = [];
+    node.config.variables = node.config.variables.filter(function(v) {
+      return v && v.key && !rowKeys[v.key];
+    });
+    if (node.config.values && typeof node.config.values === 'object') {
+      Object.keys(rowKeys).forEach(function(k) { delete node.config.values[k]; });
+    }
+    if (rowKeys[String(node.config.activeZone || '')]) {
+      node.config.activeZone = node.config.variables[0] ? node.config.variables[0].key : '';
+    }
+  }
+
   function schemaSourceNode(node) {
     if (!node || !node.config) return null;
     var from = String(node.config.fieldsFrom || '').trim();
@@ -6058,17 +11781,14 @@
   }
 
   function composeTypeFromSchemaRow(type) {
-    var t = String(type || 'text').toLowerCase();
-    if (t === 'textarea') return 'textarea';
-    if (t === 'number') return 'number';
-    if (t === 'array' || t === 'file') return t;
-    return 'text';
+    return normalizeComposeFieldType(type || 'text');
   }
 
   function ensureComposeFromSchema(node) {
     if (!node || !node.config) return;
     var source = schemaSourceNode(node);
     if (!source || !source.config) return;
+    if (!schemaSourceIsFieldDefs(source)) return;
     var rows = Array.isArray(source.config.modelRows) ? source.config.modelRows : [];
     if (!rows.length) {
       if (source.config.schemaSlug && !source._schemaFieldsLoading) {
@@ -6123,6 +11843,7 @@
     if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
     if (!Array.isArray(node.config.variables)) node.config.variables = [];
     ensureComposeFromSchema(node);
+    pruneItemRowsFromCompose(node);
     node.config.variables.forEach(function(v) {
       if (v) v.type = normalizeComposeFieldType(v.type);
     });
@@ -6162,6 +11883,14 @@
   }
 
   function setZoneValue(node, key, value) {
+    var map = activeOutputMap(node);
+    if (map) {
+      if (!map.values || typeof map.values !== 'object') map.values = {};
+      map.values[key] = value;
+      var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+      if (out) syncOutputMapToNode(node, out);
+      return;
+    }
     if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
     node.config.values[key] = value;
     if (key === 'prompt') node.config.prompt = value;
@@ -6192,10 +11921,541 @@
     }
     if (node.config.writeMode !== 'replace') node.config.writeMode = 'merge';
     if (id === 'ia.compose' || id.indexOf('ia.') === 0) ensureOutputMaps(node);
+    (listChoiceFields(node) || []).forEach(function(v) { ensureFieldFill(v); });
+  }
+
+  function normalizeChoicePlace(raw) {
+    var place = String(raw || 'panel').toLowerCase();
+    if (place === 'onglet') return 'tab';
+    if (place === 'configuration' || place === 'modal' || place === 'tab') return place;
+    return 'panel';
+  }
+
+  function ensureFieldFill(variable) {
+    if (!variable || typeof variable !== 'object') return null;
+    variable.fill = String(variable.fill || variable.choiceMode || '').toLowerCase() === 'choice'
+      ? 'choice'
+      : 'manual';
+    var raw = variable.choice && typeof variable.choice === 'object' ? variable.choice : {};
+    variable.choice = {
+      sourceId: String(raw.sourceId || '').trim(),
+      sourceSlug: String(raw.sourceSlug || '').trim(),
+      valueKey: String(raw.valueKey || 'id').trim() || 'id',
+      labelKey: String(raw.labelKey || 'label').trim() || 'label',
+      place: normalizeChoicePlace(raw.place),
+      tabName: String(raw.tabName || '').trim(),
+      expose: raw.expose !== false,
+      value: raw.value != null ? raw.value : '',
+      label: String(raw.label || '').trim()
+    };
+    return variable;
+  }
+
+  function findComposeField(node, key) {
+    if (!node || !node.config) return null;
+    return ((node.config.variables || []).find(function(v) { return v && v.key === key; })) || null;
+  }
+
+  function listChoiceFields(node) {
+    if (!node || !node.config || isInsertableAction(node)) return [];
+    var vars = Array.isArray(node.config.variables) ? node.config.variables : [];
+    var fields = vars.filter(function(v) {
+      return v && v.key && ensureFieldFill(v).fill === 'choice';
+    });
+    if (fields.length) return fields;
+    if (vars.length) return [];
+    var block = ensureActionChoice(node, { create: false });
+    if (block && block.mode === 'choice') {
+      return [{ key: 'chosen', label: 'Choix', fill: 'choice', choice: block }];
+    }
+    return [];
+  }
+
+  function ensureActionChoice(node, opts) {
+    if (!node) return null;
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    var raw = node.config.choice && typeof node.config.choice === 'object' ? node.config.choice : {};
+    if ((!raw || !Object.keys(raw).length) && opts && opts.create === false) return null;
+    var mode = String(raw.mode || node.config.choiceMode || 'manual').toLowerCase() === 'choice' ? 'choice' : 'manual';
+    node.config.choice = {
+      mode: mode,
+      sourceId: String(raw.sourceId || '').trim(),
+      sourceSlug: String(raw.sourceSlug || '').trim(),
+      valueKey: String(raw.valueKey || 'id').trim() || 'id',
+      labelKey: String(raw.labelKey || 'label').trim() || 'label',
+      place: normalizeChoicePlace(raw.place),
+      tabName: String(raw.tabName || '').trim(),
+      expose: raw.expose !== false,
+      value: raw.value != null ? raw.value : '',
+      label: String(raw.label || '').trim()
+    };
+    return node.config.choice;
+  }
+
+  function resolveChoiceTarget(node, fieldKey) {
+    if (fieldKey && fieldKey !== 'chosen') {
+      var variable = findComposeField(node, fieldKey);
+      if (!variable) return null;
+      ensureFieldFill(variable);
+      return { kind: 'field', key: fieldKey, choice: variable.choice, variable: variable };
+    }
+    var block = ensureActionChoice(node);
+    return block ? { kind: 'block', key: 'chosen', choice: block } : null;
+  }
+
+  function isActionChoice(node) {
+    return listChoiceFields(node).length > 0;
+  }
+
+  function fieldChoiceValue(node, field) {
+    if (!field) return '';
+    if (field.key === 'chosen') return String((node.config.choice && node.config.choice.value) || '');
+    var fromValues = zoneValue(node, field.key);
+    if (String(fromValues || '').trim()) return String(fromValues);
+    return String((field.choice && field.choice.value) || '');
+  }
+
+  function actionChoiceMissing(node) {
+    return listChoiceFields(node).some(function(field) {
+      var c = field.choice || {};
+      if (!c.sourceId && !c.sourceSlug) return true;
+      return !String(fieldChoiceValue(node, field) || '').trim();
+    });
+  }
+
+  function choiceSourceNodes(exceptId) {
+    return state.nodes.filter(function(n) {
+      if (!n || n.id === exceptId) return false;
+      if (n.brickId === 'data') return true;
+      if (n.brickId === 'action' && !isInsertableAction(n)) return true;
+      return false;
+    });
+  }
+
+  function findChoiceSource(choice) {
+    if (!choice) return null;
+    return state.nodes.find(function(n) {
+      if (!n) return false;
+      if (choice.sourceId && n.id === choice.sourceId) return true;
+      if (choice.sourceSlug && String(n.slug || '') === choice.sourceSlug) return true;
+      return false;
+    }) || null;
+  }
+
+  function choiceOptionRows(source, choice) {
+    if (!source || !source.config) return [];
+    var rows = [];
+    if (Array.isArray(source.config.modelRows)) rows = source.config.modelRows;
+    else if (Array.isArray(source.config.items)) rows = source.config.items;
+    else if (source.config.values && Array.isArray(source.config.values.items)) rows = source.config.values.items;
+    var valueKey = (choice && choice.valueKey) || 'id';
+    var labelKey = (choice && choice.labelKey) || 'label';
+    return rows.map(function(row, i) {
+      if (row == null) return null;
+      if (typeof row !== 'object') {
+        return { value: String(row), label: String(row) };
+      }
+      var value = row[valueKey];
+      if (value == null) value = row.id != null ? row.id : (row.uid != null ? row.uid : (row.value != null ? row.value : i));
+      var label = row[labelKey];
+      if (label == null) label = row.label || row.name || row.subject || row.from || value;
+      return { value: String(value), label: String(label) };
+    }).filter(Boolean);
+  }
+
+  function findChoiceNodeById(id) {
+    var local = state.nodes.find(function(n) { return n && n.id === id; });
+    if (local) return local;
+    var found = null;
+    childFlowsFromCanvas().forEach(function(child) {
+      var nodes = child && child.canvas && Array.isArray(child.canvas.nodes) ? child.canvas.nodes : [];
+      nodes.forEach(function(n) { if (n && n.id === id) found = n; });
+    });
+    return found;
+  }
+
+  function rememberChildChoice(node, value, label, fieldKey) {
+    if (!node) return;
+    var key = fieldKey || 'chosen';
+    state.nodes.forEach(function(parent) {
+      if (!isInsertableAction(parent) || !parent.config) return;
+      var fid = String(parent.config.subFlowId || '').trim();
+      var packed = fid && state.subAgentById[fid];
+      var nodes = packed && packed.canvas && Array.isArray(packed.canvas.nodes) ? packed.canvas.nodes : [];
+      if (!nodes.some(function(n) { return n && n.id === node.id; })) return;
+      if (!parent.config.childChoices || typeof parent.config.childChoices !== 'object') {
+        parent.config.childChoices = {};
+      }
+      var bag = parent.config.childChoices[node.id];
+      if (!bag || typeof bag !== 'object') bag = {};
+      if (!bag.fields || typeof bag.fields !== 'object') bag.fields = {};
+      bag.fields[key] = { value: value, label: label || '' };
+      if (key === 'chosen') {
+        bag.value = value;
+        bag.label = label || '';
+      }
+      parent.config.childChoices[node.id] = bag;
+    });
+  }
+
+  function applyActionChoiceValue(node, value, label, fieldKey) {
+    var target = resolveChoiceTarget(node, fieldKey);
+    if (!target || !target.choice) return;
+    target.choice.value = value;
+    target.choice.label = label || '';
+    if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
+    node.config.values[target.key] = value;
+    if (label) node.config.values[target.key + 'Label'] = label;
+    rememberChildChoice(node, value, label, target.key);
+    renderCanvas();
+  }
+
+  function actionChoiceBadgeLabel(node) {
+    var n = listChoiceFields(node).length;
+    if (!n) return '';
+    return n === 1 ? 'Choix' : (n + ' choix');
+  }
+
+  function actionChoiceNodeBadgeHtml(node) {
+    var label = actionChoiceBadgeLabel(node);
+    if (!label) return '';
+    return ' <span class="agent-node-badge agent-node-badge--choice">' + escapeHtml(label) + '</span>';
+  }
+
+  function fieldChoiceEditorHtml(node, field, opts) {
+    opts = opts || {};
+    if (!node || !field) return '';
+    ensureFieldFill(field);
+    var c = field.choice;
+    var compact = !!opts.compact;
+    var current = fieldChoiceValue(node, field);
+    var html = '<div class="agent-action-choice' + (compact ? ' is-compact' : ' is-field')
+      + '" data-choice-node="' + escapeHtml(node.id) + '" data-choice-key="' + escapeHtml(field.key) + '">';
+    if (!compact) {
+      html += '<div class="form-group"><label>Source (dans le flux)</label><select data-choice-field="sourceId">';
+      html += '<option value="">— Choisir un bloc —</option>';
+      choiceSourceNodes(node.id).forEach(function(n) {
+        html += '<option value="' + escapeHtml(n.id) + '"' + (c.sourceId === n.id ? ' selected' : '') + '>'
+          + escapeHtml(n.name || n.slug || n.brickId) + '</option>';
+      });
+      html += '</select></div>';
+      html += '<div class="form-group"><label>Afficher le choix</label><select data-choice-field="place">';
+      [
+        ['panel', 'Panneau droit'],
+        ['tab', 'Onglet (type Action)'],
+        ['configuration', 'Onglet Configuration'],
+        ['modal', 'Modal de choix']
+      ].forEach(function(pair) {
+        html += '<option value="' + pair[0] + '"' + (c.place === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+      });
+      html += '</select></div>';
+      if (c.place === 'tab') {
+        html += '<div class="form-group"><label>Nom de l’onglet</label>';
+        html += '<input type="text" data-choice-field="tabName" value="'
+          + escapeHtml(c.tabName || field.label || field.key || '') + '" placeholder="'
+          + escapeHtml(field.label || 'Choix') + '"></div>';
+        html += '<p class="empty" style="margin:0 0 10px;">Crée un onglet <strong style="color:#c4b5fd;">type Action</strong> dans la barre, avec ce nom.</p>';
+      }
+      html += '<label class="agent-check" style="margin:0 0 10px;"><input type="checkbox" data-choice-field="expose"'
+        + (c.expose !== false ? ' checked' : '') + '><span>Exposer au parent / enfant</span></label>';
+    }
+    html += '<div class="form-group"><label>' + escapeHtml(field.label || field.key || 'Choix') + '</label>';
+    var source = findChoiceSource(c);
+    var options = choiceOptionRows(source, c);
+    if (!source) {
+      html += '<p class="empty" style="color:#fbbf24;">Choisissez une source dans le flux.</p>';
+    } else if (!options.length) {
+      html += '<p class="empty">Pas encore de lignes sur « ' + escapeHtml(source.name || source.slug) + ' ». '
+        + 'Chargez l’agent ou le bloc source (instant T). Une fois choisi, seule la valeur est gardée.</p>';
+    } else {
+      html += '<select data-choice-field="value">';
+      html += '<option value="">— Choisir —</option>';
+      options.forEach(function(row) {
+        html += '<option value="' + escapeHtml(row.value) + '"' + (String(current) === String(row.value) ? ' selected' : '') + '>'
+          + escapeHtml(row.label) + '</option>';
+      });
+      html += '</select>';
+    }
+    if (current) {
+      html += '<p class="empty" style="margin:6px 0 0;">Enregistré comme un champ tapé : <strong style="color:#e2e8f0;">'
+        + escapeHtml((c && c.label) || String(current)) + '</strong></p>';
+    } else {
+      html += '<p class="empty" style="margin:6px 0 0;color:#fbbf24;">Choix non fait — warning sur le champ.</p>';
+    }
+    html += '</div></div>';
+    return html;
+  }
+
+  function composeFieldFillHtml(node, field) {
+    ensureFieldFill(field);
+    var html = '<div class="agent-compose-fill" role="group" aria-label="Remplissage du champ">';
+    html += '<button type="button" class="agent-compose-fill-btn' + (field.fill !== 'choice' ? ' is-on' : '')
+      + '" data-field-fill="manual" data-field-fill-key="' + escapeHtml(field.key) + '">Manuel</button>';
+    html += '<button type="button" class="agent-compose-fill-btn' + (field.fill === 'choice' ? ' is-on' : '')
+      + '" data-field-fill="choice" data-field-fill-key="' + escapeHtml(field.key) + '">Choix</button>';
+    html += '</div>';
+    if (field.fill === 'choice') html += fieldChoiceEditorHtml(node, field, { compact: false });
+    return html;
+  }
+
+  function actionChoiceEditorHtml(node, opts) {
+    opts = opts || {};
+    if (!node) return '';
+    var fieldKey = String(opts.fieldKey || (opts.field && opts.field.key) || '').trim();
+    if (fieldKey) {
+      var named = findComposeField(node, fieldKey) || opts.field;
+      if (!named) return '';
+      return fieldChoiceEditorHtml(node, named, opts);
+    }
+    var fields = listChoiceFields(node);
+    if (opts.compact) {
+      if (!fields.length) return '';
+      return fields.map(function(field) {
+        return fieldChoiceEditorHtml(node, field, { compact: true });
+      }).join('');
+    }
+    if (isComposeAction(node)) return '';
+    var c = ensureActionChoice(node);
+    if (!c) return '';
+    var html = '<div class="agent-action-choice' + (c.mode === 'choice' ? ' is-choice' : '')
+      + '" data-choice-node="' + escapeHtml(node.id) + '">';
+    html += '<h4 class="agent-action-choice-title">Valeur du paramètre</h4>';
+    html += '<p class="empty" style="margin:0 0 10px;">Sans champs : un choix global. Dès qu’il y a des champs, Manuel / Choix se règle champ par champ.</p>';
+    html += '<div class="agent-action-choice-modes" role="group" aria-label="Manuel ou Choix">';
+    html += '<button type="button" class="agent-action-choice-mode' + (c.mode !== 'choice' ? ' is-on' : '')
+      + '" data-choice-mode="manual">Manuel</button>';
+    html += '<button type="button" class="agent-action-choice-mode' + (c.mode === 'choice' ? ' is-on' : '')
+      + '" data-choice-mode="choice">Choix</button>';
+    html += '</div>';
+    if (c.mode === 'choice') {
+      html += fieldChoiceEditorHtml(node, { key: 'chosen', label: node.name || 'Choix', fill: 'choice', choice: c }, { compact: false });
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function refreshActionChoiceViews(node) {
+    if (state.activeTab === 'app') renderHookParametres();
+    if (isChoiceActionTab(state.activeTab)) renderChoiceActionPanel(state.activeTab);
+    updateConfigTabs();
+    renderConfig();
+    renderCanvas();
+    var modal = document.getElementById('actionComposeModal');
+    if (modal && modal.classList.contains('is-open') && node && isComposeAction(node)
+        && String(state.selectedNodeId || '') === String(node.id)) {
+      refreshComposeModal(node);
+    }
+  }
+
+  function bindActionChoiceEvents(host) {
+    if (!host) return;
+    host.querySelectorAll('[data-field-fill]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var key = btn.getAttribute('data-field-fill-key') || '';
+        var wrap = btn.closest('[data-field-block]') || btn.closest('[data-choice-node]');
+        var nodeId = wrap && wrap.getAttribute('data-choice-node');
+        var node = findChoiceNodeById(nodeId) || (state.selectedNodeId
+          ? state.nodes.find(function(n) { return n && n.id === state.selectedNodeId; })
+          : null);
+        var field = findComposeField(node, key);
+        if (!field) return;
+        ensureFieldFill(field);
+        field.fill = btn.getAttribute('data-field-fill') === 'choice' ? 'choice' : 'manual';
+        refreshActionChoiceViews(node);
+      });
+    });
+    host.querySelectorAll('[data-choice-mode]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var wrap = btn.closest('[data-choice-node]');
+        var node = findChoiceNodeById(wrap ? wrap.getAttribute('data-choice-node') : '');
+        if (!node) return;
+        var key = wrap ? wrap.getAttribute('data-choice-key') : '';
+        if (key && key !== 'chosen') {
+          var field = findComposeField(node, key);
+          if (!field) return;
+          ensureFieldFill(field);
+          field.fill = btn.getAttribute('data-choice-mode') === 'choice' ? 'choice' : 'manual';
+        } else {
+          var c = ensureActionChoice(node);
+          c.mode = btn.getAttribute('data-choice-mode') === 'choice' ? 'choice' : 'manual';
+        }
+        refreshActionChoiceViews(node);
+      });
+    });
+    host.querySelectorAll('[data-choice-field]').forEach(function(el) {
+      el.addEventListener('change', function() {
+        var wrap = el.closest('[data-choice-node]');
+        var id = wrap ? wrap.getAttribute('data-choice-node') : '';
+        var node = findChoiceNodeById(id);
+        if (!node) return;
+        var key = wrap ? wrap.getAttribute('data-choice-key') : '';
+        var target = resolveChoiceTarget(node, key);
+        if (!target || !target.choice) return;
+        var c = target.choice;
+        var field = el.getAttribute('data-choice-field');
+        if (field === 'expose') {
+          c.expose = !!el.checked;
+        } else if (field === 'value') {
+          var opt = el.options && el.options[el.selectedIndex];
+          applyActionChoiceValue(node, el.value, opt ? opt.text : '', target.key);
+        } else if (field === 'sourceId') {
+          c.sourceId = String(el.value || '').trim();
+          var src = findChoiceSource(c);
+          c.sourceSlug = src ? String(src.slug || '') : '';
+          c.value = '';
+          c.label = '';
+          if (target.key) {
+            if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
+            node.config.values[target.key] = '';
+          }
+        } else {
+          c[field] = el.type === 'checkbox' ? !!el.checked : String(el.value || '').trim();
+        }
+        if (field === 'place') {
+          c.place = normalizeChoicePlace(c.place);
+          if (c.place === 'tab' && !String(c.tabName || '').trim()) {
+            c.tabName = String((target.variable && (target.variable.label || target.variable.key))
+              || target.key || node.name || 'Choix').trim();
+          }
+        }
+        refreshActionChoiceViews(node);
+      });
+    });
+  }
+
+  function collectLocalActionChoices() {
+    var rows = [];
+    state.nodes.forEach(function(n) {
+      if (!n || n.brickId !== 'action' || isInsertableAction(n)) return;
+      listChoiceFields(n).forEach(function(field) {
+        rows.push({ node: n, field: field, owner: 'self' });
+      });
+    });
+    return rows;
+  }
+
+  function collectPackedActionChoices(flow, owner) {
+    var nodes = flow && flow.canvas && Array.isArray(flow.canvas.nodes) ? flow.canvas.nodes : [];
+    var rows = [];
+    nodes.forEach(function(n) {
+      if (!n || n.brickId !== 'action') return;
+      var cfg = n.config || {};
+      if (cfg.insertable || cfg.subFlowId || cfg.subTemplateId) return;
+      listChoiceFields(n).forEach(function(field) {
+        ensureFieldFill(field);
+        if (field.choice && field.choice.expose === false) return;
+        rows.push({
+          node: n,
+          field: field,
+          owner: owner || 'child',
+          flowName: String((flow && flow.name) || '')
+        });
+      });
+    });
+    return rows;
+  }
+
+  function groupedFamilyChoiceNodes() {
+    var bag = { panel: [], configuration: [], modal: [], tab: [] };
+    collectLocalActionChoices().forEach(function(row) {
+      var place = (row.field && row.field.choice && row.field.choice.place) || 'panel';
+      if (!bag[place]) place = 'panel';
+      bag[place].push(row);
+    });
+    childFlowsFromCanvas().forEach(function(child) {
+      collectPackedActionChoices(child, 'child').forEach(function(row) {
+        var place = (row.field && row.field.choice && row.field.choice.place) || 'panel';
+        if (!bag[place]) place = 'panel';
+        bag[place].push(row);
+      });
+    });
+    return bag;
+  }
+
+  function choiceActionTabSlug(name) {
+    var slug = slugZoneKey(name || '');
+    return slug || 'choix';
+  }
+
+  function choiceActionTabIdFromName(name) {
+    return 'choice-action:' + choiceActionTabSlug(name);
+  }
+
+  function choiceActionTabNameOf(row) {
+    var field = row && row.field;
+    var c = field && field.choice;
+    return String((c && c.tabName) || (field && (field.label || field.key)) || (row && row.node && row.node.name) || 'Choix').trim() || 'Choix';
+  }
+
+  function isChoiceActionTab(tab) {
+    return String(tab || '').indexOf('choice-action:') === 0;
+  }
+
+  function listChoiceActionTabGroups() {
+    var groups = [];
+    var byId = {};
+    groupedFamilyChoiceNodes().tab.forEach(function(row) {
+      var name = choiceActionTabNameOf(row);
+      var id = choiceActionTabIdFromName(name);
+      if (!byId[id]) {
+        byId[id] = { id: id, name: name, type: 'action', rows: [] };
+        groups.push(byId[id]);
+      }
+      byId[id].rows.push(row);
+    });
+    return groups;
+  }
+
+  function renderChoiceActionTabs() {
+    var host = document.getElementById('agentActionChoiceTabs');
+    if (!host) return;
+    var groups = listChoiceActionTabGroups();
+    var active = String(state.activeTab || '');
+    host.innerHTML = groups.map(function(g) {
+      var on = active === g.id;
+      return '<button type="button" class="' + (on ? 'btn-agent' : 'btn-agent-ghost') + ' agent-tab'
+        + (on ? ' is-active' : '') + '"'
+        + ' data-tab="' + escapeHtml(g.id) + '"'
+        + ' data-tab-type="action"'
+        + ' title="Onglet type Action">'
+        + escapeHtml(g.name)
+        + ' <span class="agent-node-badge agent-node-badge--choice">Action</span></button>';
+    }).join('');
+    if (isChoiceActionTab(active) && !groups.some(function(g) { return g.id === active; })) {
+      setActiveTab('canvas');
+    }
+  }
+
+  function renderChoiceActionPanel(tab) {
+    var host = document.getElementById('choiceActionTabHost');
+    var titleEl = document.getElementById('choiceActionTabTitle');
+    var leadEl = document.getElementById('choiceActionTabLead');
+    var panel = document.getElementById('panelChoiceAction');
+    if (!host) return;
+    var group = listChoiceActionTabGroups().filter(function(g) { return g.id === tab; })[0];
+    if (!group) {
+      host.innerHTML = '<p class="empty">Aucun champ Choix sur cet onglet.</p>';
+      return;
+    }
+    if (titleEl) titleEl.textContent = group.name;
+    if (leadEl) {
+      leadEl.textContent = 'Onglet type Action. Une source du flux, une valeur enregistrée comme un champ tapé.';
+    }
+    host.innerHTML = group.rows.map(function(row) {
+      return actionChoiceEditorHtml(row.node, { compact: true, fieldKey: row.field && row.field.key });
+    }).join('');
+    bindActionChoiceEvents(host);
+    if (panel) panel.style.display = '';
   }
 
   function actionNodeSummary(config) {
     var id = normalizeClientActionId((config && (config.actionId || config.operation)) || '');
+    if (id === 'table.group') return '1 table / valeur de liste';
+    if (id === 'table.unique-to') return 'par destinataire';
     var def = getActionDef(id);
     if (def && def.label && id && id.indexOf('ia.') !== 0) return def.label;
     var vars = (config && Array.isArray(config.variables)) ? config.variables : [];
@@ -6208,6 +12468,11 @@
   }
 
   function composeFieldTypes() {
+    if (window.CollectionFieldTypes && typeof CollectionFieldTypes.allTypes === 'function') {
+      return CollectionFieldTypes.allTypes().filter(function(t) {
+        return t.id !== 'connection' && t.id !== 'secret';
+      });
+    }
     var fromApi = state.zoneContracts && Array.isArray(state.zoneContracts.variableTypes)
       ? state.zoneContracts.variableTypes
       : null;
@@ -6222,6 +12487,9 @@
   }
 
   function normalizeComposeFieldType(raw) {
+    if (window.CollectionFieldTypes && typeof CollectionFieldTypes.normalizeType === 'function') {
+      return CollectionFieldTypes.normalizeType(raw || 'textarea');
+    }
     var t = String(raw || 'textarea').toLowerCase();
     if (t === 'int' || t === 'integer' || t === 'float' || t === 'currency'
       || t === 'nombre' || t === 'chiffre' || t === 'number') return 'number';
@@ -6314,7 +12582,14 @@
     fields.filter(function(f) { return f.own; }).forEach(function(f) {
       addToGroup('Ce bloc', composeInsertItem(f));
     });
-    fields.filter(function(f) { return !f.own && f.brickId !== 'data' && f.brickId !== 'ia'; }).forEach(function(f) {
+    fields.filter(function(f) {
+      if (f.own || f.brickId === 'data' || f.brickId === 'ia') return false;
+      if (f.brickId === 'visualization' && f.slug) {
+        var src = findCanvasNodeBySlug(f.slug);
+        if (src && window.AgentFlowVizContract && window.AgentFlowVizContract.showsUpstreamContract(src.config)) return false;
+      }
+      return true;
+    }).forEach(function(f) {
       addToGroup(contextFieldGroupName(f), composeInsertItem(f));
     });
     upstreamDataNodes(node).forEach(function(n) {
@@ -6361,7 +12636,7 @@
     return html;
   }
 
-  function composeSourceGroupsHtml(pack, numericOnly, node) {
+  function composeSourceGroupsHtml(pack, numericOnly, node, startOpen) {
     var html = '';
     var any = false;
     pack.order.forEach(function(source) {
@@ -6371,11 +12646,17 @@
       });
       if (!items.length) return;
       any = true;
-      html += '<div class="agent-compose-source">';
-      html += '<div class="agent-compose-source-toggle">'
-        + '<span class="agent-compose-source-name">' + escapeHtml(source) + '</span>'
-        + '<span class="agent-compose-source-meta">' + items.length + '</span>'
-        + '<button type="button" class="agent-compose-source-btn" data-toggle-source>Ouvrir</button>'
+      html += '<div class="agent-compose-source' + (startOpen ? ' is-open' : '') + '">';
+      html += '<div class="agent-compose-source-toggle">';
+      var groupSlug = '';
+      items.forEach(function(item) {
+        if (!groupSlug && item.slug) groupSlug = item.slug;
+      });
+      if (groupSlug) html += composeObjSourceInsertHtml(groupSlug, source);
+      else html += '<span class="agent-compose-source-name">' + escapeHtml(source) + '</span>';
+      html += '<span class="agent-compose-source-meta">' + items.length + '</span>'
+        + '<button type="button" class="agent-compose-source-btn" data-toggle-source>'
+        + (startOpen ? 'Replier' : 'Ouvrir') + '</button>'
         + '</div>';
       html += '<div class="agent-compose-ns-fields">';
       html += composeFieldButtonsHtml(items, node);
@@ -6481,6 +12762,13 @@
     return 'Nouveau mail\nde :\n' + tableLoopSnippet(slug || 'donnees');
   }
 
+  function destDigestSnippet() {
+    return 'Tu as reçu {{couplesCount}} nouveau(x) message(s).\n\n'
+      + '{{#chapitres}}\nPour l’intention {{intention}} ({{couplesCount}}) :\n'
+      + '{{#couples}}\nde {{from}} — {{subject}}\n{{resume}}\n{{/couples}}\n'
+      + '{{/chapitres}}';
+  }
+
   function mergedDataRowFields(dataNodes) {
     var seen = {};
     var fields = [];
@@ -6508,19 +12796,29 @@
       if (!local || skip[local] || seen[local]) return;
       seen[local] = true;
       var insertLocal = useAlias ? composeFieldAlias(local) : local;
-      var path = useIndex
-        ? (slug + '.item[i].' + insertLocal)
-        : (slug + '.' + insertLocal);
+      var map = opts.node ? activeOutputMap(opts.node) : null;
+      var rowSrc = map && outputMapIsTable(map) ? String(map.tableSource || '').trim() : '';
+      var rowVar = map && rowSrc ? mailMapTableVar(map) : '';
+      var path;
+      var hintExtra = '';
+      if (rowVar && slug === rowSrc) {
+        path = slug + '.' + insertLocal + '[' + rowVar + ']';
+        hintExtra = ' Ligne courante du tableau source (var « ' + rowVar + ' »).';
+      } else {
+        path = useIndex
+          ? (slug + '.item[i].' + insertLocal)
+          : (slug + '.' + insertLocal);
+        hintExtra = useIndex
+          ? (' Dans {{#' + slug + '[i]}}, i est l’index. Vous pouvez le changer (0, 1, 2…).')
+          : (' Champ du bloc « ' + slug + ' ».');
+      }
       fields.push({
         key: path,
         localKey: local,
         slug: slug,
         label: f.label || humanizeFieldKey(local),
         insert: '{{' + path + '}}',
-        hint: (f.hint || describeContextField(local))
-          + (useIndex
-            ? (' Dans {{#' + slug + '[i]}}, i est l’index. Vous pouvez le changer (0, 1, 2…).')
-            : (' Champ du bloc « ' + slug + ' ».')),
+        hint: (f.hint || describeContextField(local)) + hintExtra,
         type: f.type || '',
         dropKey: slug + '.' + local,
         slug: slug
@@ -6530,6 +12828,11 @@
       nodeOrFields.forEach(pushField);
     } else if (nodeOrFields) {
       contractFieldsForDataNode(nodeOrFields).forEach(pushField);
+      if (!fields.length) {
+        introspectNodeFields(nodeOrFields).forEach(function(f) {
+          pushField({ key: f.key, label: f.label, type: f.type });
+        });
+      }
     }
     if (!fields.length) {
       if (opts.allowEmpty || !expert) return '';
@@ -6552,6 +12855,19 @@
     return composeFieldButtonsHtml(fields, opts.node);
   }
 
+  function envelopeWhereRecipeHtml(slug) {
+    var s = String(slug || '').trim();
+    if (!s) return '';
+    return composeFieldButtonsHtml([
+      {
+        key: s + '.length',
+        label: 'Nombre de lignes',
+        insert: '{{' + s + '.length}}',
+        hint: 'Nombre de lignes de « ' + s + ' ».'
+      }
+    ]);
+  }
+
   function envelopeExtrasHtml(slug, opts) {
     opts = opts || {};
     var items = [
@@ -6568,7 +12884,7 @@
         key: slug + '.item',
         label: 'Item (ligne courante / même index)',
         insert: '{{' + slug + '.item}}',
-        hint: 'Dans {{#donnees}}, c’est la ligne n° itemIndex de ce tableau (mail 2 → 2e intention). Hors boucle : première ligne.',
+        hint: 'Dans une boucle : la ligne n° itemIndex. Hors boucle, l’IA classe les N messages du tableau (pas seulement le premier).',
         dropKey: slug + '.item'
       },
       {
@@ -6631,35 +12947,62 @@
     return n || s || 'Flux';
   }
 
-  function namespaceGroupHtml(slug, name, fieldsHtml, extrasHtml, node) {
+  function composeObjWholeTokenForEditor(container, node, slug) {
+    var s = String(slug || '').trim();
+    if (!s) return '';
+    var ta = focusedComposeField(container, node);
+    var sourceSlug = composeMixSourceSlug(ta);
+    var rowVar = composeMixRowVar(ta);
+    if (sourceSlug && s === sourceSlug) {
+      return '{{' + sanitizeTableVar(rowVar, 'ligne') + '}}';
+    }
+    return '{{' + s + '}}';
+  }
+
+  function composeObjSourceInsertHtml(slug, name) {
+    var s = String(slug || '').trim();
+    if (!s) return '';
+    var title = namespaceGroupTitle(s, name);
+    return '<button type="button" class="agent-compose-source-insert" data-insert-object="'
+      + escapeHtml(s) + '" data-hint="Insère l’objet « ' + escapeHtml(title)
+      + ' » entier. Cliquez ensuite la pastille pour choisir un champ, le nombre de lignes ou une boucle.">'
+      + '<span class="agent-compose-insert-kind">objet</span>'
+      + '<span class="agent-compose-source-name">' + escapeHtml(title) + '</span>'
+      + '</button>';
+  }
+
+  function namespaceGroupHtml(slug, name, fieldsHtml, extrasHtml, node, startOpen) {
     if (!fieldsHtml && !extrasHtml) return '';
-    if (isExpertView()) return tableLoopPickerHtml(slug, name, fieldsHtml, extrasHtml, node);
-    var title = namespaceGroupTitle(slug, name);
-    var html = '<div class="agent-compose-source" data-item-picker="1">';
+    if (isExpertView()) return tableLoopPickerHtml(slug, name, fieldsHtml, extrasHtml, node, startOpen);
+    var html = '<div class="agent-compose-source' + (startOpen ? ' is-open' : '') + '" data-item-picker="1">';
     html += '<div class="agent-compose-source-toggle">';
-    html += '<span class="agent-compose-source-name">' + escapeHtml(title) + '</span>';
-    html += '<button type="button" class="agent-compose-source-btn" data-toggle-source>Ouvrir</button>';
+    html += composeObjSourceInsertHtml(slug, name);
+    html += '<button type="button" class="agent-compose-source-btn" data-toggle-source>'
+      + (startOpen ? 'Replier' : 'Ouvrir') + '</button>';
     html += '</div>';
     html += '<div class="agent-compose-ns-fields">';
     html += fieldsHtml || '';
+    html += extrasHtml || '';
     html += '</div>';
     html += '</div>';
     return html;
   }
 
-  function tableLoopPickerHtml(slug, name, fieldsHtml, extrasHtml, node) {
+  function tableLoopPickerHtml(slug, name, fieldsHtml, extrasHtml, node, startOpen) {
     var s = String(slug || 'donnees').trim() || 'donnees';
     var label = (name && name !== s) ? (name + ' · ' + s) : (name || s);
-    var html = '<div class="agent-compose-source agent-compose-source--table" data-item-picker="1">';
+    var html = '<div class="agent-compose-source agent-compose-source--table'
+      + (startOpen ? ' is-open' : '') + '" data-item-picker="1">';
     html += '<div class="agent-compose-source-head">';
+    html += composeObjSourceInsertHtml(s, name);
     html += '<button type="button" class="agent-compose-source-toggle agent-compose-source-toggle--insert"'
       + ' data-insert-snippet="ns-loop" data-ns-slug="' + escapeHtml(s) + '"'
-      + ' data-hint="Cliquez le groupe pour insérer {{#' + s + '[i]}} … {{/' + s + '}}. Changez i si besoin.">'
+      + ' data-hint="Cliquez pour insérer {{#' + s + '[i]}} … {{/' + s + '}}. Changez i si besoin.">'
       + '<span class="agent-compose-source-badge">' + (s === 'donnees' ? 'global' : 'tableau') + '</span>'
-      + '<span class="agent-compose-source-name">' + escapeHtml(label) + '</span>'
       + '<code class="agent-compose-source-loop">{{#' + escapeHtml(s) + '[i]}} … {{/' + s + '}}</code>'
       + '</button>';
-    html += '<button type="button" class="agent-compose-source-btn" data-toggle-source>Ouvrir</button>';
+    html += '<button type="button" class="agent-compose-source-btn" data-toggle-source>'
+      + (startOpen ? 'Replier' : 'Ouvrir') + '</button>';
     html += '</div>';
     if (extrasHtml) html += extrasHtml;
     html += '<div class="agent-compose-loop">';
@@ -6678,14 +13021,67 @@
     return html;
   }
 
-  function dataPickersHtml(node) {
-    var dataNodes = getUpstreamNodes(node && node.id).filter(function(n) { return n && n.brickId === 'data'; });
-    var iaNodes = getUpstreamNodes(node && node.id).filter(function(n) { return n && n.brickId === 'ia'; });
+  function promptVizNodes(node) {
+    if (!node || !window.AgentFlowVizContract || typeof window.AgentFlowVizContract.promptContractViz !== 'function') {
+      return [];
+    }
+    var seen = {};
+    var out = [];
+    function push(n) {
+      if (!n || n.brickId !== 'visualization' || n.id === node.id || seen[n.id]) return;
+      if (!window.AgentFlowVizContract.promptContractViz(n.config)) return;
+      seen[n.id] = true;
+      out.push(n);
+    }
+    getUpstreamNodes(node.id).forEach(push);
+    getIncomingNodes(node.id).forEach(push);
+    allOutgoingIds(node).forEach(function(id) {
+      push(state.nodes.find(function(n) { return n.id === id; }));
+    });
+    return out;
+  }
+
+  function promptVizContractFields(node) {
+    var out = [];
+    var seen = {};
+    promptVizNodes(node).forEach(function(viz) {
+      var slug = ensureNodeSlug(viz);
+      var name = (viz.name || slug || 'Visualisation') + ' · contrat';
+      window.AgentFlowVizContract.contractSlots(vizDataContractFields(viz)).forEach(function(f) {
+        if (!f || !f.key) return;
+        var key = slug ? (slug + '.' + f.key) : f.key;
+        if (seen[key]) return;
+        seen[key] = true;
+        out.push({
+          key: key,
+          localKey: f.key,
+          label: f.label || f.key,
+          source: name,
+          slug: slug,
+          brickId: 'visualization',
+          type: f.type || 'text',
+          hint: describeContextField(f.key, f)
+        });
+      });
+    });
+    return out;
+  }
+
+  function dataPickersHtml(node, opts) {
+    opts = opts || {};
+    var upstream = getUpstreamNodes(node && node.id);
+    var dataNodes = upstream.filter(function(n) { return n && n.brickId === 'data'; });
+    var iaNodes = upstream.filter(function(n) { return n && n.brickId === 'ia'; });
+    if (!dataNodes.length && !iaNodes.length && opts.allFlow) {
+      dataNodes = (state.nodes || []).filter(function(n) { return n && n.brickId === 'data' && n.id !== (node && node.id); });
+      iaNodes = (state.nodes || []).filter(function(n) { return n && n.brickId === 'ia' && n.id !== (node && node.id); });
+    }
     if (!dataNodes.length && !iaNodes.length) {
       return '';
     }
     var html = '';
     var expert = isExpertView();
+    var startOpen = !!opts.startOpen;
     if (expert && dataNodes.length) {
       var hasDonneesSlug = dataNodes.some(function(n) { return ensureNodeSlug(n) === 'donnees'; });
       if (!hasDonneesSlug) {
@@ -6694,7 +13090,8 @@
           'Entrées',
           tableRowFieldsHtml(mergedDataRowFields(dataNodes), 'donnees', { node: node }),
           envelopeExtrasHtml('donnees', { node: node }),
-          node
+          node,
+          startOpen
         );
       }
     }
@@ -6704,8 +13101,10 @@
       html += namespaceGroupHtml(
         slug,
         name,
-        tableRowFieldsHtml(n, slug, { alias: expert, indexed: expert }),
-        expert ? envelopeExtrasHtml(slug, { globalLoop: slug !== 'donnees' }) : ''
+        tableRowFieldsHtml(n, slug, { alias: expert, indexed: expert, node: node }),
+        expert ? envelopeExtrasHtml(slug, { globalLoop: slug !== 'donnees' }) : envelopeWhereRecipeHtml(slug),
+        node,
+        startOpen
       );
     });
     iaNodes.forEach(function(n) {
@@ -6713,10 +13112,32 @@
       html += namespaceGroupHtml(
         slug,
         n.name || slug || 'IA',
-        tableRowFieldsHtml(iaOutputFieldsForNode(n), slug, { allowEmpty: true, alias: false, indexed: expert }),
-        expert ? envelopeExtrasHtml(slug) : ''
+        tableRowFieldsHtml(iaOutputFieldsForNode(n), slug, { allowEmpty: true, alias: false, indexed: expert, node: node }),
+        expert ? envelopeExtrasHtml(slug) : envelopeWhereRecipeHtml(slug),
+        node,
+        startOpen
       );
     });
+    if (window.AgentFlowVizContract && node) {
+      promptVizNodes(node).forEach(function(n) {
+        var slug = ensureNodeSlug(n);
+        var slots = window.AgentFlowVizContract.contractSlots(vizDataContractFields(n));
+        var fieldsHtml = tableRowFieldsHtml(slots, slug, { allowEmpty: true, alias: false, indexed: expert, node: node });
+        if (!fieldsHtml) {
+          fieldsHtml = window.AgentFlowVizContract.isCrudDisplay(n.config)
+            ? '<p class="empty">Aucun champ de contrat. Reliez un bloc Entrées ou choisissez la collection.</p>'
+            : '<p class="empty">Aucun champ de contrat. Reliez un bloc Entrées.</p>';
+        }
+        html += namespaceGroupHtml(
+          slug,
+          (n.name || slug || 'Projet') + ' · contrat',
+          fieldsHtml,
+          expert ? envelopeExtrasHtml(slug) : envelopeWhereRecipeHtml(slug),
+          node,
+          true
+        );
+      });
+    }
     return html;
   }
 
@@ -6735,6 +13156,911 @@
     return namespaceGroupHtml(slug, 'Entrées', tableRowFieldsHtml(rowFields, slug, { node: node }), isExpertView() ? envelopeExtrasHtml(slug, { node: node }) : '', node);
   }
 
+  function composeObjEscapeRe(s) {
+    return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function composeObjLoopWhereBit() {
+    return '(?:\\s+where\\s+[a-zA-Z0-9_À-ÿ.]+\\s*=\\s*(?:[a-zA-Z0-9_À-ÿ.]+|this\\.[a-zA-Z0-9_]+))*';
+  }
+
+  function composeObjLoopOpenRe(slug) {
+    return new RegExp('\\{\\{#\\s*' + composeObjEscapeRe(slug) + '(?:\\[[^\\]]+\\])?' + composeObjLoopWhereBit() + '\\s*\\}\\}\\n?');
+  }
+
+  function composeObjItemLoopOpenRe() {
+    return new RegExp(
+      '\\{\\{\\s*item(?:\\s*\\[[^\\]]+\\])?(?:\\s+where\\s+[a-zA-Z0-9_À-ÿ.]+\\s*=\\s*(?:[a-zA-Z0-9_À-ÿ.]+|this\\.[a-zA-Z0-9_]+))+\\s*\\}\\}\\n?'
+      + '|\\{\\{\\s*item\\s*\\[[^\\]]+\\]\\s*\\}\\}\\n?'
+    );
+  }
+
+  function composeObjLoopCloseRe(slug) {
+    return new RegExp('\\n?\\{\\{\\/\\s*' + composeObjEscapeRe(slug) + '\\s*\\}\\}');
+  }
+
+  function composeObjItemLoopCloseRe() {
+    return /\n?\{\{\/\s*item\s*\}\}/i;
+  }
+
+  function composeSiblingToken(node) {
+    if (!node) return '';
+    if (node.nodeType === 1 && node.getAttribute) {
+      return String(node.getAttribute('data-token') || '');
+    }
+    return String(node.nodeValue || node.textContent || '');
+  }
+
+  function composeObjIsLoopOpenToken(token, slug) {
+    var t = String(token || '');
+    if (composeObjLoopOpenRe(slug).test(t)) return true;
+    var inner = t.replace(/^\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
+    return isComposeItemLoopOpen(inner);
+  }
+
+  function composeObjIsLoopCloseToken(token, slug) {
+    var t = String(token || '');
+    return composeObjLoopCloseRe(slug).test(t) || composeObjItemLoopCloseRe().test(t);
+  }
+
+  function composeObjLoopFrame(chip) {
+    return chip && chip.closest ? chip.closest('.agent-compose-loop-frame') : null;
+  }
+
+  function composeObjChipInLoopBody(chip) {
+    return !!(chip && chip.closest && chip.closest('.agent-compose-loop-body'));
+  }
+
+  function composeObjLoopSourceSlug(chip) {
+    var frame = composeObjLoopFrame(chip);
+    if (!frame) return '';
+    var headChip = composeObjLoopHeadChip(frame);
+    if (headChip && headChip !== chip) {
+      return String(headChip.getAttribute('data-obj-slug') || '').trim();
+    }
+    var open = frame.getAttribute('data-loop-open') || '';
+    var info = composeObjInfo(open);
+    return String((info && info.slug) || '').trim();
+  }
+
+  function composeObjLoopHeadChip(frame) {
+    if (!frame) return null;
+    var head = null;
+    Array.prototype.forEach.call(frame.childNodes || [], function(child) {
+      if (!head && child.nodeType === 1 && child.classList && child.classList.contains('agent-compose-loop-head')) head = child;
+    });
+    return head ? head.querySelector('.agent-compose-obj') : null;
+  }
+
+  function composeObjLoopBody(frame) {
+    if (!frame) return null;
+    var body = null;
+    Array.prototype.forEach.call(frame.childNodes || [], function(child) {
+      if (!body && child.nodeType === 1 && child.classList && child.classList.contains('agent-compose-loop-body')) body = child;
+    });
+    return body;
+  }
+
+  function composeObjHasLoop(chip, slug) {
+    if (!chip) return false;
+    if (chip.closest && chip.closest('.agent-compose-loop-head')) return true;
+    var before = composeSiblingToken(chip.previousSibling);
+    var after = composeSiblingToken(chip.nextSibling);
+    return composeObjIsLoopOpenToken(before, slug || '') && composeObjIsLoopCloseToken(after, slug || '');
+  }
+
+  function composeObjLoopWhere(chip, slug) {
+    if (!chip) return [];
+    var frame = composeObjLoopFrame(chip);
+    if (frame && chip.closest('.agent-compose-loop-head')) {
+      return composeObjParseWhere(frame.getAttribute('data-loop-open') || '');
+    }
+    var before = composeSiblingToken(chip.previousSibling);
+    if (!composeObjIsLoopOpenToken(before, slug || '')) return [];
+    return composeObjParseWhere(before);
+  }
+
+  function composeObjStripLoopSibling(parent, node, isOpen, slug) {
+    if (!parent || !node) return;
+    var token = composeSiblingToken(node);
+    if (node.nodeType === 1) {
+      if (isOpen ? composeObjIsLoopOpenToken(token, slug) : composeObjIsLoopCloseToken(token, slug)) {
+        parent.removeChild(node);
+      }
+      return;
+    }
+    if (node.nodeType !== 3) return;
+    var stripped = String(node.nodeValue || '');
+    if (isOpen) {
+      stripped = stripped.replace(composeObjLoopOpenRe(slug), '').replace(composeObjItemLoopOpenRe(), '');
+    } else {
+      stripped = stripped.replace(composeObjLoopCloseRe(slug), '').replace(composeObjItemLoopCloseRe(), '');
+    }
+    if (!stripped) parent.removeChild(node);
+    else node.nodeValue = stripped;
+  }
+
+  function composeObjUnwrapLoopFrame(frame) {
+    if (!frame || !frame.parentNode) return;
+    var parent = frame.parentNode;
+    var headChip = composeObjLoopHeadChip(frame);
+    var body = composeObjLoopBody(frame);
+    var at = frame;
+    if (headChip) {
+      parent.insertBefore(headChip, at);
+      at = headChip.nextSibling;
+    }
+    if (body) {
+      while (body.firstChild) {
+        parent.insertBefore(body.firstChild, frame);
+      }
+    }
+    parent.removeChild(frame);
+  }
+
+  function composeObjApplyLoop(chip, slug, on, whereSuffix) {
+    if (!chip || !chip.parentNode) return;
+    var parent = chip.parentNode;
+    var key = slug || chip.getAttribute('data-obj-slug') || '';
+    var frame = composeObjLoopFrame(chip);
+    var inHead = !!(frame && chip.closest('.agent-compose-loop-head'));
+    composeObjStripLoopSibling(parent, chip.previousSibling, true, key);
+    composeObjStripLoopSibling(parent, chip.nextSibling, false, key);
+    var open;
+    var close;
+    if (isExpertView() && key) {
+      open = '{{#' + key + (whereSuffix || '[i]') + '}}';
+      close = '{{/' + key + '}}';
+    } else {
+      open = '{{item' + (whereSuffix || '[i]') + '}}';
+      close = '{{/item}}';
+    }
+    if (on) {
+      if (isExpertView() && key) {
+        if (frame) composeObjUnwrapLoopFrame(frame);
+        parent = chip.parentNode;
+        parent.insertBefore(document.createTextNode(open), chip);
+        if (chip.nextSibling) parent.insertBefore(document.createTextNode(close), chip.nextSibling);
+        else parent.appendChild(document.createTextNode(close));
+      } else if (frame && inHead) {
+        frame.setAttribute('data-loop-open', open);
+        frame.setAttribute('data-loop-close', close);
+      } else {
+        parent = chip.parentNode;
+        var insertBefore = chip.nextSibling;
+        var nextFrame = createComposeLoopFrame(open, close, chip);
+        if (insertBefore) parent.insertBefore(nextFrame, insertBefore);
+        else parent.appendChild(nextFrame);
+      }
+    } else if (frame && inHead) {
+      composeObjUnwrapLoopFrame(frame);
+    }
+    var looped = !!(on && (!isExpertView() || key));
+    var badge = chip.querySelector('.agent-compose-obj-loop');
+    chip.classList.toggle('is-loop', looped);
+    if (looped && !badge) {
+      badge = document.createElement('span');
+      badge.className = 'agent-compose-obj-loop';
+      badge.textContent = 'boucle';
+      composeObjInsertChipExtra(chip, badge);
+    } else if (!looped && badge) {
+      badge.parentNode.removeChild(badge);
+    }
+    composeObjSetWhereBadge(chip, composeObjParseWhere(on ? (whereSuffix || '') : (chip.getAttribute('data-token') || '')));
+  }
+
+  function composeObjTokenFromFlags(slug, fieldKey, flags, rowVar) {
+    var s = String(slug || '').trim();
+    var f = String(fieldKey || '').trim();
+    var row = sanitizeTableVar(rowVar, 'ligne');
+    flags = flags || {};
+    if (!s) return '';
+    if (flags.length) return '{{' + s + '.length}}';
+    if (!f || f === 'item') {
+      return flags.current ? ('{{' + row + '}}') : ('{{' + s + '.item}}');
+    }
+    if (flags.current) return mailMapCurrentRowToken(s, f, row);
+    return '{{' + s + '.' + f + '}}';
+  }
+
+  function composeObjInspectCheck(kind, key, label, checked) {
+    var attr = kind === 'sub' ? 'data-obj-sub' : 'data-obj-meta';
+    return '<label class="agent-check agent-compose-obj-check">'
+      + '<input type="checkbox" ' + attr + '="' + escapeHtml(key) + '"'
+      + (checked ? ' checked' : '') + '>'
+      + '<span>' + escapeHtml(label) + '</span></label>';
+  }
+
+  function whereTableRoot(ref) {
+    var f = (ref && typeof ref === 'object' && !Array.isArray(ref)) ? ref : null;
+    var key = String((f && f.key) || ref || '').trim();
+    if (f && f.tableRoot) return String(f.tableRoot);
+    if (!key) return '';
+    var low = key.toLowerCase();
+    if (low === 'intentions' || low.indexOf('intentions.') === 0) return 'intentions';
+    var slug = key.split('.')[0];
+    var n = findCanvasNodeBySlug(slug);
+    if (n && (n.brickId === 'ia' || n.brickId === 'data' || n.brickId === 'loop')) return slug;
+    if (f && f.table) return slug || key;
+    return '';
+  }
+
+  function isWhereTableRef(ref) {
+    return !!whereTableRoot(ref);
+  }
+
+  function whereTableLabel(ref) {
+    var root = whereTableRoot(ref) || String((ref && ref.key) || ref || '').trim();
+    if (root === 'intentions') return 'Liste d’intentions';
+    var n = findCanvasNodeBySlug(root);
+    if (n) return n.name || n.slug || root;
+    return root || 'tableau';
+  }
+
+  function composeObjWhereSubKeyFields(rhsKey) {
+    var root = whereTableRoot(rhsKey) || String(rhsKey || '').trim();
+    var name = whereTableLabel(root);
+    if (root === 'intentions') {
+      return [
+        { key: 'mail', label: 'Mail', source: name },
+        { key: 'intention', label: 'Intention', source: name },
+        { key: 'name', label: 'Nom', source: name },
+        { key: 'id', label: 'Id', source: name }
+      ];
+    }
+    return composeObjWhereKeyFields(null, root);
+  }
+
+  function composeObjWhereSubValueFields(node, opts) {
+    return (composeObjWhereValueFields(node, '', opts) || []).filter(function(f) {
+      return f && !isWhereTableRef(f);
+    });
+  }
+
+  function clausesToWhereChains(clauses) {
+    var out = [];
+    var list = Array.isArray(clauses) ? clauses.filter(Boolean) : [];
+    var i = 0;
+    while (i < list.length) {
+      var c = list[i];
+      var chain = { key: c.key, value: c.value, subKey: '', subValue: '' };
+      if (isWhereTableRef(c.value) && list[i + 1]) {
+        chain.subKey = list[i + 1].key;
+        chain.subValue = list[i + 1].value;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      out.push(chain);
+    }
+    return out.length ? out : [{}];
+  }
+
+  function composeObjInspectWhereOpts(host, chip) {
+    var loopEl = host && host.querySelector('[data-obj-inspect-loop-slug]');
+    var inLoopEl = host && host.querySelector('[data-obj-inspect-in-loop]');
+    var loopSlug = loopEl ? String(loopEl.getAttribute('data-obj-inspect-loop-slug') || '').trim() : '';
+    if (!loopSlug && chip) loopSlug = composeObjLoopSourceSlug(chip);
+    var inLoop = inLoopEl
+      ? !!inLoopEl.getAttribute('data-obj-inspect-in-loop')
+      : composeObjChipInLoopBody(chip);
+    return { loopSlug: loopSlug, inLoop: inLoop };
+  }
+
+  function composeObjWhereRowHtml(node, slug, name, clause, opts) {
+    clause = clause || {};
+    opts = opts || {};
+    var keyFields = composeObjWhereKeyFields(node, slug);
+    var valueFields = composeObjWhereValueFields(node, slug, opts);
+    var subValues = composeObjWhereSubValueFields(node, opts);
+    var key = String(clause.key || '').trim();
+    var from = '';
+    if (clause.from) from = String(clause.from).trim();
+    else if (clause.value) {
+      var val = String(clause.value);
+      if (val.indexOf('this.') === 0 || valueFields.some(function(f) { return f && f.key === val; })) {
+        from = val;
+      }
+    }
+    var value = from ? '' : String(clause.value || '');
+    var rhs = from || value;
+    var tableOn = isWhereTableRef(rhs);
+    var subKey = String(clause.subKey || '').trim();
+    var subFrom = '';
+    if (clause.subFrom) subFrom = String(clause.subFrom).trim();
+    else if (clause.subValue) {
+      var subVal = String(clause.subValue);
+      if (subVal.indexOf('this.') === 0 || subValues.some(function(f) { return f && f.key === subVal; })) {
+        subFrom = subVal;
+      }
+    }
+    var subValue = subFrom ? '' : String(clause.subValue || '');
+    var html = '<div class="agent-compose-table-where is-pair agent-compose-obj-where-row" data-obj-where-row>';
+    html += '<p class="agent-compose-obj-where-lead">where ' + escapeHtml(name) + '</p>';
+    html += '<select data-obj-where-key>';
+    html += '<option value="">— champ —</option>';
+    html += groupedSelectOptionsHtml(keyFields, key);
+    html += '</select>';
+    html += '<label data-obj-where-join>=</label>';
+    html += '<span class="agent-compose-obj-where-paren"' + (tableOn ? '' : ' hidden') + ' data-obj-where-paren>(</span>';
+    html += '<select data-obj-where-from>';
+    html += '<option value="">Valeur fixe…</option>';
+    html += groupedSelectOptionsHtml(valueFields, from);
+    html += '</select>';
+    if (!from && !tableOn) {
+      html += '<input type="text" class="form-control" data-obj-where-value value="'
+        + escapeHtml(value) + '" placeholder="valeur">';
+    }
+    html += '<div class="agent-compose-obj-where-sub"' + (tableOn ? '' : ' hidden') + ' data-obj-where-sub>';
+    html += '<label>where</label>';
+    html += '<select data-obj-where-sub-key>';
+    html += '<option value="">— champ —</option>';
+    html += groupedSelectOptionsHtml(composeObjWhereSubKeyFields(rhs), subKey);
+    html += '</select>';
+    html += '<label>=</label>';
+    html += '<select data-obj-where-sub-from>';
+    html += '<option value="">Valeur fixe…</option>';
+    html += groupedSelectOptionsHtml(subValues, subFrom);
+    html += '</select>';
+    if (tableOn && !subFrom) {
+      html += '<input type="text" class="form-control" data-obj-where-sub-value value="'
+        + escapeHtml(subValue) + '" placeholder="valeur">';
+    }
+    html += '</div>';
+    html += '<span class="agent-compose-obj-where-paren"' + (tableOn ? '' : ' hidden') + ' data-obj-where-paren-close>)</span>';
+    html += '<button type="button" class="agent-compose-chip" data-obj-where-remove title="Retirer ce filtre">✕</button>';
+    html += '</div>';
+    return html;
+  }
+
+  function composeObjInspectHtml(node, chip, pending) {
+    if (!chip) return '';
+    var token = chip.getAttribute('data-token') || '';
+    var mix = chip.closest('[data-compose-mix]');
+    var rowVar = composeMixRowVar(mix);
+    var sourceSlug = composeMixSourceSlug(mix);
+    var info = composeObjInfo(token, rowVar, sourceSlug);
+    var slug = info.slug || sourceSlug;
+    var name = info.object || slug || 'Objet';
+    var row = sanitizeTableVar(rowVar || info.rowVar, 'ligne');
+    var isLength = info.fieldKey === 'length' || info.fieldKey === 'itemsCount';
+    var isWhole = !isLength && (!info.fieldKey || info.fieldKey === 'item');
+    var isCurrent = !!info.current && !isLength;
+    var isLoop = composeObjHasLoop(chip, slug);
+    var inLoopBody = composeObjChipInLoopBody(chip);
+    var loopSlug = composeObjLoopSourceSlug(chip);
+    var whereOpts = { loopSlug: loopSlug, inLoop: inLoopBody || isLoop };
+    var srcNode = slug ? findCanvasNodeBySlug(slug) : null;
+    var html = '<div class="agent-compose-obj-inspect-bar">';
+    html += '<h3>Cet objet</h3>';
+    html += '<button type="button" class="agent-compose-obj-inspect-close" data-obj-inspect-close title="Fermer">×</button>';
+    html += '</div>';
+    html += '<p class="agent-compose-obj-inspect-id"><strong>' + escapeHtml(name) + '</strong>';
+    if (info.field && !isWhole && !isLength) {
+      html += '<span class="agent-compose-obj-inspect-sep">→</span>'
+        + '<span>' + escapeHtml(info.field) + '</span>';
+    }
+    html += '</p>';
+    html += '<h4>Mode de lecture</h4>';
+    html += '<div class="agent-compose-obj-metas">';
+    if (slug) {
+      if (inLoopBody) {
+        html += composeObjInspectCheck(
+          'meta',
+          'current',
+          'Objet courant',
+          isCurrent && !isLength
+        );
+      }
+      html += composeObjInspectCheck(
+        'meta',
+        'length',
+        'Nombre de lignes',
+        isLength
+      );
+      html += composeObjInspectCheck(
+        'meta',
+        'loop',
+        'Boucle sur les lignes',
+        isLoop
+      );
+    }
+    html += '</div>';
+    html += '<h4>where</h4>';
+    html += '<div class="agent-compose-obj-metas" data-obj-where-rows>';
+    if (slug) {
+      var clauses = (info.clauses || []).slice();
+      if (isLoop) {
+        var loopClauses = composeObjLoopWhere(chip, slug);
+        if (loopClauses.length) clauses = loopClauses;
+      }
+      pending = pending || {};
+      var rows = Array.isArray(pending.whereRows) && pending.whereRows.length
+        ? pending.whereRows
+        : clausesToWhereChains(clauses);
+      var searchTxt = composeObjWhereSentence(clauses, name);
+      if (searchTxt) {
+        html += '<p class="agent-compose-obj-where-read">' + escapeHtml(searchTxt) + '</p>';
+      }
+      rows.forEach(function(clause) {
+        html += composeObjWhereRowHtml(node, slug, name, clause, whereOpts);
+      });
+      html += '<button type="button" class="agent-compose-chip" data-obj-where-add="1">+ Filtre</button>';
+    }
+    html += '</div>';
+    html += '<h4>Sous-champs</h4>';
+    var cols = srcNode ? discoverTableColumns(srcNode) : [];
+    var shown = cols.filter(function(c) {
+      return c && c.key && c.key !== 'length' && c.key !== 'itemsCount';
+    });
+    if (!shown.length) {
+      html += '<p class="empty">Pas de sous-champ connu pour cet objet.</p>';
+    } else {
+      shown.forEach(function(c) {
+        var on = !isLength && !isWhole && c.key === info.fieldKey;
+        html += composeObjInspectCheck('sub', c.key, c.label || c.key, on);
+      });
+    }
+    html += '<span hidden data-obj-inspect-slug="' + escapeHtml(slug || '') + '"></span>';
+    html += '<span hidden data-obj-inspect-row="' + escapeHtml(row) + '"></span>';
+    html += '<span hidden data-obj-inspect-loop-slug="' + escapeHtml(loopSlug || '') + '"></span>';
+    html += '<span hidden data-obj-inspect-in-loop="' + (inLoopBody ? '1' : '') + '"></span>';
+    return html;
+  }
+
+  function closeComposeObjInspect(container) {
+    if (!container) return;
+    container.querySelectorAll('.agent-compose-obj.is-selected').forEach(function(el) {
+      el.classList.remove('is-selected');
+    });
+    var host = container.querySelector('[data-obj-inspect]');
+    if (!host) return;
+    host.setAttribute('hidden', '');
+    host.innerHTML = '';
+  }
+
+  function openComposeObjInspect(container, node, chip, pending) {
+    if (!container || !chip) return;
+    setComposeSideTab(container, 'flux');
+    container.querySelectorAll('.agent-compose-obj.is-selected').forEach(function(el) {
+      el.classList.remove('is-selected');
+    });
+    chip.classList.add('is-selected');
+    var host = container.querySelector('[data-obj-inspect]');
+    if (!host) return;
+    host.innerHTML = composeObjInspectHtml(node, chip, pending);
+    host.removeAttribute('hidden');
+    var slug = chip.getAttribute('data-obj-slug') || '';
+    if (slug) {
+      var looped = composeObjHasLoop(chip, slug);
+      chip.classList.toggle('is-loop', looped);
+      var badge = chip.querySelector('.agent-compose-obj-loop');
+      if (looped && !badge) {
+        badge = document.createElement('span');
+        badge.className = 'agent-compose-obj-loop';
+        badge.textContent = 'boucle';
+        composeObjInsertChipExtra(chip, badge);
+      } else if (!looped && badge) {
+        badge.parentNode.removeChild(badge);
+      }
+      var whereClauses = looped
+        ? composeObjLoopWhere(chip, slug)
+        : composeObjInfo(chip.getAttribute('data-token') || '').clauses;
+      composeObjSetWhereBadge(chip, whereClauses);
+    }
+    if (host.scrollIntoView) host.scrollIntoView({ block: 'nearest' });
+  }
+
+  function replaceSelectedComposeChip(container, node, token, opts) {
+    opts = opts || {};
+    var chip = container.querySelector('.agent-compose-obj.is-selected');
+    if (!chip || !token) return null;
+    var mix = chip.closest('[data-compose-mix]');
+    if (!mix) return null;
+    var wrap = document.createElement('div');
+    wrap.innerHTML = composeObjChipHtml(token, composeMixRowVar(mix), composeMixSourceSlug(mix));
+    var next = wrap.firstChild;
+    if (!next) return null;
+    chip.parentNode.replaceChild(next, chip);
+    next.classList.add('is-selected');
+    applyComposeFieldInput(node, mix);
+    if (opts.refresh !== false) openComposeObjInspect(container, node, next);
+    return next;
+  }
+
+  function applyComposeObjInspectForm(container, node, target) {
+    var host = container.querySelector('[data-obj-inspect]');
+    var chip = container.querySelector('.agent-compose-obj.is-selected');
+    if (!host || !chip || !node) return;
+    var slugEl = host.querySelector('[data-obj-inspect-slug]');
+    var rowEl = host.querySelector('[data-obj-inspect-row]');
+    var slug = slugEl ? String(slugEl.getAttribute('data-obj-inspect-slug') || '').trim() : '';
+    var row = sanitizeTableVar(rowEl && rowEl.getAttribute('data-obj-inspect-row'), 'ligne');
+    if (!slug) slug = chip.getAttribute('data-obj-slug') || composeMixSourceSlug(chip.closest('[data-compose-mix]'));
+    var currentBox = host.querySelector('[data-obj-meta="current"]');
+    var lengthBox = host.querySelector('[data-obj-meta="length"]');
+    var loopBox = host.querySelector('[data-obj-meta="loop"]');
+    var fieldBoxes = host.querySelectorAll('[data-obj-sub]');
+    var which = target && target.getAttribute
+      ? (target.getAttribute('data-obj-meta') || (target.hasAttribute('data-obj-sub') ? 'sub' : ''))
+      : '';
+    if (which === 'loop' && loopBox && loopBox.checked && currentBox) {
+      currentBox.checked = false;
+    }
+    if (which === 'length' && lengthBox && lengthBox.checked) {
+      if (currentBox) currentBox.checked = false;
+      fieldBoxes.forEach(function(box) { box.checked = false; });
+    }
+    if (which === 'current' && currentBox && currentBox.checked && lengthBox) {
+      lengthBox.checked = false;
+    }
+    if (which === 'sub' && target && target.checked) {
+      fieldBoxes.forEach(function(box) {
+        if (box !== target) box.checked = false;
+      });
+      if (lengthBox) lengthBox.checked = false;
+    }
+    var fieldKey = '';
+    fieldBoxes.forEach(function(box) {
+      if (box.checked) fieldKey = String(box.getAttribute('data-obj-sub') || '').trim();
+    });
+    var flags = {
+      current: !!(currentBox && currentBox.checked && composeObjChipInLoopBody(chip)),
+      length: !!(lengthBox && lengthBox.checked)
+    };
+    var clauses = [];
+    var incompleteKey = false;
+    host.querySelectorAll('[data-obj-where-row]').forEach(function(whereRow) {
+      var wk = whereRow.querySelector('[data-obj-where-key]');
+      var wf = whereRow.querySelector('[data-obj-where-from]');
+      var wv = whereRow.querySelector('[data-obj-where-value]');
+      var customKey = wk ? String(wk.value || '').trim() : '';
+      var customRhs = (wf && String(wf.value || '').trim()) || (wv && String(wv.value || '').trim()) || '';
+      if (customKey && !customRhs) {
+        if (target && whereRow.contains(target) && target.hasAttribute('data-obj-where-key')) incompleteKey = true;
+        return;
+      }
+      if (customKey && customRhs) clauses.push({ key: customKey, value: customRhs });
+      var sk = whereRow.querySelector('[data-obj-where-sub-key]');
+      var sf = whereRow.querySelector('[data-obj-where-sub-from]');
+      var sv = whereRow.querySelector('[data-obj-where-sub-value]');
+      var subKey = sk ? String(sk.value || '').trim() : '';
+      var subRhs = (sf && String(sf.value || '').trim()) || (sv && String(sv.value || '').trim()) || '';
+      if (customKey && customRhs && isWhereTableRef(customRhs) && subKey && subRhs) {
+        clauses.push({ key: subKey, value: subRhs });
+      }
+    });
+    if (incompleteKey) return;
+    var whereSuffix = composeObjFormatWhere(clauses);
+    var token = composeObjTokenFromFlags(slug, fieldKey, flags, row);
+    if (!token) return;
+    var loopOn = !!(loopBox && loopBox.checked);
+    if (!loopOn && whereSuffix) {
+      token = String(token).replace(/\s*\}\}$/, whereSuffix + '}}');
+    }
+    var next = replaceSelectedComposeChip(container, node, token, { refresh: false });
+    if (!next) return;
+    composeObjApplyLoop(next, slug, loopOn, loopOn ? whereSuffix : '');
+    var mix = next.closest('[data-compose-mix]');
+    if (mix) applyComposeFieldInput(node, mix);
+    if (which === 'loop') openComposeObjInspect(container, node, next);
+  }
+
+  function syncComposeObjWhereValueInput(row, node, opts) {
+    if (!row) return;
+    var wf = row.querySelector('[data-obj-where-from]');
+    var from = wf ? String(wf.value || '').trim() : '';
+    var input = row.querySelector('[data-obj-where-value]');
+    var sub = row.querySelector('[data-obj-where-sub]');
+    var tableOn = isWhereTableRef(from);
+    if (from) {
+      if (input && input.parentNode) input.parentNode.removeChild(input);
+    } else if (!input) {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'form-control';
+      input.setAttribute('data-obj-where-value', '');
+      input.setAttribute('placeholder', 'valeur');
+      if (sub) row.insertBefore(input, sub);
+      else {
+        var rm = row.querySelector('[data-obj-where-remove]');
+        if (rm) row.insertBefore(input, rm);
+        else row.appendChild(input);
+      }
+    }
+    if (sub) {
+      sub.hidden = !tableOn;
+      var subKey = sub.querySelector('[data-obj-where-sub-key]');
+      var subFrom = sub.querySelector('[data-obj-where-sub-from]');
+      var join = row.querySelector('[data-obj-where-join]');
+      if (join) join.textContent = '=';
+      row.querySelectorAll('[data-obj-where-paren], [data-obj-where-paren-close]').forEach(function(el) {
+        el.hidden = !tableOn;
+      });
+      if (tableOn && subKey) {
+        var prev = subKey.value;
+        subKey.innerHTML = '<option value="">— champ —</option>'
+          + groupedSelectOptionsHtml(composeObjWhereSubKeyFields(from), prev);
+      }
+      if (tableOn && subFrom) {
+        var prevFrom = subFrom.value;
+        subFrom.innerHTML = '<option value="">Valeur fixe…</option>'
+          + groupedSelectOptionsHtml(composeObjWhereSubValueFields(node, opts), prevFrom);
+        syncComposeObjWhereSubValueInput(row);
+      }
+    }
+  }
+
+  function syncComposeObjWhereSubValueInput(row) {
+    if (!row) return;
+    var sub = row.querySelector('[data-obj-where-sub]');
+    if (!sub || sub.hidden) return;
+    var sf = sub.querySelector('[data-obj-where-sub-from]');
+    var from = sf ? String(sf.value || '').trim() : '';
+    var input = sub.querySelector('[data-obj-where-sub-value]');
+    if (from) {
+      if (input && input.parentNode) input.parentNode.removeChild(input);
+      return;
+    }
+    if (input) return;
+    input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'form-control';
+    input.setAttribute('data-obj-where-sub-value', '');
+    input.setAttribute('placeholder', 'valeur');
+    sub.appendChild(input);
+  }
+
+  function addComposeObjWhereRow(container, node) {
+    var host = container.querySelector('[data-obj-inspect]');
+    var slugEl = host && host.querySelector('[data-obj-inspect-slug]');
+    var slug = slugEl ? String(slugEl.getAttribute('data-obj-inspect-slug') || '').trim() : '';
+    var wrap = host && host.querySelector('[data-obj-where-rows]');
+    var addBtn = wrap && wrap.querySelector('[data-obj-where-add]');
+    if (!wrap || !node || !slug) return;
+    var name = composeObjSourceName(slug) || slug;
+    var chip = container.querySelector('.agent-compose-obj.is-selected');
+    var html = composeObjWhereRowHtml(node, slug, name, {}, composeObjInspectWhereOpts(host, chip));
+    var tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    var row = tmp.firstChild;
+    if (!row) return;
+    if (addBtn) wrap.insertBefore(row, addBtn);
+    else wrap.appendChild(row);
+  }
+
+  function insertComposeObjectChipAfter(el, token, afterChip) {
+    if (!el || !token) return;
+    var wrap = document.createElement('div');
+    wrap.innerHTML = composeObjChipHtml(token, composeMixRowVar(el), composeMixSourceSlug(el));
+    var chip = wrap.firstChild;
+    if (!chip) {
+      insertComposeObjectChip(el, token);
+      return;
+    }
+    var space = document.createTextNode('\u00a0');
+    if (afterChip && afterChip.closest && afterChip.closest('.agent-compose-loop-head')) {
+      var loopBody = composeObjLoopBody(afterChip.closest('.agent-compose-loop-frame'));
+      if (loopBody) {
+        if (loopBody.firstChild) loopBody.insertBefore(chip, loopBody.firstChild);
+        else loopBody.appendChild(chip);
+        chip.parentNode.insertBefore(space, chip.nextSibling);
+        return;
+      }
+    }
+    if (afterChip && afterChip.parentNode) {
+      afterChip.parentNode.insertBefore(chip, afterChip.nextSibling);
+      chip.parentNode.insertBefore(space, chip.nextSibling);
+      return;
+    }
+    insertComposeObjectChip(el, token);
+  }
+
+  function applyComposeInsert(container, node, btn) {
+    if (!container || !node || !btn) return;
+    var snippetId = btn.getAttribute('data-insert-snippet') || '';
+    var nsSlug = btn.getAttribute('data-ns-slug') || '';
+    var dataInsert = btn.getAttribute('data-insert') || '';
+    var objectSlug = btn.getAttribute('data-insert-object') || '';
+    var ta = focusedComposeField(container, node);
+    var onOutputTab = node.config && node.config.activeComposeTab && node.config.activeComposeTab !== 'fields';
+    if (!ta && !onOutputTab && !((node.config && node.config.variables) || []).length) {
+      addComposeZone(node, 'texte', 'Texte');
+      refreshComposeModal(node);
+      ta = focusedComposeField(container, node);
+    }
+    if (!ta) return;
+    var token = '';
+    var cursorOffset = null;
+    if (objectSlug) {
+      token = composeObjWholeTokenForEditor(container, node, objectSlug);
+    } else if (snippetId === 'ns-loop-open' || snippetId === 'ns-loop' || snippetId === 'items-digest' || snippetId === 'ns-loop-where' || snippetId === 'item-loop-where') {
+      var slug = nsSlug || upstreamDataSlug(node) || 'donnees';
+      var itemLoop = snippetId === 'item-loop-where' || (!isExpertView() && snippetId === 'ns-loop-where');
+      var open = itemLoop
+        ? '{{item where intention=intentions where mail=this.to}}'
+        : (snippetId === 'ns-loop-where'
+          ? ('{{#' + slug + ' where intention=intentions where mail=this.to}}')
+          : ('{{#' + slug + '[i]}}'));
+      var close = itemLoop ? '{{/item}}' : ('{{/' + slug + '}}');
+      var current = composeEditorValue(ta);
+      var selStart = typeof ta.selectionStart === 'number' ? ta.selectionStart : current.length;
+      var selEnd = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : selStart;
+      var selected = current.slice(selStart, selEnd);
+      var innerDefault = (snippetId === 'ns-loop-where' || snippetId === 'item-loop-where') ? '- {{intention}}' : '';
+      if (selected) {
+        token = open + '\n' + selected + '\n' + close;
+      } else {
+        token = open + '\n' + (innerDefault ? innerDefault + '\n' : '\n') + close;
+        cursorOffset = open.length + 1 + (innerDefault ? innerDefault.length : 0);
+      }
+    } else if (snippetId === 'ns-loop-close') {
+      var closeSlug = nsSlug || upstreamDataSlug(node) || 'donnees';
+      token = '{{/' + closeSlug + '}}';
+    } else {
+      token = dataInsert;
+    }
+    if (ta.getAttribute && ta.getAttribute('data-compose-mix') === '1') {
+      if (snippetId) {
+        document.execCommand('insertText', false, token);
+      } else {
+        var selChip = container.querySelector('.agent-compose-obj.is-selected');
+        if (selChip && ta.contains(selChip)) insertComposeObjectChipAfter(ta, token, selChip);
+        else insertComposeObjectChip(ta, token);
+      }
+      applyComposeFieldInput(node, ta);
+      var mixKey = ta.getAttribute('data-field-key');
+      if (mixKey) node.config.activeZone = mixKey;
+      return;
+    }
+    var start = typeof ta.selectionStart === 'number' ? ta.selectionStart : String(ta.value || '').length;
+    var end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
+    var v = ta.value || '';
+    ta.value = v.slice(0, start) + token + v.slice(end);
+    var caret = start + (cursorOffset != null ? cursorOffset : token.length);
+    ta.selectionStart = ta.selectionEnd = caret;
+    applyComposeFieldInput(node, ta);
+    var fieldKey = ta.getAttribute('data-field-key');
+    if (fieldKey) node.config.activeZone = fieldKey;
+  }
+
+  function removeComposeObjChip(container, node, chip) {
+    if (!chip) return;
+    var mix = chip.closest('[data-compose-mix]');
+    var slug = chip.getAttribute('data-obj-slug') || '';
+    var selected = chip.classList.contains('is-selected');
+    if (slug) composeObjApplyLoop(chip, slug, false);
+    if (chip.parentNode) chip.parentNode.removeChild(chip);
+    if (selected) closeComposeObjInspect(container);
+    if (mix && node) applyComposeFieldInput(node, mix);
+  }
+
+  function bindComposeObjInspect(container) {
+    if (!container) return;
+    var host = container.querySelector('[data-obj-inspect]');
+    if (host && !host._bound) {
+      host._bound = true;
+      host.addEventListener('mousedown', function(ev) {
+        var t = ev.target;
+        if (!t) return;
+        var tag = String(t.tagName || '').toLowerCase();
+        if (tag === 'select' || tag === 'input' || tag === 'textarea') return;
+        ev.preventDefault();
+      });
+      host.addEventListener('change', function(ev) {
+        var t = ev.target;
+        if (!t) return;
+        var isMeta = t.getAttribute('data-obj-meta') || t.getAttribute('data-obj-sub');
+        var isWhereCtrl = t.hasAttribute('data-obj-where-key')
+          || t.hasAttribute('data-obj-where-from')
+          || t.hasAttribute('data-obj-where-value')
+          || t.hasAttribute('data-obj-where-sub-key')
+          || t.hasAttribute('data-obj-where-sub-from')
+          || t.hasAttribute('data-obj-where-sub-value');
+        if (!isMeta && !isWhereCtrl) return;
+        if (t.hasAttribute('data-obj-where-from')) {
+          var chip = container.querySelector('.agent-compose-obj.is-selected');
+          syncComposeObjWhereValueInput(
+            t.closest('[data-obj-where-row]'),
+            container._node,
+            composeObjInspectWhereOpts(host, chip)
+          );
+        }
+        if (t.hasAttribute('data-obj-where-sub-from')) {
+          syncComposeObjWhereSubValueInput(t.closest('[data-obj-where-row]'));
+        }
+        applyComposeObjInspectForm(container, container._node, t);
+      });
+      host.addEventListener('input', function(ev) {
+        var t = ev.target;
+        if (!t || (!t.hasAttribute('data-obj-where-value') && !t.hasAttribute('data-obj-where-sub-value'))) return;
+        applyComposeObjInspectForm(container, container._node, t);
+      });
+      host.addEventListener('click', function(ev) {
+        var n = container._node;
+        if (!n) return;
+        if (ev.target.closest('[data-obj-inspect-close]')) {
+          closeComposeObjInspect(container);
+          return;
+        }
+        if (ev.target.closest('[data-obj-where-add]')) {
+          ev.preventDefault();
+          addComposeObjWhereRow(container, n);
+          return;
+        }
+        if (ev.target.closest('[data-obj-where-remove]')) {
+          ev.preventDefault();
+          var row = ev.target.closest('[data-obj-where-row]');
+          if (row && row.parentNode) row.parentNode.removeChild(row);
+          applyComposeObjInspectForm(container, n, ev.target);
+          return;
+        }
+        var btn = ev.target.closest('[data-insert], [data-insert-snippet], [data-insert-object]');
+        if (!btn) return;
+        applyComposeInsert(container, n, btn);
+      });
+    }
+    if (container._objChipBound) return;
+    container._objChipBound = true;
+    container.addEventListener('mousedown', function(ev) {
+      if (ev.target.closest('[data-obj-remove]')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      var chip = ev.target.closest('.agent-compose-obj');
+      if (chip && container.contains(chip) && !chip.closest('.agent-compose-side')) {
+        ev.preventDefault();
+      }
+    });
+    container.addEventListener('click', function(ev) {
+      var n = container._node;
+      var del = ev.target.closest('[data-obj-remove]');
+      if (del && container.contains(del) && !del.closest('.agent-compose-side')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        removeComposeObjChip(container, n, del.closest('.agent-compose-obj'));
+        return;
+      }
+      var loopHead = ev.target.closest('.agent-compose-loop-head');
+      if (n && loopHead && container.contains(loopHead) && !loopHead.closest('.agent-compose-side') && !ev.target.closest('.agent-compose-obj')) {
+        var headChip = loopHead.querySelector('.agent-compose-obj');
+        if (headChip) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var headMix = headChip.closest('[data-compose-mix]');
+          if (headMix) headMix.focus();
+          openComposeObjInspect(container, n, headChip);
+          return;
+        }
+      }
+      var chip = ev.target.closest('.agent-compose-obj');
+      if (!n || !chip || !container.contains(chip) || chip.closest('.agent-compose-side')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var mix = chip.closest('[data-compose-mix]');
+      if (mix) {
+        mix.focus();
+        var mapKey = mix.getAttribute('data-output-map-key');
+        var mailSlot = mix.getAttribute('data-output-mail-slot');
+        var fieldKey = mix.getAttribute('data-field-key');
+        if (mapKey) {
+          n.config.activeOutputMapKey = mapKey;
+          n.config.activeOutputMail = null;
+        }
+        if (mailSlot) {
+          n.config.activeOutputMail = {
+            row: mix.getAttribute('data-output-mail-row'),
+            slot: mailSlot
+          };
+          n.config.activeOutputMapKey = '';
+        }
+        if (fieldKey) n.config.activeZone = fieldKey;
+      }
+      openComposeObjInspect(container, n, chip);
+    });
+  }
+
   function composeSidebarHtml(pack, node) {
     var html = '<aside class="agent-compose-side">';
     html += '<div class="agent-compose-side-tabs" data-math-tabs>';
@@ -6742,11 +14068,12 @@
     html += '<button type="button" class="agent-compose-side-tab" data-side-tab="math">Math</button>';
     html += '</div>';
     html += '<div data-tab-panel="flux">';
+    html += '<div class="agent-compose-obj-inspect" data-obj-inspect hidden></div>';
     html += '<h3>Insérer depuis le flux</h3>';
     if (isExpertView()) {
       html += '<p class="empty" style="margin:0 0 10px;">Cliquez un groupe : <code>{{#donnees[i]}}</code>. Changez <code>i</code> (0, 1, 2…). Dedans : <code>{{ia.item[i].intention}}</code>.</p>';
     } else {
-      html += '<p class="empty" style="margin:0 0 10px;">Champs groupés par bloc. Cliquez un nom pour l’insérer.</p>';
+      html += '<p class="empty" style="margin:0 0 10px;">Cliquez le nom d’un <strong>objet</strong> pour l’insérer. Cliquez la pastille : à droite, boucle, where, champ, nombre de lignes.</p>';
     }
     html += dataPickersHtml(node);
     html += composeSourceGroupsHtml(pack, false);
@@ -6769,39 +14096,55 @@
   function actionComposeEditorHtml(node) {
     ensureComposeZones(node);
     pruneOutputMaps(node);
+    pruneMappedViz(node);
     var pack = composeInsertGroups(node);
     var vars = node.config.variables || [];
     var presetId = suggestZonePresetId(node);
     var preset = getZonePreset(presetId);
     var tab = node.config.activeComposeTab || 'fields';
-    var tabOutput = tab !== 'fields' ? state.nodes.find(function(n) { return n.id === tab; }) : null;
-    if (tab !== 'fields' && !tabOutput) {
+    var tabNode = tab !== 'fields' ? state.nodes.find(function(n) { return n.id === tab; }) : null;
+    var tabOutput = tabNode && (node.config.mappedOutputIds || []).indexOf(tab) >= 0 ? tabNode : null;
+    var tabViz = !tabOutput && tabNode && (node.config.mappedVizIds || []).indexOf(tab) >= 0 ? tabNode : null;
+    if (tab !== 'fields' && !tabOutput && !tabViz) {
       tab = 'fields';
       node.config.activeComposeTab = 'fields';
     }
-    var html = '<div class="agent-compose" data-side-tab="flux">';
+    var html = '<div class="agent-compose-wrap">';
+    html += '<div class="agent-compose" data-side-tab="flux">';
     html += '<div class="agent-compose-main">';
     html += composeTabsHtml(node);
     if (node.config.pickingOutput) {
       html += outputPickerHtml(node);
+    } else if (node.config.pickingFunctionFor) {
+      html += functionPickerHtml(node);
     }
     html += '<div class="agent-compose-toolbar">';
-    html += '<button type="button" class="agent-compose-chip" data-map-an-output="1">Mapper une sortie</button>';
+    html += '<button type="button" class="agent-compose-chip" data-map-an-output="1">'
+      + escapeHtml(mapTargetButtonLabel(node)) + '</button>';
     if (tab === 'fields') {
       html += '<button type="button" class="agent-compose-chip" data-add-zone="1">+ Champ</button>';
-      if (preset && presetId !== 'output.mail' && presetId !== 'output.mail.digest' && presetId !== 'output.facebook') {
+      if (window.AgentFlowVizVars && typeof window.AgentFlowVizVars.suggestChipsHtml === 'function') {
+        html += window.AgentFlowVizVars.suggestChipsHtml(node);
+      }
+      if (preset && presetId !== 'output.mail' && presetId !== 'output.mail.digest'
+          && presetId !== 'output.mail.digest-dest' && presetId !== 'output.facebook') {
         html += '<button type="button" class="agent-compose-chip" data-apply-zone-preset="' + escapeHtml(presetId) + '">'
           + escapeHtml(presetChipLabel(presetId, preset)) + '</button>';
       }
       if (isExpertView() && presetId === 'output.mail') {
         html += '<button type="button" class="agent-compose-chip" data-fill-mail-digest="1" title="Un seul mail qui liste toutes les lignes reçues">Lister les mails dans le corps</button>';
       }
+    } else if (tabViz) {
+      html += '<button type="button" class="agent-compose-chip" data-remove-viz-map="'
+        + escapeHtml(tab) + '">Retirer cet onglet</button>';
     } else {
       html += '<button type="button" class="agent-compose-chip" data-remove-output-map="'
         + escapeHtml(tab) + '">Retirer cet onglet</button>';
     }
     html += '</div>';
-    if (tabOutput) {
+    if (tabViz) {
+      html += vizMapEditorHtml(node, tabViz);
+    } else if (tabOutput) {
       html += outputMapEditorHtml(node, tabOutput);
     } else {
       var dataSlug = upstreamDataSlug(node) || 'donnees';
@@ -6809,13 +14152,16 @@
         html += '<p class="empty" style="margin:0 0 10px;">Champs libres de l’action, disponibles ensuite en <code>{{'
           + escapeHtml(ensureNodeSlug(node)) + '.cle}}</code>. Les sorties ont leurs propres onglets.</p>';
       } else {
-        html += '<p class="empty" style="margin:0 0 10px;">Champs hors sorties. Pour un mail ou un commentaire, utilisez <strong>Mapper une sortie</strong>.</p>';
+        html += '<p class="empty" style="margin:0 0 10px;">Champs hors mapping. <strong>'
+          + escapeHtml(mapTargetButtonLabel(node))
+          + '</strong> relie le contrat du bloc branché (sortie, visualisation, IA…).</p>';
       }
       if (!vars.length) {
-        html += '<div class="agent-compose-empty">Aucun champ libre. Ajoutez-en avec + Champ'
+        html += '<div class="agent-compose-empty">Aucun champ à interpoler : l’action laisse passer le flux '
+          + '(titre d’onglet et collection se règlent sur la Visualisation). Ajoutez un champ avec + Champ'
           + (preset && presetId !== 'output.mail' && presetId !== 'output.facebook'
             ? ', ou « ' + escapeHtml(presetChipLabel(presetId, preset)) + ' »' : '')
-          + '.</div>';
+          + ' si l’action doit préparer du métier.</div>';
       }
       vars.forEach(function(v) {
         var type = normalizeComposeFieldType(v.type);
@@ -6823,7 +14169,8 @@
         var contractField = actionContractField(node, v.key);
         var requiredLocked = !!contractField;
         var required = requiredLocked ? !!contractField.required : !!v.required;
-        html += '<div class="agent-compose-field-block" data-field-block="' + escapeHtml(v.key) + '" data-field-type="' + escapeHtml(type) + '">';
+        html += '<div class="agent-compose-field-block' + (v.table ? ' is-table' : '') + '" data-field-block="' + escapeHtml(v.key)
+          + '" data-choice-node="' + escapeHtml(node.id) + '" data-field-type="' + escapeHtml(type) + '">';
         html += '<div class="agent-compose-field-head">'
           + '<input type="text" class="agent-compose-name" data-field-label="' + escapeHtml(v.key) + '" value="'
           + escapeHtml(v.label || v.key) + '" placeholder="Nom du champ" title="Nom du champ">'
@@ -6839,26 +14186,34 @@
             + '<input type="checkbox" data-set-field-required="' + escapeHtml(v.key) + '"' + (required ? ' checked' : '') + '>'
             + '<span>Obligatoire</span></label>';
         }
+        html += '<label class="agent-compose-req agent-check" title="Plusieurs valeurs de ce type">'
+          + '<input type="checkbox" data-set-field-table="' + escapeHtml(v.key) + '"' + (v.table ? ' checked' : '') + '>'
+          + '<span>Tableau</span></label>';
         html += '</div>';
         html += '<button type="button" class="agent-compose-zone-remove" data-remove-zone="' + escapeHtml(v.key) + '" title="Retirer">×</button>'
           + '</div>';
+        html += composeFieldFillHtml(node, v);
         if (v.description) html += '<p class="empty" style="margin:0 0 6px;">' + escapeHtml(v.description) + '</p>';
-        if (type === 'number') {
-          html += '<input type="text" data-field-key="' + escapeHtml(v.key) + '" class="form-control agent-compose-editor agent-compose-editor--field agent-compose-editor--number" placeholder="'
-            + escapeHtml(isExpertView() ? (v.placeholder || '{{prix}} * {{quantite}}') : 'Formule') + '" value="' + escapeHtml(zoneValue(node, v.key)) + '">';
-        } else if (isArea) {
-          html += '<textarea data-field-key="' + escapeHtml(v.key) + '" rows="5" class="form-control agent-compose-editor agent-compose-editor--field" placeholder="'
-            + escapeHtml(composeInputPlaceholder(v, node)) + '">' + escapeHtml(zoneValue(node, v.key)) + '</textarea>';
-        } else {
-          html += '<input type="text" data-field-key="' + escapeHtml(v.key) + '" class="form-control agent-compose-editor agent-compose-editor--field" placeholder="'
-            + escapeHtml(composeInputPlaceholder(v, node)) + '" value="' + escapeHtml(zoneValue(node, v.key)) + '">';
+        if (ensureFieldFill(v).fill !== 'choice') {
+          if (v.table) {
+            html += composeTableEditorHtml(node, v);
+          } else {
+            html += composeValueEditorHtml(zoneValue(node, v.key), {
+              fieldKey: v.key,
+              multiline: isArea && type !== 'number',
+              rows: 5,
+              placeholder: type === 'number'
+                ? (isExpertView() ? (v.placeholder || '{{prix}} * {{quantite}}') : 'Objets du Flux et opérateurs (+, ×…)')
+                : (isExpertView() ? composeInputPlaceholder(v, node) : 'Texte et objets du Flux')
+            });
+          }
         }
         html += '</div>';
       });
     }
     html += '</div>';
     html += composeSidebarHtml(pack, node);
-    html += '</div>';
+    html += '</div></div>';
     return html;
   }
 
@@ -6976,14 +14331,17 @@
     return {
       templateId: String(src.templateId || '').trim(),
       logoUrl: String(src.logoUrl || '').trim(),
+      brand: String(src.brand || '').trim(),
       prompt: String(src.prompt || '').trim() || base.prompt,
       colors: {
         primary: colors.primary || base.colors.primary,
+        secondary: colors.secondary || '#0ea5e9',
         background: colors.background || base.colors.background,
         surface: colors.surface || base.colors.surface,
         text: colors.text || base.colors.text,
         muted: colors.muted || base.colors.muted
       },
+      theme: src.theme && typeof src.theme === 'object' ? src.theme : null,
       zones: clean
     };
   }
@@ -7126,16 +14484,241 @@
     return path + '?' + q;
   }
 
+  function insertableHookListHtml(node) {
+    if (!Array.isArray(state.hookCatalog)) {
+      loadHookCatalog().then(function() { renderConfig(); });
+    }
+    var rows = hookCatalogOptions();
+    var current = insertableChosenSurface(node)
+      || String((node && node.config && node.config.hookSurface) || '').trim();
+    if (current === 'palette') current = '';
+    var nodeId = escapeHtml(node && node.id || '');
+    var html = '<div class="agent-hooked-choose">';
+    html += '<p class="empty" style="margin:0 0 12px;">Choisissez où accrocher ce flux.</p>';
+    if (!rows.length) {
+      html += '<p class="empty">Chargement de la liste…</p>';
+    } else {
+      html += '<ul class="agent-hook-choose-list" style="list-style:none;margin:0;padding:0;">';
+      rows.forEach(function(row) {
+        var on = row.surface === current;
+        html += '<li><button type="button" class="agent-hook-choose-item' + (on ? ' is-selected' : '') + '"'
+          + ' data-hook-choose-node="' + nodeId + '" data-hook-choose-value="' + escapeHtml(row.surface) + '">';
+        html += '<strong>' + escapeHtml(row.label) + '</strong>';
+        html += ' <span class="agent-node-badge">' + escapeHtml(row.scope === 'app' ? 'app' : 'config') + '</span>';
+        if (row.kind) {
+          html += ' <span class="agent-node-badge">' + escapeHtml(hookKindLabel(row.kind)) + '</span>';
+        }
+        html += '</button></li>';
+      });
+      html += '</ul>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderInsertableHookConfig(host, node) {
+    var html = '<div class="agent-node-identity">';
+    html += '<label>Nom du bloc</label>';
+    html += '<input type="text" data-node-name value="' + escapeHtml(node.name || 'Hook') + '" placeholder="Hook">';
+    html += '</div>';
+    html += insertableHookListHtml(node);
+    html += '<button type="button" class="btn-agent-ghost btn-agent-danger" id="btnDeleteNode" data-delete-selected-node="1" style="margin-top:12px;">Supprimer ce bloc</button>';
+    host.innerHTML = html;
+    var delNow = host.querySelector('[data-delete-selected-node]');
+    if (delNow) {
+      delNow.addEventListener('click', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        deleteSelectedNode();
+      });
+    }
+    bindHookedChoosePicker(host);
+    var nameInput = host.querySelector('[data-node-name]');
+    if (nameInput) {
+      nameInput.addEventListener('change', function() {
+        renameNode(node, nameInput.value);
+        render();
+      });
+    }
+  }
+
+  function innerInsertableChoicesHtml(node) {
+    var rows = [];
+    innerNodesOf(node.id).forEach(function(n) {
+      if (!n || n.brickId !== 'action' || isInsertableAction(n)) return;
+      listChoiceFields(n).forEach(function(field) {
+        rows.push({ node: n, field: field, owner: 'inner' });
+      });
+    });
+    var html = '<div style="margin:16px 0 12px;">';
+    html += '<h3 style="margin:0 0 6px;color:#e2e8f0;font-size:1.05rem;">Choix des actions du cadre</h3>';
+    html += '<p class="empty" style="margin:0 0 8px;">Même regroupement que Configuration : une valeur enregistrée, pas une liste relue au run.</p>';
+    if (!rows.length) {
+      html += '<p class="empty" style="margin:0;">Aucun champ Action en mode Choix dans ce cadre. '
+        + 'Sur une Action englobée : Choix, puis Afficher = le lieu voulu.</p>';
+      html += '</div>';
+      return html;
+    }
+    var places = { panel: [], configuration: [], modal: [], tab: [] };
+    rows.forEach(function(row) {
+      var p = (row.field && row.field.choice && row.field.choice.place) || 'panel';
+      if (!places[p]) p = 'panel';
+      places[p].push(row);
+    });
+    ['panel', 'configuration', 'modal', 'tab'].forEach(function(place) {
+      if (!places[place].length) return;
+      html += '<p class="empty" style="margin:10px 0 6px;color:#cbd5e1;">'
+        + (place === 'panel' ? 'Panneau droit'
+          : place === 'modal' ? 'Modal'
+          : place === 'tab' ? 'Onglet (type Action)'
+          : 'Onglet Configuration')
+        + '</p>';
+      places[place].forEach(function(row) {
+        html += actionChoiceEditorHtml(row.node, { compact: true, fieldKey: row.field && row.field.key });
+      });
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function insertableIdentityFieldsHtml(node) {
+    var ident = insertableIdentityOf(node);
+    var family = ident.parentFamily || 'action';
+    var famOpts = [['action', 'Action'], ['data', 'Entrées'], ['ia', 'IA'], ['output', 'Sortie']].map(function(pair) {
+      return '<option value="' + pair[0] + '"' + (family === pair[0] ? ' selected' : '') + '>'
+        + pair[1] + '</option>';
+    }).join('');
+    var html = '<div style="margin:0 0 16px;padding:12px;border:1px solid #1f2937;border-radius:10px;background:#0f172a;">';
+    html += '<h3 style="margin:0 0 6px;color:#e2e8f0;font-size:1.05rem;">Agent — bloc sous-agent</h3>';
+    html += '<p class="empty" style="margin:0 0 12px;">Identité du cadre et <strong style="color:#cbd5e1;">où</strong> il s’accroche chez le parent une fois publié.</p>';
+    html += '<label>Icône (emoji)</label>';
+    html += '<input type="text" data-insertable-icon maxlength="8" value="' + escapeHtml(ident.iconEmoji || '📦')
+      + '" placeholder="📦" style="max-width:120px;">';
+    html += '<label>Image du bloc (URL)</label>';
+    html += '<input type="url" data-insertable-logo value="' + escapeHtml(ident.logoUrl)
+      + '" placeholder="https://…">';
+    html += '<label>Famille palette</label>';
+    html += '<select data-insertable-parent style="max-width:280px;">' + famOpts + '</select>';
+    html += '<label>Où chez le parent (publication)</label>';
+    html += '<select data-insertable-surface style="max-width:360px;">'
+      + paletteHookSurfaceOptionsHtml(ident.hookSurface || 'palette') + '</select>';
+    html += '<p class="empty" style="margin:8px 0 0;">Quand ce cadre est publié ailleurs, il s’accroche à ce lieu. Les Choix déjà remplis ci-dessous sont lus au run.</p>';
+    html += '<label>Description</label>';
+    html += '<textarea data-inner-comment rows="2" maxlength="240" style="width:100%;margin:0 0 10px;" placeholder="Ce que fait ce sous-agent.">'
+      + escapeHtml(ident.description) + '</textarea>';
+    html += '</div>';
+    return html;
+  }
+
+  function insertableInnerControlsHtml(node) {
+    var local = isLocalInsertableNode(node);
+    var expanded = !!(node.config && node.config.innerExpanded);
+    var kind = innerKindOf(node);
+    var html = '';
+    html += '<p class="empty" style="margin:0 0 8px;">';
+    if (kind === 'through') {
+      html += 'Redimensionnez le cadre : les briques dont le centre est à l’intérieur sont englobées. Le flux traverse le cadre.';
+    } else if (kind === 'trigger') {
+      html += 'Chaîne indépendante : le déclencheur est à l’intérieur, pas d’entrée sur le canvas parent.';
+    } else if (local) {
+      html += 'Posez le cadre sur le flux et redimensionnez-le pour englober les briques traversées.';
+    } else {
+      html += 'Boîte noire. Le flux interne s’édite ici (onglet / agrandir) ou dans l’agent publié.';
+    }
+    html += '</p>';
+    if (local) {
+      html += insertableIdentityFieldsHtml(node);
+      html += innerInsertableChoicesHtml(node);
+    } else {
+      html += '<label>Commentaire</label>';
+      html += '<textarea data-inner-comment rows="2" style="width:100%;margin:0 0 10px;">'
+        + escapeHtml((node.config && node.config.innerComment) || '') + '</textarea>';
+      html += '<button type="button" class="btn-agent" data-inner-expand="1" style="margin:0 8px 8px 0;">'
+        + (expanded ? 'Replier dans le canvas' : 'Agrandir dans le canvas') + '</button>';
+      html += '<button type="button" class="btn-agent-ghost" data-inner-tab="1" style="margin:0 8px 8px 0;">Ouvrir l’onglet</button>';
+    }
+    if (local) {
+      html += '<div style="margin-top:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">';
+      html += '<button type="button" class="btn-agent" data-inner-extract="1">Sauver en sous-agent</button>';
+      html += '<button type="button" class="btn-agent" data-inner-publish="1">Publier comme sous-agent</button>';
+      html += '<p class="empty" data-insertable-publish-status style="margin:0;color:#64748b;"></p>';
+      html += '</div>';
+    }
+    return html;
+  }
+
   function insertableActionFieldsHtml(node) {
+    innerNodesOf(node && node.id).filter(isVizButtonTrigger).forEach(repairVizOpWriteMap);
     var tid = String((node.config && node.config.subTemplateId) || '');
     var fid = String((node.config && node.config.subFlowId) || '');
     var look = insertablePaletteLook(node);
     var html = '<div style="margin:0 0 12px;padding:10px;border:1px dashed #334155;border-radius:8px;background:#0f172a;">';
-    html += '<p class="empty" style="margin:0 0 8px;">Boîte noire. Le flux interne (Entrées flux, actions, Sortie) n’apparaît pas ici — ouvrez le sous-agent.</p>';
-    if (isInsertableHookNode(node) || subAgentWantsBlockTrigger(node)) {
-      html += blockHookPickerHtml(node);
+    var hungList = hookSurfacesOf(node);
+    if (isInsertableHookNode(node)) {
+      html += insertableHookListHtml(node);
+      html += '</div>';
+      return html;
     }
-    if (look && look.iconEmoji) {
+    var packedChoices = fid && state.subAgentById[fid];
+    if (packedChoices && !packedChoices._pending) {
+      var childChoices = collectPackedActionChoices(packedChoices, 'child');
+      if (childChoices.length) {
+        html += '<p class="empty" style="margin:0 0 8px;">Choix du sous-agent, regroupés par lieu (panneau / onglet / modal).</p>';
+        var places = { panel: [], configuration: [], modal: [], tab: [] };
+        childChoices.forEach(function(row) {
+          var saved = node.config.childChoices && node.config.childChoices[row.node.id];
+          var field = row.field;
+          var fieldKey = field && field.key;
+          var picked = saved && saved.fields && fieldKey ? saved.fields[fieldKey] : null;
+          if (!picked && saved && (!saved.fields || !fieldKey)) {
+            picked = saved.value != null ? saved : null;
+          }
+          if (picked && field) {
+            ensureFieldFill(field);
+            if (picked.value != null) field.choice.value = picked.value;
+            if (picked.label) field.choice.label = picked.label;
+            if (row.node.config) {
+              if (!row.node.config.values || typeof row.node.config.values !== 'object') {
+                row.node.config.values = {};
+              }
+              if (fieldKey && picked.value != null) row.node.config.values[fieldKey] = picked.value;
+            }
+          }
+          var p = (field && field.choice && field.choice.place) || 'panel';
+          if (!places[p]) p = 'panel';
+          places[p].push(row);
+        });
+        ['panel', 'configuration', 'modal', 'tab'].forEach(function(place) {
+          if (!places[place].length) return;
+          html += '<p class="empty" style="margin:10px 0 6px;color:#cbd5e1;">'
+            + (place === 'panel' ? 'Panneau droit'
+              : place === 'modal' ? 'Modal'
+              : place === 'tab' ? 'Onglet (type Action)'
+              : 'Onglet Configuration')
+            + '</p>';
+          places[place].forEach(function(row) {
+            html += actionChoiceEditorHtml(row.node, { compact: true, fieldKey: row.field && row.field.key });
+          });
+        });
+      }
+    }
+    html += insertableInnerControlsHtml(node);
+    if (subAgentWantsBlockTrigger(node)) {
+      if (hungList.length) {
+        html += '<p class="empty" style="margin:0 0 8px;">Paramétrage accroché : <strong style="color:#e2e8f0;">'
+          + hungList.map(function(s) { return escapeHtml(hookSurfaceLabel(s)); }).join('</strong> et <strong style="color:#e2e8f0;">')
+          + '</strong>.</p>';
+        hungList.forEach(function(s) {
+          if (s === 'menu') return;
+          html += '<button type="button" class="btn-agent" data-open-hook-surface="'
+            + escapeHtml(s) + '" style="margin:0 8px 10px 0;">Ouvrir '
+            + escapeHtml(hookSurfaceLabel(s)) + '</button>';
+        });
+      } else {
+        html += blockHookPickerHtml(node);
+      }
+    }
+    if (look && look.iconEmoji && !isLocalInsertableNode(node)) {
       html += '<p style="margin:0 0 8px;font-size:1.2rem;">' + escapeHtml(look.iconEmoji)
         + ' <strong style="color:#e2e8f0;">' + escapeHtml(node.name || 'Sous-action') + '</strong>'
         + (look.hookSurface && look.hookSurface !== 'palette'
@@ -7157,7 +14740,10 @@
       if (!packed || packed._pending) {
         html += '<p class="empty" id="subAgentPreviewStatus" style="margin:8px 0 0;">Chargement de la sortie flux…</p>';
         if (!packed) {
-          loadSubAgentPreview(fid).then(function() { renderConfig(); });
+          loadSubAgentPreview(fid).then(function() {
+            updateConfigTabs();
+            renderConfig();
+          });
         }
       } else {
         var picked = pickSubAgentExport(packed);
@@ -7176,8 +14762,6 @@
     } else if (tid) {
       html += '<p class="empty">Pas encore importé — création dans Agents IA.</p>';
       html += '<button type="button" class="btn-agent" id="btnImportSubAgent">Importer / créer l’agent</button>';
-    } else {
-      html += '<p class="empty">Aucun flux lié. Accrochez un agent à la palette, puis replacez ce bouton.</p>';
     }
     html += '<p id="subAgentStatus" class="empty" style="margin:8px 0 0;color:#64748b;"></p>';
     html += '</div>';
@@ -7188,10 +14772,9 @@
     var id = String(flowId || '').trim();
     if (!id) return Promise.resolve(null);
     var cached = state.subAgentById[id];
+    if (cached && cached._promise) return cached._promise;
     if (cached && !cached._pending) return Promise.resolve(cached);
-    if (cached && cached._pending) return Promise.resolve(null);
-    state.subAgentById[id] = { _pending: true };
-    return fetch(API + '/flows/' + encodeURIComponent(id), { headers: headers() })
+    var pending = fetch(API + '/flows/' + encodeURIComponent(id), { headers: headers() })
       .then(parseJson)
       .then(function(data) {
         var flow = (data && data.flow) || { _id: id, exports: {} };
@@ -7203,34 +14786,456 @@
         state.subAgentById[id] = { _id: id, exports: {} };
         return state.subAgentById[id];
       });
+    state.subAgentById[id] = { _pending: true, _promise: pending };
+    return pending;
   }
 
-  function hookCatalogOptions() {
+  function normalizeClientHook(row, extra) {
+    if (!row) return null;
+    var surface = String(row.surface || row.value || row.key || '').trim();
+    if (!surface) return null;
+    extra = extra || {};
+    return {
+      surface: surface,
+      label: String(row.label || row.name || surface).trim() || surface,
+      kind: String(row.kind || hookKindOf(surface, row) || '').trim(),
+      scope: String(row.scope || hookScopeOf(surface, row) || '').trim() || 'app',
+      description: String(row.description || '').trim(),
+      owner: String(extra.owner || row.owner || 'self').trim() || 'self',
+      flowId: String(extra.flowId || row.flowId || '').trim(),
+      flowName: String(extra.flowName || row.flowName || '').trim()
+    };
+  }
+
+  function collectOwnHooks() {
+    var seen = {};
+    var out = [];
+    function put(row, extra) {
+      var hook = normalizeClientHook(row, extra);
+      if (!hook || seen[hook.surface]) return;
+      seen[hook.surface] = true;
+      out.push(hook);
+    }
+    (state.hooks || []).forEach(function(row) { put(row, { owner: 'self', flowId: state.flowId, flowName: state.name }); });
+    state.nodes.forEach(function(n) {
+      if (!n || n.brickId !== 'visualization' || !n.config) return;
+      var surface = String(n.config.executionSurface || n.config.surface || '').trim();
+      if (!surface) return;
+      put({
+        surface: surface,
+        label: n.config.label || n.name || surface,
+        kind: n.config.hookKind || n.config.vizWidget
+      }, { owner: 'self', flowId: state.flowId, flowName: state.name });
+    });
+    if (!out.length) {
+      [
+        { surface: 'configuration', label: 'Onglet Configuration', kind: 'page', scope: 'editor' },
+        { surface: 'tab', label: 'Onglet (éditeur)', kind: 'page', scope: 'editor' },
+        { surface: 'modal', label: 'Modal (run)', kind: 'page', scope: 'editor' },
+        { surface: 'panel', label: 'Panneau droit', kind: 'list', scope: 'editor' },
+        { surface: 'app', label: 'App (page vierge)', kind: 'page', scope: 'app' }
+      ].forEach(function(row) { put(row, { owner: 'self' }); });
+    }
+    state.hooks = out;
+    return out;
+  }
+
+  function childFlowsFromCanvas() {
+    var seen = {};
+    var out = [];
+    state.nodes.forEach(function(n) {
+      var id = String((n && n.config && n.config.subFlowId) || '').trim();
+      if (!id || seen[id]) return;
+      var packed = state.subAgentById && state.subAgentById[id];
+      if (!packed || packed._pending) return;
+      seen[id] = true;
+      out.push(packed);
+    });
+    return out;
+  }
+
+  function hooksOfPackedFlow(flow, owner) {
+    if (!flow) return [];
+    var raw = Array.isArray(flow.hooks) && flow.hooks.length
+      ? flow.hooks
+      : (flow.app && Array.isArray(flow.app.hooks) ? flow.app.hooks : []);
+    var name = String(flow.name || '').trim();
+    var id = String(flow._id || '').trim();
+    if (raw.length) {
+      return raw.map(function(row) {
+        return normalizeClientHook(row, { owner: owner, flowId: id, flowName: name });
+      }).filter(Boolean);
+    }
+    var nodes = flow.canvas && Array.isArray(flow.canvas.nodes) ? flow.canvas.nodes : [];
+    return nodes.filter(function(n) {
+      return n && n.brickId === 'visualization' && n.config && (n.config.surface || n.config.executionSurface);
+    }).map(function(n) {
+      return normalizeClientHook({
+        surface: n.config.executionSurface || n.config.surface,
+        label: n.config.label || n.name,
+        kind: n.config.hookKind
+      }, { owner: owner, flowId: id, flowName: name });
+    }).filter(Boolean);
+  }
+
+  function visibleHooksFromState() {
+    var seen = {};
+    var out = [];
+    function add(row) {
+      if (!row || !row.surface) return;
+      var key = [row.owner || 'self', row.flowId || '', row.surface].join(':');
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(row);
+    }
+    collectOwnHooks().forEach(add);
+    childFlowsFromCanvas().forEach(function(child) {
+      hooksOfPackedFlow(child, 'child').forEach(add);
+    });
+    return out;
+  }
+
+  function hookOwnerLabel(hook) {
+    if (!hook) return 'cet agent';
+    if (hook.owner === 'parent') return 'parent' + (hook.flowName ? ' · ' + hook.flowName : '');
+    if (hook.owner === 'child') return 'enfant' + (hook.flowName ? ' · ' + hook.flowName : '');
+    return 'cet agent';
+  }
+
+  function isConfigSurface(surface) {
+    var s = String(surface || '').trim().toLowerCase();
+    return s === 'configuration' || s === 'config';
+  }
+
+  function isListHangSurface(surface) {
+    var s = String(surface || '').trim();
+    return s === 'panel' || s === 'config' || s === 'menu';
+  }
+
+  function hookKindOf(surface, config) {
+    var s = String(surface || '').trim();
+    var widget = String((config && (config.vizWidget || config.hookKind)) || '').trim();
+    if ((widget === 'checkbox' || widget === 'list') && (!s || isListHangSurface(s))) {
+      return widget;
+    }
+    if (s === 'configuration') return 'page';
+    if (isListHangSurface(s)) return 'list';
+    if (s === 'tab' || s === 'modal' || s === 'app') return 'page';
+    if (s === 'palette') return 'button';
+    if (s) return 'page';
+    return '';
+  }
+
+  function hookScopeOf(surface, row) {
+    var explicit = String((row && row.scope) || '').trim().toLowerCase();
+    if (explicit === 'editor' || explicit === 'app') return explicit;
+    var s = String(surface || '').trim();
+    if (s === 'panel' || s === 'config' || s === 'configuration' || s === 'tab' || s === 'menu' || s === 'modal' || s === 'palette') return 'editor';
+    return 'app';
+  }
+
+  function hookKindLabel(kind) {
+    if (kind === 'list') return 'Liste de choix';
+    if (kind === 'checkbox') return 'Cases à cocher';
+    if (kind === 'page') return 'Page (champs, IA, boutons)';
+    if (kind === 'button') return 'Bouton palette';
+    return '';
+  }
+
+  function zoneHookLabel(zone) {
+    var k = String(zone || '').trim();
+    if (k === 'nav') return 'App · nav';
+    if (k === 'data') return 'App · data';
+    if (k === 'aside') return 'App · aside';
+    if (k === 'tabs') return 'App · onglets';
+    return k ? ('App · ' + k) : '';
+  }
+
+  function sanitizeZoneHookName(raw) {
+    return String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  }
+
+  function projectAppZoneHooks() {
+    var reserved = { panel: 1, config: 1, configuration: 1, tab: 1, modal: 1, palette: 1, app: 1 };
+    var seen = {};
+    var out = [];
+    function push(name) {
+      var k = sanitizeZoneHookName(name);
+      if (!k || reserved[k] || seen[k]) return;
+      seen[k] = true;
+      out.push({
+        surface: k,
+        label: zoneHookLabel(k),
+        kind: 'page',
+        scope: 'app',
+        description: 'Zone « ' + k + ' » posée dans le projet. Y accrocher le contenu de la page app.'
+      });
+    }
+    ((state.vizDesign && state.vizDesign.zones) || []).forEach(push);
+    ((state.app && state.app.pages) || []).forEach(function(page) {
+      var zones = page && (page.zones || page.hooks);
+      if (Array.isArray(zones)) zones.forEach(push);
+      var slots = page && page.slots;
+      if (Array.isArray(slots)) {
+        slots.forEach(function(s) {
+          if (s && s.zone) push(s.zone);
+        });
+      }
+    });
+    pageVizCreatedHooks().forEach(function(row) { if (row && row.surface) push(row.surface); });
+    return out;
+  }
+
+  function isPageVizNode(node) {
+    if (!node || node.brickId !== 'visualization') return false;
+    if (isConfiguratorViz(node)) return false;
+    var tid = String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    if (tid === 'collection-card' || tid === 'collection-items' || tid === 'collection-tabs' || tid === 'collection-form') return false;
+    var surface = String((node.config && node.config.surface) || '').trim();
+    if (surface && surface !== 'app') return false;
+    return !getIncomingNodes(node.id).some(function(n) { return n && n.brickId === 'visualization'; });
+  }
+
+  function pageHooksOfNode(node) {
+    var tid = String((node && node.config && (node.config.visualizationId || node.config.productionTemplateId)) || 'page-layout').trim();
+    var prod = findProductionTemplate(tid);
+    if (prod && Array.isArray(prod.hooks) && prod.hooks.length) return prod.hooks.slice();
+    return ['data'];
+  }
+
+  function pageVizCreatedHooks() {
+    var seen = {};
+    var out = [];
+    (state.nodes || []).forEach(function(n) {
+      if (!isPageVizNode(n)) return;
+      pageHooksOfNode(n).forEach(function(h) {
+        var k = sanitizeZoneHookName(h);
+        if (!k || seen[k]) return;
+        seen[k] = true;
+        out.push({
+          surface: k,
+          label: k === 'data' ? 'Hook data (page)' : ('Hook ' + k + ' (page)'),
+          kind: 'page',
+          scope: 'app',
+          description: 'Trou créé par la page visualisation.'
+        });
+      });
+    });
+    return out;
+  }
+
+  function isCollectionVizTemplate(tid) {
+    var id = String(tid || '').trim();
+    return id === 'collection-card' || id === 'collection-items' || id === 'collection-tabs' || id === 'collection-form';
+  }
+
+  function createdAppHooksExcept(node) {
+    var exceptId = node && node.id;
+    var seen = { app: true };
+    var out = [];
+    function put(surface, label, description) {
+      var k = sanitizeZoneHookName(surface);
+      if (!k || seen[k]) return;
+      seen[k] = true;
+      out.push({
+        surface: k,
+        label: label || (k === 'data' ? 'Hook data' : ('Hook ' + k)),
+        kind: 'page',
+        scope: 'app',
+        description: description || ''
+      });
+    }
+    (state.nodes || []).forEach(function(n) {
+      if (!n || n.id === exceptId || n.brickId !== 'visualization') return;
+      if (isPageVizNode(n)) {
+        pageHooksOfNode(n).forEach(function(h) { put(h); });
+      }
+      var hung = String((n.config && n.config.surface) || '').trim();
+      if (hung && hung !== 'app') put(hung, (n.config && n.config.label) || n.name);
+    });
+    projectAppZoneHooks().forEach(function(z) {
+      if (z && z.surface) put(z.surface, z.label, z.description);
+    });
+    return out;
+  }
+
+  function defaultVizSurface(node) {
+    var others = createdAppHooksExcept(node);
+    if (others.length === 1) return others[0].surface;
+    if (others.length > 1) return '';
+    return 'app';
+  }
+
+  function ensureDefaultVizHook(node) {
+    if (!node || !node.config || isConfiguratorViz(node)) return;
+    if (String(node.config.surface || '').trim()) return;
+    node.config.surface = defaultVizSurface(node);
+    if (node.config.surface) node.config.hookKind = hookKindOf(node.config.surface, node.config);
+  }
+
+  function hostFlowHasApp() {
+    var app = state.app || {};
+    if (app.publish === 'on' || app.publish === true || app.publish === 'always') return true;
+    return Array.isArray(app.pages) && app.pages.length > 0;
+  }
+
+  function hostFlowQuoiOptions() {
+    var rows = [];
+    var seen = {};
+    function put(row) {
+      if (!row) return;
+      var key = String(row.surface || '').trim();
+      if (!key || seen[key]) return;
+      seen[key] = true;
+      rows.push({
+        surface: key,
+        label: String(row.label || key),
+        description: String(row.description || ''),
+        kind: String(row.kind || ''),
+        scope: 'flow'
+      });
+    }
+    if (hostFlowHasApp()) {
+      put({
+        surface: 'app',
+        label: 'App de ce flux',
+        kind: 'page',
+        description: 'Page user de cet agent.'
+      });
+    }
+    projectAppZoneHooks().forEach(function(z) {
+      put({
+        surface: z.surface,
+        label: z.label,
+        kind: 'page',
+        description: 'Zone posée dans ce flux.'
+      });
+    });
+    state.nodes.forEach(function(n) {
+      if (!n || n.brickId !== 'data') return;
+      if (typeof isInsertableAction === 'function' && isInsertableAction(n)) return;
+      var slug = String(n.slug || '').trim();
+      if (!slug || slug === 'quoi_afficher' || slug === 'liste_hooks' || slug === 'flux_parent') return;
+      if (isHookCollectionNode(n)) return;
+      put({
+        surface: slug,
+        label: n.name || slug,
+        kind: 'list',
+        description: 'Données de ce flux.'
+      });
+    });
+    return rows;
+  }
+
+  function quoiSelectOptionsHtml(rows, selected) {
+    var current = String(selected || '').trim();
+    var html = '<option value="">— Choisir —</option>';
+    (rows || []).forEach(function(row) {
+      html += '<option value="' + escapeHtml(row.surface) + '"' + (row.surface === current ? ' selected' : '') + '>'
+        + escapeHtml(row.label)
+        + '</option>';
+    });
+    if (current && !(rows || []).some(function(row) { return row.surface === current; })) {
+      html += '<option value="' + escapeHtml(current) + '" selected>' + escapeHtml(current) + '</option>';
+    }
+    return html;
+  }
+
+  function hookCatalogOptions(scope) {
     var byKey = {};
-    (state.hookCatalog || []).forEach(function(row) {
-      var surface = String((row && (row.surface || row.value)) || '').trim();
+    function put(row) {
+      if (!row) return;
+      var surface = String(row.surface || row.value || '').trim();
       if (!surface || surface === 'palette') return;
-      byKey[surface] = {
+      var next = {
         surface: surface,
         label: String(row.label || row.name || surface),
-        description: String(row.description || '')
+        description: String(row.description || ''),
+        kind: String(row.kind || hookKindOf(surface) || ''),
+        scope: hookScopeOf(surface, row)
       };
-    });
-    return Object.keys(byKey).map(function(k) { return byKey[k]; });
+      byKey[surface] = next;
+    }
+    (state.hookCatalog || []).forEach(put);
+    if (!Object.keys(byKey).length) {
+      [
+        { surface: 'panel', label: 'Panneau droit', kind: 'list', scope: 'editor', description: 'Panneau de config du bloc : liste de choix ou cases à cocher.' },
+        { surface: 'configuration', label: 'Onglet Configuration', kind: 'page', scope: 'editor', description: 'Champs Action + Validation. À l’exécution on lit les valeurs déjà choisies.' },
+        { surface: 'config', label: 'Onglet Configuration (liste)', kind: 'list', scope: 'editor', description: 'Liste de choix dans l’onglet Configuration (héritage).' },
+        { surface: 'tab', label: 'Onglet (éditeur)', kind: 'page', scope: 'editor', description: 'Page : champs, types, requêtes IA, boutons.' },
+        { surface: 'menu', label: 'Barre de menu', kind: 'list', scope: 'editor', description: 'Paramétrage dans la barre d’actions de l’éditeur.' },
+        { surface: 'modal', label: 'Modal (run)', kind: 'page', scope: 'editor', description: 'Page dans la fenêtre de run.' },
+        { surface: 'app', label: 'App (page layout)', kind: 'page', scope: 'app', description: 'Page user. Défaut si aucun autre hook n’existe.' }
+      ].forEach(put);
+    }
+    if (!byKey.app) {
+      put({
+        surface: 'app',
+        label: 'App',
+        kind: 'page',
+        scope: 'app',
+        description: 'Page user. Défaut si aucun autre hook n’existe.'
+      });
+    }
+    projectAppZoneHooks().forEach(put);
+    pageVizCreatedHooks().forEach(put);
+    var list = Object.keys(byKey).map(function(k) { return byKey[k]; });
+    var want = String(scope || '').trim();
+    if (want === 'editor' || want === 'app') {
+      list = list.filter(function(row) { return row.scope === want; });
+    }
+    return list;
   }
 
-  function visualizationSurfaceOptions() {
+  function hookSelectOptionsHtml(rows, selected) {
+    var current = String(selected || '').trim();
+    var editor = (rows || []).filter(function(r) { return r.scope === 'editor'; });
+    var app = (rows || []).filter(function(r) { return r.scope === 'app'; });
+    var html = '<option value="">— Choisir —</option>';
+    function opts(list) {
+      list.forEach(function(row) {
+        html += '<option value="' + escapeHtml(row.surface) + '"' + (row.surface === current ? ' selected' : '')
+          + (row.description ? ' title="' + escapeHtml(row.description) + '"' : '') + '>'
+          + escapeHtml(row.label)
+          + (row.kind && row.kind !== 'list' ? ' — ' + escapeHtml(hookKindLabel(row.kind)) : '')
+          + '</option>';
+      });
+    }
+    if (editor.length && app.length) {
+      html += '<optgroup label="Configuration (éditeur)">';
+      opts(editor);
+      html += '</optgroup><optgroup label="Application">';
+      opts(app);
+      html += '</optgroup>';
+    } else {
+      opts(editor.length ? editor : app);
+    }
+    if (current && !(rows || []).some(function(row) { return row.surface === current; })) {
+      html += '<option value="' + escapeHtml(current) + '" selected>'
+        + escapeHtml(hookSurfaceLabel(current)) + '</option>';
+    }
+    return html;
+  }
+
+  function visualizationSurfaceOptions(node) {
+    if (node && isConfiguratorViz(node)) return hookCatalogOptions('editor');
+    if (node && node.brickId === 'visualization' && vizRoleOf(node) === 'apply') {
+      return hookCatalogOptions('app');
+    }
     return hookCatalogOptions();
   }
 
   function vizRoleOf(node) {
     if (!node) return 'apply';
+    if (nodeLane(node) === 'parametre') return 'choose';
     var ups = getUpstreamNodes(node.id);
     var triggers = ups.filter(isTriggerNode);
     var hasRun = triggers.some(function(t) { return triggerModeOf(t) !== 'block'; });
     if (hasRun) return 'apply';
     var hasBlock = triggers.some(function(t) { return triggerModeOf(t) === 'block'; });
     if (hasBlock) return 'choose';
+    var explicit = String((node.config && node.config.vizRole) || '').trim();
+    if (explicit === 'choose' || explicit === 'apply') return explicit;
     return 'apply';
   }
 
@@ -7239,17 +15244,108 @@
     node.config.vizRole = vizRoleOf(node);
   }
 
+  function isConfiguratorViz(node) {
+    if (!node || node.brickId !== 'visualization') return false;
+    var role = String((node.config && node.config.vizRole) || '').trim();
+    if (role === 'choose') return true;
+    if (role === 'apply') return false;
+    return vizRoleOf(node) === 'choose';
+  }
+
+  function isHookAgentCanvas() {
+    if (String(state.templateId || '').toLowerCase() === 'agent-hook') return true;
+    return state.nodes.some(function(n) {
+      if (!n || n.brickId !== 'data' || !n.config) return false;
+      var ns = String(n.config.collectionNamespace || n.config.presetId || '').toLowerCase();
+      return ns === 'hook' || ns === 'atelier-hook';
+    });
+  }
+
+  function canvasChooseViz() {
+    var chooses = state.nodes.filter(function(n) { return isConfiguratorViz(n); });
+    return chooses.filter(function(n) { return String(n.slug || '') === 'choix_hook'; })[0]
+      || chooses.filter(function(n) {
+        var s = String((n.config && n.config.surface) || '').trim();
+        return !s || hookScopeOf(s, n.config) === 'app';
+      })[0]
+      || chooses[0]
+      || null;
+  }
+
+  function migrateHookExecutionCanvas() {
+    if (!isHookAgentCanvas()) return;
+    state.nodes.forEach(function(n) {
+      if (!n || n.brickId !== 'data' || !n.config) return;
+      var ns = String(n.config.collectionNamespace || n.config.presetId || '').toLowerCase();
+      if (ns !== 'hook' && ns !== 'atelier-hook') return;
+      if (!n.config.hookScope) n.config.hookScope = 'app';
+      if (String(n.config.modelName || '').toLowerCase() === 'hook') n.config.modelName = 'Hook app';
+    });
+    var choose = canvasChooseViz();
+    var apply = state.nodes.filter(function(n) {
+      return n && n.brickId === 'visualization' && nodeLane(n) === 'execution' && !isConfiguratorViz(n);
+    })[0] || null;
+    if (choose && apply && nodeTargetsId(choose, apply.id)) {
+      choose.nextIds = (choose.nextIds || []).filter(function(id) { return id !== apply.id; });
+      syncNextAliases(choose);
+    }
+    var dropSlugs = {
+      declencher_config: 1, quoi_afficher: 1, param_onglet: 1, param_menu: 1,
+      viz_onglet: 1, viz_menu: 1, declencher_import: 1, liste_hooks_param: 1,
+      choix_parametre: 1, sortie_parametre: 1
+    };
+    var drop = {};
+    state.nodes.forEach(function(n) {
+      var slug = String((n && n.slug) || '').toLowerCase();
+      if (dropSlugs[slug]) drop[n.id] = true;
+    });
+    if (Object.keys(drop).length) {
+      state.nodes = state.nodes.filter(function(n) { return n && !drop[n.id]; });
+      state.nodes.forEach(function(n) {
+        n.nextIds = (n.nextIds || []).filter(function(id) { return !drop[id]; });
+        n.nextFalseIds = (n.nextFalseIds || []).filter(function(id) { return !drop[id]; });
+        if (n.nextPortIds && typeof n.nextPortIds === 'object') {
+          Object.keys(n.nextPortIds).forEach(function(port) {
+            var list = n.nextPortIds[port];
+            if (Array.isArray(list)) n.nextPortIds[port] = list.filter(function(id) { return !drop[id]; });
+          });
+        }
+        syncNextAliases(n);
+      });
+    }
+    state.nodes.forEach(function(n) {
+      if (!n) return;
+      if (n.lane === 'parametre' || n.lane === 'configurator') n.lane = 'execution';
+      if (n.brickId === 'trigger' && String(n.slug || '') === 'declencher_editeur') {
+        if (!n.config || typeof n.config !== 'object') n.config = {};
+        n.config.blockOnImport = false;
+      }
+      syncNextAliases(n);
+    });
+  }
+
   function visualizationNodeSummary(node) {
     var config = (node && node.config) || node || {};
-    var t = String(config.vizType || 'select');
-    if (t === 'page') return 'page (complexe)';
-    var role = node && node.id ? vizRoleOf(node) : String(config.vizRole || 'apply');
-    var field = String(config.valueField || '').trim();
-    var picked = String(config.surface || '').trim();
-    if (role === 'apply') return field ? ('ajouter · ' + field) : 'ajouter · champ manquant';
-    if (!field) return 'liste · attacher un champ';
-    if (!picked) return 'liste · ' + field + ' · non choisi';
-    return 'liste · ' + picked;
+    var tid = String(config.visualizationId || config.productionTemplateId || '').trim();
+    if (!tid) {
+      var project = String(config.project || 'projet').trim() || 'projet';
+      if (config.vizMode === 'agent') return 'agent · ' + project;
+      var display = String(config.displayType || '').trim();
+      return display ? (project + ' · ' + display) : project;
+    }
+    var surface = String(config.surface || config.executionSurface || '').trim();
+    var hook = hookSurfaceLabel(surface || (tid ? 'app' : ''));
+    if (tid === 'page-layout' || (!tid && isPageVizNode(node))) {
+      return 'page · ' + (hook || 'app');
+    }
+    if (tid === 'collection-card') return 'cards · ' + (hook || 'app');
+    if (tid === 'collection-tabs') return 'onglets · ' + (hook || 'app');
+    if (tid === 'collection-items') return 'items · ' + (hook || 'app');
+    if (tid === 'collection-form') return 'formulaire · ' + (hook || 'app');
+    if (!tid && !surface) return 'hook + template';
+    if (!tid) return hook + ' · template à choisir';
+    if (!surface) return 'où — à choisir';
+    return hook;
   }
 
   function vizCanAttachFrom(n) {
@@ -7282,26 +15378,25 @@
   }
 
   function vizContextFields(node) {
+    if (!node) return [];
     var byKey = {};
-    vizDirectSources(node).forEach(function(n) {
+    var wired = {};
+    getUpstreamNodes(node.id).forEach(function(n) {
+      if (!n || (n.brickId !== 'data' && n.brickId !== 'ia')) return;
+      wired[ensureNodeSlug(n)] = true;
+    });
+    collectContextFieldsForNode(node.id).forEach(function(f) {
+      if (!f || !f.key || f.own) return;
+      if (f.source === 'Système') return;
+      if (f.slug && !wired[f.slug]) return;
+      if (!f.slug) return;
+      byKey[f.key] = f;
+    });
+    vizWiredFluxNodes(node).concat(vizDirectSources(node)).forEach(function(n) {
       var slug = ensureNodeSlug(n);
       var sourceName = n.name || slug || n.brickId;
-      var locals = [];
-      if (n.brickId === 'data') {
-        var model = (n.config && n.config.modelFields) || [];
-        if (model.length) {
-          model.forEach(function(f) {
-            var key = f && (f.key || f.name);
-            if (key) locals.push({ key: key, label: f.label || key });
-          });
-        } else if (isHookCollectionNode(n) || String((n.config && n.config.presetId) || '') === 'hook') {
-          locals = [
-            { key: 'surface', label: 'Surface' },
-            { key: 'label', label: 'Libellé' },
-            { key: 'description', label: 'Description' }
-          ];
-        }
-      } else if (n.brickId === 'visualization') {
+      var locals = introspectNodeFields(n);
+      if (n.brickId === 'visualization' && !locals.length) {
         locals = [
           { key: 'surface', label: 'Valeur choisie' },
           { key: 'label', label: 'Libellé' }
@@ -7315,11 +15410,18 @@
           label: f.label || f.key,
           source: sourceName,
           slug: slug,
+          type: f.type || '',
           own: false
         };
       });
     });
-    return Object.keys(byKey).map(function(k) { return byKey[k]; });
+    return Object.keys(byKey).map(function(k) { return byKey[k]; })
+      .sort(function(a, b) {
+        var as = a.source || '';
+        var bs = b.source || '';
+        if (as !== bs) return as.localeCompare(bs, 'fr');
+        return String(a.label || a.key).localeCompare(String(b.label || b.key), 'fr');
+      });
   }
 
   function vizPathSlug(path) {
@@ -7396,85 +15498,2367 @@
     }
   }
 
+  function vizDisplayTypes() {
+    return [
+      { id: 'enum', label: 'Liste de choix' },
+      { id: 'checkbox', label: 'Cases à cocher' },
+      { id: 'boolean', label: 'Oui / Non' },
+      { id: 'text', label: 'Texte' },
+      { id: 'textarea', label: 'Zone de texte' },
+      { id: 'number', label: 'Nombre' },
+      { id: 'date', label: 'Date' },
+      { id: 'color', label: 'Couleur' }
+    ];
+  }
+
+  function vizNormalizeDisplayType(raw) {
+    var t = String(raw || 'text').trim().toLowerCase();
+    if (t === 'list' || t === 'select') return 'enum';
+    if (t === 'checks' || t === 'checkboxes') return 'checkbox';
+    if (t === 'bool') return 'boolean';
+    if (vizDisplayTypes().some(function(x) { return x.id === t; })) return t;
+    return 'text';
+  }
+
+  function ensureVizFields(node) {
+    if (!node) return [];
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    if (!Array.isArray(node.config.fields)) node.config.fields = [];
+    if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
+    if (!node.config._vizFieldsReady) {
+      migrateLegacyVizField(node);
+      node.config._vizFieldsReady = true;
+    }
+    return node.config.fields;
+  }
+
+  function migrateLegacyVizField(node) {
+    if (!node || !node.config) return;
+    if ((node.config.fields || []).length) return;
+    var valueField = String(node.config.valueField || '').trim();
+    if (!valueField) return;
+    var widget = String(node.config.vizWidget || node.config.hookKind || '').trim();
+    node.config.fields.push({
+      key: vizPathLocal(valueField) || 'choix',
+      label: 'Choix',
+      type: widget === 'checkbox' ? 'checkbox' : 'enum',
+      source: valueField,
+      labelSource: String(node.config.labelField || '').trim()
+    });
+  }
+
+  function vizFieldByKey(node, key) {
+    var want = String(key || '').trim();
+    return (ensureVizFields(node) || []).find(function(f) { return f && f.key === want; }) || null;
+  }
+
+  function ensureVizObjects(node) {
+    ensureVizFields(node);
+    if (!Array.isArray(node.config.objects)) node.config.objects = [];
+    (node.config.objects || []).forEach(function(o) {
+      if (!o || !o.id) return;
+      o.fieldKeys = (node.config.fields || []).filter(function(f) {
+        return f && String(f.objectId || '') === o.id;
+      }).map(function(f) { return f.key; });
+    });
+    return node.config.objects;
+  }
+
+  function vizObjectById(node, id) {
+    var want = String(id || '').trim();
+    return (ensureVizObjects(node) || []).find(function(o) { return o && o.id === want; }) || null;
+  }
+
+  function vizResolvedSurface(node, field) {
+    var fieldSurf = String((field && field.surface) || '').trim();
+    if (fieldSurf) return fieldSurf;
+    var obj = field && field.objectId ? vizObjectById(node, field.objectId) : null;
+    var objSurf = String((obj && obj.surface) || '').trim();
+    if (objSurf) return objSurf;
+    return String((node && node.config && node.config.surface) || '').trim();
+  }
+
+  function vizSurfacesOf(node) {
+    if (!node || !node.config) return [];
+    var seen = {};
+    function add(s) {
+      var v = String(s || '').trim();
+      if (v && v !== 'palette') seen[v] = true;
+    }
+    add(node.config.surface);
+    (node.config.objects || []).forEach(function(o) { add(o && o.surface); });
+    (node.config.fields || []).forEach(function(f) { add(vizResolvedSurface(node, f)); });
+    return Object.keys(seen);
+  }
+
+  function vizFieldsOnSurface(node, surface) {
+    ensureVizFields(node);
+    var want = String(surface || '').trim();
+    if (!want) return node.config.fields || [];
+    return (node.config.fields || []).filter(function(f) {
+      return f && vizResolvedSurface(node, f) === want;
+    });
+  }
+
+  function vizOuSelectHtml(node, selected, dataKey, inheritLabel) {
+    var hooks = visualizationSurfaceOptions(node);
+    var current = String(selected || '').trim();
+    var html = '<select data-key="' + escapeHtml(dataKey) + '">';
+    html += '<option value="">' + escapeHtml(inheritLabel != null ? inheritLabel : '— Choisir —') + '</option>';
+    var editor = (hooks || []).filter(function(r) { return r.scope === 'editor'; });
+    var app = (hooks || []).filter(function(r) { return r.scope === 'app'; });
+    function opts(list) {
+      (list || []).forEach(function(row) {
+        html += '<option value="' + escapeHtml(row.surface) + '"' + (row.surface === current ? ' selected' : '')
+          + (row.description ? ' title="' + escapeHtml(row.description) + '"' : '') + '>'
+          + escapeHtml(row.label) + '</option>';
+      });
+    }
+    if (editor.length && app.length) {
+      html += '<optgroup label="Configuration (éditeur)">';
+      opts(editor);
+      html += '</optgroup><optgroup label="Application">';
+      opts(app);
+      html += '</optgroup>';
+    } else {
+      opts(editor.length ? editor : app);
+    }
+    html += '</select>';
+    return html;
+  }
+
+  function vizOuBlockHtml(node) {
+    var surface = String((node.config && node.config.surface) || '').trim();
+    var html = '<div class="form-group agent-viz-ou"><label>Hook</label>';
+    html += vizOuSelectHtml(node, surface, 'surface');
+    html += '</div>';
+    html += '<p class="empty" style="margin:-4px 0 12px;">Où accrocher. <strong style="color:#e2e8f0;">app</strong> par défaut s’il n’existe pas encore d’autre hook.</p>';
+    var surfaces = vizSurfacesOf(node);
+    if (surfaces.indexOf('tab') !== -1) {
+      html += '<button type="button" class="btn-agent" data-open-hook-surface="tab" style="margin:0 0 10px;">Ouvrir l’onglet</button>';
+    }
+    if (surfaces.indexOf('config') !== -1 || surfaces.indexOf('configuration') !== -1) {
+      html += '<button type="button" class="btn-agent-ghost" data-open-hook-surface="configuration" style="margin:0 0 10px;">Ouvrir Configuration</button>';
+    }
+    return html;
+  }
+
+  function vizSuggestFieldType(ctx) {
+    var local = String((ctx && ctx.localKey) || '').toLowerCase();
+    var t = String((ctx && ctx.type) || '').toLowerCase();
+    if (t === 'list' || t === 'select') t = 'enum';
+    if (t === 'checks' || t === 'checkboxes') t = 'checkbox';
+    if (t === 'bool') t = 'boolean';
+    if (vizDisplayTypes().some(function(x) { return x.id === t; })) return t;
+    if (local === 'surface' || local === 'value' || local === 'id') return 'enum';
+    if (local === 'ok' || local === 'enabled' || local === 'active' || local === 'checked') return 'boolean';
+    return 'text';
+  }
+
+  function vizAddableFields(node) {
+    ensureVizFields(node);
+    var have = {};
+    (node.config.fields || []).forEach(function(f) {
+      if (!f) return;
+      if (f.source) have[String(f.source)] = true;
+      if (f.key) have[String(f.key)] = true;
+    });
+    return vizContextFields(node).filter(function(f) {
+      return f && f.key && !have[f.key];
+    });
+  }
+
+  function addVizDisplayField(node, fromKey, label) {
+    ensureVizFields(node);
+    var ctx = vizContextFields(node).find(function(f) { return f && f.key === fromKey; }) || null;
+    var base = ctx ? (ctx.localKey || ctx.key) : (label || fromKey || 'champ');
+    var key = slugZoneKey(base);
+    if (!key) return '';
+    var n = 2;
+    var unique = key;
+    while (vizFieldByKey(node, unique)) {
+      unique = key + '_' + n;
+      n += 1;
+    }
+    var type = vizSuggestFieldType(ctx);
+    var field = {
+      key: unique,
+      label: String((ctx && ctx.label) || label || unique),
+      type: type,
+      surface: '',
+      objectId: ''
+    };
+    if (ctx && ctx.key) {
+      field.source = ctx.key;
+      if (type === 'enum' || type === 'checkbox') {
+        var labelHit = vizContextFields(node).find(function(f) {
+          return f && f.slug === ctx.slug && f.localKey === 'label';
+        });
+        if (labelHit) field.labelSource = labelHit.key;
+      }
+    }
+    node.config.fields.push(field);
+    if (node.config.values[unique] == null) node.config.values[unique] = type === 'checkbox' ? [] : '';
+    if (!String(node.config.valueField || '').trim() && field.source) {
+      node.config.valueField = field.source;
+      if (field.labelSource) node.config.labelField = field.labelSource;
+      node.config.vizWidget = type === 'checkbox' ? 'checkbox' : (type === 'enum' ? 'list' : node.config.vizWidget);
+    }
+    return unique;
+  }
+
+  function vizNewObjectId(node, base) {
+    var id = slugZoneKey(base || 'objet') || 'objet';
+    var unique = id;
+    var n = 2;
+    while (vizObjectById(node, unique)) {
+      unique = id + '_' + n;
+      n += 1;
+    }
+    return unique;
+  }
+
+  function addVizBlankObject(node, label) {
+    ensureVizObjects(node);
+    var name = String(label || 'Objet').trim() || 'Objet';
+    var obj = {
+      id: vizNewObjectId(node, name),
+      label: name,
+      slug: '',
+      source: 'libre',
+      surface: '',
+      fieldKeys: []
+    };
+    node.config.objects.push(obj);
+    return obj.id;
+  }
+
+  function vizAttachFieldToObject(node, fieldKey, objectId) {
+    var field = vizFieldByKey(node, fieldKey);
+    var obj = vizObjectById(node, objectId);
+    if (!field || !obj) return;
+    field.objectId = obj.id;
+    obj.fieldKeys = obj.fieldKeys || [];
+    if (obj.fieldKeys.indexOf(fieldKey) === -1) obj.fieldKeys.push(fieldKey);
+  }
+
+  function vizFindOrCreateObject(node, opts) {
+    opts = opts || {};
+    ensureVizObjects(node);
+    var slug = String(opts.slug || '').trim();
+    var label = String(opts.label || slug || 'Objet').trim() || 'Objet';
+    var found = (node.config.objects || []).find(function(o) {
+      if (!o) return false;
+      if (opts.id && o.id === opts.id) return true;
+      if (slug && o.slug === slug) return true;
+      if (!slug && label && o.label === label && o.source === (opts.source || 'libre')) return true;
+      return false;
+    });
+    if (found) return found;
+    var obj = {
+      id: vizNewObjectId(node, slug || label),
+      label: label,
+      slug: slug,
+      source: opts.source || (slug ? 'flux' : 'libre'),
+      surface: '',
+      fieldKeys: []
+    };
+    node.config.objects.push(obj);
+    return obj;
+  }
+
+  function vizEnsureEnsembleObjects(node) {
+    ensureVizObjects(node);
+    (node.config.fields || []).forEach(function(f) {
+      if (!f) return;
+      if (f.objectId && vizObjectById(node, f.objectId)) return;
+      var slug = vizPathSlug(f.source || '');
+      var obj = vizFindOrCreateObject(node, {
+        slug: slug,
+        label: slug || 'Champs',
+        source: slug ? 'flux' : 'libre'
+      });
+      f.objectId = obj.id;
+    });
+    ensureVizObjects(node);
+  }
+
+  function addVizBlankField(node, label, objectId) {
+    var key = addVizDisplayField(node, '', label || 'Champ');
+    if (key && objectId && vizObjectById(node, objectId)) {
+      vizAttachFieldToObject(node, key, objectId);
+    }
+    return key;
+  }
+
+  function removeVizDisplayField(node, key) {
+    ensureVizFields(node);
+    var want = String(key || '').trim();
+    var removing = vizFieldByKey(node, want);
+    node.config.fields = node.config.fields.filter(function(f) { return !f || f.key !== want; });
+    if (node.config.values) delete node.config.values[want];
+    if (removing && String(node.config.valueField || '') === String(removing.source || '')) {
+      node.config.valueField = '';
+      node.config.labelField = '';
+    }
+    if (!(node.config.fields || []).length) {
+      node.config.valueField = '';
+      node.config.labelField = '';
+    }
+    node.config._vizFieldsReady = true;
+    ensureVizObjects(node);
+  }
+
+  function addVizObjectFromSource(node, source, keys) {
+    ensureVizObjects(node);
+    var list = Array.isArray(keys) ? keys.slice() : vizCollectSourceFieldKeys(source);
+    if (!list.length) return '';
+    var label = composeSourceLabel(source) || 'Objet';
+    var slug = '';
+    var first = String(list[0] || '');
+    var dot = first.indexOf('.');
+    if (dot > 0) slug = first.slice(0, dot);
+    var obj = vizFindOrCreateObject(node, { slug: slug, label: label, source: 'flux' });
+    list.forEach(function(fromKey) {
+      var added = addVizDisplayField(node, fromKey);
+      if (added) vizAttachFieldToObject(node, added, obj.id);
+    });
+    return obj.id;
+  }
+
+  function removeVizObject(node, id) {
+    ensureVizObjects(node);
+    var want = String(id || '').trim();
+    var keys = ((vizObjectById(node, want) || {}).fieldKeys || []).slice();
+    keys.forEach(function(k) { removeVizDisplayField(node, k); });
+    node.config.objects = (node.config.objects || []).filter(function(o) { return !o || o.id !== want; });
+  }
+
+  function setVizFieldType(node, key, type) {
+    var field = vizFieldByKey(node, key);
+    if (!field) return;
+    field.type = vizNormalizeDisplayType(type);
+    if (field.type !== 'checkbox' && field.type !== 'enum') {
+      delete field.multiple;
+    }
+  }
+
+  function vizFieldOptions(node, field) {
+    var source = String((field && field.source) || (node && node.config && node.config.valueField) || '').trim();
+    var labelSource = String((field && field.labelSource) || (node && node.config && node.config.labelField) || '').trim();
+    var valueKey = vizPathLocal(source) || 'surface';
+    var labelKey = vizPathLocal(labelSource) || 'label';
+    var probe = { config: { valueField: source || (node && node.config && node.config.valueField) || '' } };
+    return vizRowsFromUpstream(node || probe).map(function(row) {
+      return {
+        value: vizRowValue(row, valueKey),
+        label: vizRowLabel(row, labelKey)
+      };
+    }).filter(function(row) { return row.value; });
+  }
+
+  function vizResolvedField(node, field) {
+    if (!field) return null;
+    var type = vizNormalizeDisplayType(field.type);
+    var multiple = type === 'checkbox';
+    var resolved = {
+      key: field.key,
+      label: field.label || field.key,
+      type: type === 'checkbox' ? 'enum' : type,
+      multiple: multiple,
+      required: !!field.required,
+      description: field.description || ''
+    };
+    if (resolved.type === 'enum') {
+      var opts = vizFieldOptions(node, field);
+      resolved.enum = opts.map(function(o) { return o.value; });
+      resolved.enumLabels = {};
+      opts.forEach(function(o) { resolved.enumLabels[o.value] = o.label; });
+    }
+    return resolved;
+  }
+
+  function vizFieldsFormHtml(node, surface) {
+    ensureVizFields(node);
+    var fields = surface ? vizFieldsOnSurface(node, surface) : (node.config.fields || []);
+    if (!fields.length) {
+      if (surface) return '';
+      return vizChooseControlHtmlLegacy(node);
+    }
+    var values = node.config.values || {};
+    var html = '<div class="agent-viz-form agent-hook-fields" data-viz-form="' + escapeHtml(node.id || '') + '">';
+    fields.forEach(function(field) {
+      var resolved = vizResolvedField(node, field);
+      if (!resolved) return;
+      var val = Object.prototype.hasOwnProperty.call(values, field.key) ? values[field.key] : '';
+      if (window.CollectionFieldTypes && typeof CollectionFieldTypes.formGroupHtml === 'function') {
+        html += CollectionFieldTypes.formGroupHtml(resolved, val);
+      } else {
+        html += '<div class="form-group"><label>' + escapeHtml(resolved.label) + '</label>';
+        html += '<input class="form-control" data-setting="' + escapeHtml(field.key) + '" value="'
+          + escapeHtml(val == null ? '' : val) + '"></div>';
+      }
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function vizFieldsSummaryHtml(node) {
+    ensureVizFields(node);
+    var fields = node.config.fields || [];
+    var html = '<h4 class="agent-config-section">Objets du flux</h4>';
+    if (!fields.length) {
+      html += '<p class="empty" style="margin:0 0 10px;">Aucun objet branché. Reliez Entrées ou IA, puis <strong style="color:#e2e8f0;">Éditer</strong>.</p>';
+    } else {
+      html += '<div class="agent-zone-list">';
+      fields.forEach(function(f) {
+        var type = vizNormalizeDisplayType(f.type);
+        var typeLabel = (vizDisplayTypes().filter(function(t) { return t.id === type; })[0] || {}).label || type;
+        var lieu = vizResolvedSurface(node, f);
+        html += '<button type="button" class="agent-zone-preview" data-open-viz-compose="1" data-viz-focus-field="'
+          + escapeHtml(f.key) + '">'
+          + '<span class="agent-zone-preview-name">' + escapeHtml(f.label || f.key) + '</span>'
+          + '<span class="agent-zone-preview-value">' + escapeHtml(typeLabel)
+          + (lieu ? ' · ' + escapeHtml(hookSurfaceLabel(lieu)) : '') + '</span>'
+          + '</button>';
+      });
+      html += '</div>';
+    }
+    html += '<button type="button" class="btn-agent" data-open-viz-compose="1">Éditer</button>';
+    return html;
+  }
+
+  function vizFieldKeyFromInsert(raw) {
+    var s = String(raw || '').replace(/^\{\{\s*|\s*\}\}$/g, '').trim();
+    if (!s) return '';
+    return s.replace(/\.item\[[^\]]+\]/g, '');
+  }
+
+  function vizWiredFluxNodes(node) {
+    return getUpstreamNodes(node && node.id).filter(function(n) {
+      return n && (n.brickId === 'data' || n.brickId === 'ia');
+    });
+  }
+
+  function introspectNodeFields(n) {
+    var skip = ITEM_ENVELOPE_KEYS();
+    var seen = {};
+    var out = [];
+    function push(key, label, type) {
+      var k = String(key || '').trim();
+      if (!k || seen[k] || skip[k]) return;
+      seen[k] = true;
+      out.push({
+        key: k,
+        label: label || humanizeFieldKey(k),
+        type: type || ''
+      });
+    }
+    if (!n) return out;
+    if (n.brickId === 'data') {
+      contractFieldsForDataNode(n).forEach(function(f) {
+        if (f) push(f.key, f.label, f.type);
+      });
+      selectedKindsForNode(n).forEach(function(kind) {
+        fieldsForKind(n, kind).forEach(function(f) {
+          if (f) push(f.key, f.label, f.type);
+        });
+        var row = null;
+        if (kind && kind.example && Array.isArray(kind.example.items)) row = kind.example.items[0];
+        if (!row && kind && kind.example && Array.isArray(kind.example.intentions)) {
+          row = kind.example.intentions[0];
+        }
+        if (row && typeof row === 'object' && !Array.isArray(row)) {
+          Object.keys(row).forEach(function(k) { push(k, humanizeFieldKey(k)); });
+        }
+      });
+      collectionListFields(n).forEach(function(f) {
+        if (f) push(f.key, f.label, f.type);
+      });
+      ((n.config && n.config.modelFields) || []).forEach(function(f) {
+        if (!f) return;
+        push(f.key || f.name, f.label, f.type);
+      });
+      var sample = ((n.config && n.config.modelRows) || [])[0] || null;
+      if (!sample && n.config && n.config.payload) {
+        try {
+          var parsed = JSON.parse(n.config.payload);
+          sample = Array.isArray(parsed) ? parsed[0] : parsed;
+        } catch (err) {
+          sample = null;
+        }
+      }
+      if (sample && typeof sample === 'object' && !Array.isArray(sample)) {
+        Object.keys(sample).forEach(function(k) { push(k, k); });
+      }
+    } else if (n.brickId === 'ia') {
+      iaOutputFieldsForNode(n).forEach(function(f) {
+        if (f) push(f.key || f.localKey, f.label, f.type);
+      });
+    }
+    return out;
+  }
+
+  function dataIntrospectionHtml(node) {
+    var fields = introspectNodeFields(node);
+    var html = '<div class="form-group agent-data-introspect"><label>Introspection</label>';
+    html += isIntentionListNode(node)
+      ? '<p class="empty" style="margin:0 0 8px;">Colonnes de la liste d’intentions (nom simple de chaque champ).</p>'
+      : '<p class="empty" style="margin:0 0 8px;">Noms des champs lus sur ce bloc.</p>';
+    if (!fields.length) {
+      html += '<p class="empty">Aucun champ pour l’instant (modèle, collection ou payload).</p>';
+    } else {
+      html += '<ul class="agent-data-introspect-list">';
+      fields.forEach(function(f) {
+        html += '<li><span>' + escapeHtml(f.label) + '</span>';
+        if (f.key && f.key !== f.label) html += ' <code>' + escapeHtml(f.key) + '</code>';
+        html += '</li>';
+      });
+      html += '</ul>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function vizComposeSidebarHtml(node) {
+    var wired = vizWiredFluxNodes(node);
+    var html = '<aside class="agent-compose-side">';
+    html += '<h3>Objets du flux</h3>';
+    html += '<p class="empty" style="margin:0 0 10px;">Objets branchés. Champs = nom simple (introspection).</p>';
+    if (!wired.length) {
+      html += '<p class="empty">Aucun objet branché. Reliez un bloc Entrées ou IA à cette visualisation.</p>';
+    }
+    wired.forEach(function(n) {
+      var slug = ensureNodeSlug(n);
+      var name = n.name || slug || (n.brickId === 'ia' ? 'IA' : 'Entrées');
+      var fields = introspectNodeFields(n);
+      html += '<div class="agent-compose-source">';
+      html += '<div class="agent-compose-source-toggle">'
+        + '<span class="agent-compose-source-name">' + escapeHtml(name) + '</span>'
+        + '<span class="agent-compose-source-meta">' + fields.length + '</span>'
+        + '<button type="button" class="agent-compose-source-btn" data-toggle-source>Ouvrir</button>'
+        + '</div>';
+      html += '<div class="agent-compose-ns-fields">';
+      if (!fields.length) {
+        html += '<p class="empty">Aucun champ introspecté.</p>';
+      }
+      fields.forEach(function(f) {
+        var path = slug + '.' + f.key;
+        html += '<button type="button" class="agent-compose-field" draggable="true" data-insert="{{'
+          + escapeHtml(path) + '}}" data-viz-add-field="' + escapeHtml(path)
+          + '" title="' + escapeHtml(f.key) + '">'
+          + '<span class="agent-compose-field-text"><span>' + escapeHtml(f.label) + '</span></span>'
+          + '</button>';
+      });
+      html += '</div></div>';
+    });
+    html += '</aside>';
+    return html;
+  }
+
+  function vizComposeEditorHtml(node) {
+    ensureVizFields(node);
+    var html = '<div class="agent-compose" data-side-tab="flux">';
+    html += '<div class="agent-compose-main">';
+    html += '<div class="agent-compose-toolbar">';
+    html += '<button type="button" class="agent-compose-chip" data-viz-add-blank="1">+ Champ</button>';
+    html += '</div>';
+    html += vizOuBlockHtml(node);
+    html += vizFieldsEditorHtml(node);
+    if ((node.config.fields || []).length) {
+      html += '<div class="form-group"><label>Aperçu</label>';
+      html += vizFieldsFormHtml(node);
+      html += '</div>';
+    }
+    html += '</div>';
+    html += vizComposeSidebarHtml(node);
+    html += '</div>';
+    return html;
+  }
+
+  function vizFieldEditorRowHtml(node, field, inheritLabel) {
+    var type = vizNormalizeDisplayType(field.type);
+    var html = '<div class="agent-viz-field-row" data-viz-field-row="' + escapeHtml(field.key) + '">';
+    html += '<div class="agent-viz-field-head">';
+    html += '<input type="text" class="agent-compose-name" data-viz-field-label="' + escapeHtml(field.key) + '" value="'
+      + escapeHtml(field.label || field.key) + '" placeholder="Nom du champ">';
+    html += '<select class="agent-compose-type" data-viz-field-type="' + escapeHtml(field.key) + '" title="Type d’affichage">';
+    vizDisplayTypes().forEach(function(t) {
+      html += '<option value="' + escapeHtml(t.id) + '"' + (type === t.id ? ' selected' : '') + '>'
+        + escapeHtml(t.label) + '</option>';
+    });
+    html += '</select>';
+    html += '<button type="button" class="agent-compose-zone-remove" data-viz-remove-field="'
+      + escapeHtml(field.key) + '" title="Retirer">×</button>';
+    html += '</div>';
+    html += '<div class="agent-viz-field-ou"><label>Où</label>';
+    html += vizOuSelectHtml(node, field.surface || '', 'vizFieldSurface:' + field.key, inheritLabel);
+    html += '</div>';
+    if (type === 'enum' || type === 'checkbox') {
+      html += '<div class="agent-viz-field-binds">';
+      html += '<label>Valeur</label>';
+      html += contextFieldSelectHtml(vizContextFields(node), field.source || '', 'vizSource:' + field.key);
+      html += '<label>Libellé</label>';
+      html += contextFieldSelectHtml(vizContextFields(node), field.labelSource || '', 'vizLabel:' + field.key);
+      html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function vizFieldsEditorHtml(node) {
+    ensureVizObjects(node);
+    suggestVizFields(node);
+    node.config.objects = (node.config.objects || []).filter(function(o) {
+      return o && o.source !== 'libre';
+    });
+    var objects = node.config.objects || [];
+    var added = node.config.fields || [];
+    var inObject = {};
+    objects.forEach(function(o) {
+      (o.fieldKeys || []).forEach(function(k) { inObject[k] = true; });
+    });
+    var loose = added.filter(function(f) { return f && !inObject[f.key]; });
+    var html = '<div class="agent-viz-fields-editor">';
+    html += '<h4 class="agent-config-section">Objets du flux</h4>';
+    html += '<p class="empty" style="margin:0 0 10px;">Seuls les objets branchés sur ce bloc. Glissez-les depuis la droite.</p>';
+    if (!objects.length && !loose.length) {
+      html += '<div class="agent-compose-empty">Aucun objet branché. Reliez Entrées ou IA à ce bloc, puis glissez l’objet.</div>';
+    }
+    objects.forEach(function(obj) {
+      if (!obj) return;
+      var inherit = obj.surface
+        ? ('Comme l’objet (' + hookSurfaceLabel(obj.surface) + ')')
+        : 'Comme l’ensemble';
+      html += '<div class="agent-viz-object" data-viz-object="' + escapeHtml(obj.id) + '">';
+      html += '<div class="agent-viz-object-head">';
+      html += '<strong>' + escapeHtml(obj.label || obj.slug || 'Objet') + '</strong>';
+      html += vizOuSelectHtml(node, obj.surface || '', 'vizObjectSurface:' + obj.id, 'Comme l’ensemble');
+      html += '<button type="button" class="agent-compose-zone-remove" data-viz-remove-object="'
+        + escapeHtml(obj.id) + '" title="Retirer l’objet">×</button>';
+      html += '</div>';
+      (obj.fieldKeys || []).forEach(function(key) {
+        var field = vizFieldByKey(node, key);
+        if (field) html += vizFieldEditorRowHtml(node, field, inherit);
+      });
+      html += '</div>';
+    });
+    if (loose.length) {
+      html += '<div class="agent-viz-object agent-viz-object--loose">';
+      html += '<div class="agent-viz-object-head"><strong>Champs</strong></div>';
+      loose.forEach(function(field) {
+        html += vizFieldEditorRowHtml(node, field, 'Comme l’ensemble');
+      });
+      html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function applyVizFormValues(node, values) {
+    if (!node || !node.config) return;
+    if (!node.config.values || typeof node.config.values !== 'object') node.config.values = {};
+    var src = values && typeof values === 'object' ? values : {};
+    Object.keys(src).forEach(function(k) {
+      node.config.values[k] = src[k];
+    });
+    var firstEnum = (node.config.fields || []).find(function(f) {
+      var t = vizNormalizeDisplayType(f && f.type);
+      return t === 'enum' || t === 'checkbox';
+    });
+    if (firstEnum) {
+      var raw = node.config.values[firstEnum.key];
+      var list = Array.isArray(raw) ? raw : (raw != null && String(raw).trim() ? [raw] : []);
+      setVizChosenList(node, list, vizNormalizeDisplayType(firstEnum.type) === 'checkbox');
+    }
+  }
+
+  function vizWidgetOf(node) {
+    var cfg = (node && node.config) || {};
+    var surface = String(cfg.surface || '').trim();
+    if (!isListHangSurface(surface)) return hookKindOf(surface, cfg);
+    var w = String(cfg.vizWidget || '').trim();
+    if (w === 'checkbox' || w === 'list') return w;
+    if (String(cfg.hookKind || '').trim() === 'checkbox') return 'checkbox';
+    return 'list';
+  }
+
+  function vizChosenList(node) {
+    var cfg = (node && node.config) || {};
+    if (Array.isArray(cfg.chosenValues) && cfg.chosenValues.length) {
+      return cfg.chosenValues.map(function(v) { return String(v || '').trim(); }).filter(Boolean);
+    }
+    var one = String(cfg.executionSurface || cfg.chosenSurface || '').trim();
+    return one ? [one] : [];
+  }
+
+  function setVizChosenList(node, values, multiple) {
+    if (!node) return;
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    var list = (values || []).map(function(v) { return String(v || '').trim(); }).filter(Boolean);
+    if (!multiple) list = list.slice(0, 1);
+    node.config.chosenValues = list;
+    node.config.executionSurface = list[0] || '';
+    node.config.chosenSurface = list[0] || '';
+  }
+
+  function vizChooseNodesOn(surface) {
+    var want = String(surface || '').trim();
+    if (!want) return [];
+    return state.nodes.filter(function(n) {
+      if (!n || n.brickId !== 'visualization') return false;
+      if (vizRoleOf(n) !== 'choose') return false;
+      return vizSurfacesOf(n).indexOf(want) !== -1 || vizFieldsOnSurface(n, want).length > 0;
+    });
+  }
+
+  function nodesOnEditorSurface(surface) {
+    var hooked = nodesHookedTo(surface);
+    var seen = {};
+    hooked.forEach(function(n) { if (n && n.id) seen[n.id] = true; });
+    vizChooseNodesOn(surface).forEach(function(n) {
+      if (n && n.id && !seen[n.id]) hooked.push(n);
+    });
+    return hooked;
+  }
+
+  function vizChoiceRows(node) {
+    var valueKey = vizPathLocal(node && node.config && node.config.valueField) || 'surface';
+    var labelKey = vizPathLocal(node && node.config && node.config.labelField) || 'label';
+    return vizRowsFromUpstream(node).map(function(row) {
+      return {
+        value: vizRowValue(row, valueKey),
+        label: vizRowLabel(row, labelKey)
+      };
+    }).filter(function(row) { return row.value; });
+  }
+
+  function vizCheckboxListHtml(nodeId, rows, selected, mode) {
+    var nodeAttr = mode === 'hook' ? 'data-hook-choose-node' : 'data-viz-choose-node';
+    var valAttr = mode === 'hook' ? 'data-hook-choose-value' : 'data-viz-choose-value';
+    var html = '<div class="agent-viz-checks">';
+    (rows || []).forEach(function(row) {
+      var value = String((row && (row.value || row.surface)) || '').trim();
+      if (!value) return;
+      var label = String((row && row.label) || value);
+      var on = (selected || []).indexOf(value) !== -1;
+      html += '<label class="agent-check agent-viz-check">'
+        + '<input type="checkbox" ' + nodeAttr + '="' + escapeHtml(nodeId) + '" ' + valAttr + '="'
+        + escapeHtml(value) + '"' + (on ? ' checked' : '') + '>'
+        + '<span>' + escapeHtml(label) + '</span></label>';
+    });
+    if (!rows || !rows.length) {
+      html += '<p class="empty" style="margin:0;">Aucun choix pour l’instant.</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function vizChooseControlHtmlLegacy(node) {
+    var rows = vizChoiceRows(node);
+    var selected = vizChosenList(node);
+    var nodeId = String((node && node.id) || '');
+    if (!rows.length) {
+      return '<p class="empty" style="margin:0;">Reliez une liste amont pour afficher les choix.</p>';
+    }
+    if (vizWidgetOf(node) === 'checkbox') {
+      return vizCheckboxListHtml(nodeId, rows, selected, 'viz');
+    }
+    var html = '<select data-viz-choose-node="' + escapeHtml(nodeId) + '" class="form-control">';
+    html += '<option value="">— Choisir —</option>';
+    rows.forEach(function(row) {
+      html += '<option value="' + escapeHtml(row.value) + '"'
+        + (selected[0] === row.value ? ' selected' : '') + '>'
+        + escapeHtml(row.label) + '</option>';
+    });
+    html += '</select>';
+    return html;
+  }
+
+  function vizChooseControlHtml(node, surface) {
+    ensureVizFields(node);
+    if ((node.config.fields || []).length) return vizFieldsFormHtml(node, surface);
+    if (surface && vizResolvedSurface(node, null) !== surface) return '';
+    return vizChooseControlHtmlLegacy(node);
+  }
+
+  function panelVizPickersHtml() {
+    var nodes = vizChooseNodesOn('panel');
+    if (!nodes.length) return '';
+    var html = '<div class="agent-viz-panel-hooks">';
+    nodes.forEach(function(n) {
+      var body = vizChooseControlHtml(n, 'panel');
+      if (!body) return;
+      html += '<div class="form-group agent-viz-panel-hook">';
+      html += '<label>' + escapeHtml(n.name || 'Choix') + '</label>';
+      html += body;
+      html += '</div>';
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function bindVizChooseControls(host) {
+    if (!host) return;
+    host.querySelectorAll('[data-viz-choose-node]').forEach(function(el) {
+      el.addEventListener('change', function() {
+        var id = el.getAttribute('data-viz-choose-node');
+        var target = state.nodes.find(function(n) { return n && n.id === id; });
+        if (!target) return;
+        if (el.type === 'checkbox') {
+          var values = [];
+          host.querySelectorAll('[data-viz-choose-node="' + id + '"]').forEach(function(box) {
+            if (box.type === 'checkbox' && box.checked) {
+              values.push(box.getAttribute('data-viz-choose-value'));
+            }
+          });
+          setVizChosenList(target, values, true);
+        } else {
+          setVizChosenList(target, [el.value], false);
+        }
+        renderCanvas();
+        renderHookMenuBar();
+        renderHookConfigSurface();
+      });
+    });
+    bindVizFieldEditor(host);
+  }
+
+  function refreshOpenVizComposeModal() {
+    var el = document.getElementById('actionComposeModal');
+    if (!el || !el.classList.contains('is-open')) return false;
+    var node = state.nodes.find(function(n) { return n && n.id === state.selectedNodeId; });
+    if (!node || node.brickId !== 'visualization') return false;
+    refreshVizComposeModal(node);
+    return true;
+  }
+
+  function afterVizFieldEdit() {
+    renderCanvas();
+    updateConfigTabs();
+    if (!refreshOpenVizComposeModal()) renderConfig();
+  }
+
+  function bindVizFieldEditor(host) {
+    if (!host) return;
+    var node = state.nodes.find(function(n) { return n && n.id === state.selectedNodeId; });
+    host.querySelectorAll('[data-viz-add-field]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        var fromKey = btn.getAttribute('data-viz-add-field');
+        var added = addVizDisplayField(node, fromKey);
+        if (added) {
+          var obj = vizFindOrCreateObject(node, {
+            slug: vizPathSlug(fromKey),
+            label: contextFieldGroupName(vizContextFields(node).find(function(f) { return f && f.key === fromKey; }) || { source: vizPathSlug(fromKey) }),
+            source: 'flux'
+          });
+          vizAttachFieldToObject(node, added, obj.id);
+        }
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-insert]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        if (!node || node.brickId !== 'visualization') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        var fromKey = vizFieldKeyFromInsert(btn.getAttribute('data-insert'));
+        if (!fromKey) return;
+        var added = addVizDisplayField(node, fromKey);
+        if (added) {
+          var obj = vizFindOrCreateObject(node, {
+            slug: vizPathSlug(fromKey),
+            label: composeSourceLabel(btn.closest('.agent-compose-source')) || vizPathSlug(fromKey) || 'Objet',
+            source: 'flux'
+          });
+          vizAttachFieldToObject(node, added, obj.id);
+        }
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-viz-add-blank]').forEach(function(blank) {
+      blank.addEventListener('click', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        var label = window.prompt('Nom du champ (ex. Mode, Actif, Titre)', '');
+        if (!label) return;
+        var objectId = blank.getAttribute('data-viz-add-blank');
+        if (objectId === '1') objectId = '';
+        addVizBlankField(node, label, objectId);
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-viz-remove-field]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        removeVizDisplayField(node, btn.getAttribute('data-viz-remove-field'));
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-viz-remove-object]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        removeVizObject(node, btn.getAttribute('data-viz-remove-object'));
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-viz-field-type]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        setVizFieldType(node, sel.getAttribute('data-viz-field-type'), sel.value);
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-viz-field-label]').forEach(function(input) {
+      input.addEventListener('change', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        var field = vizFieldByKey(node, input.getAttribute('data-viz-field-label'));
+        if (field) field.label = String(input.value || '').trim() || field.key;
+        renderCanvas();
+      });
+    });
+    host.querySelectorAll('[data-key="surface"]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        var val = String(sel.value || '').trim();
+        node.config.surface = val;
+        node.config.hookKind = hookKindOf(val, node.config);
+        var picked = hookCatalogOptions().filter(function(row) { return row.surface === val; })[0];
+        if (picked && !String(node.config.label || '').trim()) node.config.label = picked.label;
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-key]').forEach(function(input) {
+      var key = input.getAttribute('data-key') || '';
+      if (key.indexOf('vizObjectSurface:') === 0) {
+        input.addEventListener('change', function() {
+          if (!node || node.brickId !== 'visualization') return;
+          var obj = vizObjectById(node, key.slice('vizObjectSurface:'.length));
+          if (obj) obj.surface = String(input.value || '').trim();
+          afterVizFieldEdit();
+        });
+        return;
+      }
+      if (key.indexOf('vizFieldSurface:') === 0) {
+        input.addEventListener('change', function() {
+          if (!node || node.brickId !== 'visualization') return;
+          var field = vizFieldByKey(node, key.slice('vizFieldSurface:'.length));
+          if (field) field.surface = String(input.value || '').trim();
+          afterVizFieldEdit();
+        });
+        return;
+      }
+      if (key.indexOf('vizSource:') !== 0 && key.indexOf('vizLabel:') !== 0) return;
+      input.addEventListener('change', function() {
+        if (!node || node.brickId !== 'visualization') return;
+        var fieldKey = key.slice(key.indexOf(':') + 1);
+        var field = vizFieldByKey(node, fieldKey);
+        if (!field) return;
+        if (key.indexOf('vizSource:') === 0) field.source = input.value;
+        else field.labelSource = input.value;
+        afterVizFieldEdit();
+      });
+    });
+    host.querySelectorAll('[data-viz-form] [data-setting]').forEach(function(el) {
+      el.addEventListener('change', function() {
+        var form = el.closest('[data-viz-form]');
+        var id = form && form.getAttribute('data-viz-form');
+        var target = state.nodes.find(function(n) { return n && n.id === id; }) || node;
+        if (!target || target.brickId !== 'visualization') return;
+        var resolved = (ensureVizFields(target) || []).map(function(f) { return vizResolvedField(target, f); });
+        var values = (window.CollectionFieldTypes && typeof CollectionFieldTypes.collect === 'function')
+          ? CollectionFieldTypes.collect(form, resolved)
+          : {};
+        applyVizFormValues(target, values);
+        renderCanvas();
+        renderHookMenuBar();
+        renderHookConfigSurface();
+      });
+    });
+  }
+
+  function validationHowFieldsHtml(node) {
+    if (!node.config || typeof node.config !== 'object') node.config = {};
+    var fieldType = String(node.config.fieldType || 'checkbox');
+    var commitWhen = String(node.config.commitWhen || 'finish');
+    var html = '<div class="agent-validation-how" style="margin:0 0 12px;padding:10px;border:1px solid #1f2937;border-radius:8px;background:#0f172a;">';
+    html += '<p class="empty" style="margin:0 0 10px;">Comment + quand. Le <strong style="color:#e2e8f0;">quoi</strong> vient de l’Action amont, le <strong style="color:#e2e8f0;">où</strong> de la Visualisation.</p>';
+    html += '<div class="form-group"><label>Type de champ</label>';
+    html += '<select data-key="fieldType">';
+    [
+      ['checkbox', 'Cases à cocher'],
+      ['enum', 'Liste de choix'],
+      ['text', 'Texte'],
+      ['textarea', 'Zone de texte'],
+      ['boolean', 'Oui / Non'],
+      ['number', 'Nombre']
+    ].forEach(function(pair) {
+      html += '<option value="' + pair[0] + '"' + (fieldType === pair[0] ? ' selected' : '') + '>' + pair[1] + '</option>';
+    });
+    html += '</select></div>';
+    html += '<div class="form-group"><label>Quand</label>';
+    html += '<select data-key="commitWhen">';
+    html += '<option value="change"' + (commitWhen === 'change' ? ' selected' : '') + '>À chaque changement</option>';
+    html += '<option value="finish"' + (commitWhen === 'finish' ? ' selected' : '') + '>Bouton Terminer</option>';
+    html += '</select></div>';
+    var sub = String(node.config.subTemplateId || '').trim();
+    if (sub) {
+      html += '<p class="empty" style="margin:8px 0 0;">Sous-agent encore lié (« ' + escapeHtml(sub) + ' »). Héritage : le run importe ce flux.</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function vizUpstreamActions(node) {
+    return getUpstreamNodes(node && node.id).filter(function(n) {
+      return n && n.brickId === 'action' && !isInsertableAction(n);
+    });
+  }
+
+  function vizUpstreamValidation(node) {
+    return getUpstreamNodes(node && node.id).find(function(n) {
+      if (!n || (n.brickId !== 'validation' && n.brickId !== 'human-doc-review')) return false;
+      var cfg = n.config || {};
+      return !!(String(cfg.fieldType || '').trim() || String(cfg.commitWhen || '').trim());
+    }) || null;
+  }
+
+  function vizInheritedLayersHtml(node) {
+    var fields = [];
+    vizUpstreamActions(node).forEach(function(n) {
+      ((n.config && n.config.variables) || []).forEach(function(v) {
+        if (!v || !v.key) return;
+        fields.push({
+          key: v.key,
+          label: v.label || v.key,
+          from: n.name || 'Action'
+        });
+      });
+    });
+    var how = vizUpstreamValidation(node);
+    var html = '<div class="agent-viz-inherited">';
+    if (!fields.length && !how) {
+      html += '<p class="empty" style="margin:0 0 10px;">Aucun objet ni champ à dessiner ici. Reliez une Action (quoi) et une Validation (comment) en amont.</p>';
+      html += '</div>';
+      return html;
+    }
+    if (fields.length) {
+      html += '<p class="empty" style="margin:0 0 6px;">Quoi — Action amont (lecture)</p>';
+      html += '<ul class="agent-data-introspect-list">';
+      fields.forEach(function(f) {
+        html += '<li><span>' + escapeHtml(f.label) + '</span> <code>' + escapeHtml(f.key) + '</code></li>';
+      });
+      html += '</ul>';
+    }
+    if (how) {
+      var type = String((how.config && how.config.fieldType) || '').trim();
+      var when = String((how.config && how.config.commitWhen) || '').trim();
+      html += '<p class="empty" style="margin:8px 0 0;">Comment — Validation amont : '
+        + escapeHtml(type || 'type')
+        + (when ? ' · ' + (when === 'finish' ? 'bouton Terminer' : 'à chaque changement') : '')
+        + '</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function vizFallbackTemplates(kind) {
+    var page = [{
+      id: 'page-layout',
+      title: 'Page · projet',
+      description: 'Page racine. Crée le hook data. À mapper : titre, logo.',
+      hooks: ['data'],
+      map: [
+        { key: 'title', label: 'Titre', configKey: 'labelField' },
+        { key: 'logo', label: 'Logo', configKey: 'logoField' }
+      ]
+    }];
+    var content = [
+      {
+        id: 'collection-card',
+        title: 'Liste · Cards',
+        description: 'Logo + titre. À mapper : titre, logo.',
+        map: [
+          { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+          { key: 'title', label: 'Titre', configKey: 'labelField' },
+          { key: 'logo', label: 'Logo', configKey: 'logoField' }
+        ]
+      },
+      {
+        id: 'collection-tabs',
+        title: 'Liste · Onglets',
+        description: 'Un onglet par élément. Titre = champ du contrat de données, ou saisi à la main.',
+        map: [
+          { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+          { key: 'title', label: 'Titre de l’onglet (contrat ou saisi)', configKey: 'labelField' }
+        ]
+      },
+      {
+        id: 'collection-items',
+        title: 'Item · Fiche',
+        description: 'Liste des champs. À mapper : titre. Les colonnes viennent de l’Action amont.',
+        map: [
+          { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+          { key: 'title', label: 'Titre', configKey: 'labelField' }
+        ]
+      },
+      {
+        id: 'collection-form',
+        title: 'Item · Créer',
+        description: 'Fiche vide, mêmes champs que la liste. À câbler depuis Créer.',
+        map: [
+          { key: 'collection', label: 'Collection à afficher (contrat ou saisie)' },
+          { key: 'title', label: 'Titre', configKey: 'labelField' },
+          { key: 'logo', label: 'Logo', configKey: 'logoField' }
+        ]
+      }
+    ];
+    if (kind === 'page') return page;
+    if (kind === 'content') return content;
+    return page.concat(content);
+  }
+
+  function vizTemplateSelectHtml(node, kind) {
+    var current = String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    var want = String(kind || 'all').trim() || 'all';
+    var apiList = (state.productionTemplatesByUsage.page || [])
+      .concat(state.productionTemplatesByUsage.visualization || []);
+    var fallback = vizFallbackTemplates(want);
+    var byId = {};
+    fallback.forEach(function(t) { if (t && t.id) byId[t.id] = t; });
+    (apiList || []).forEach(function(t) {
+      if (!t || !t.id) return;
+      var isPageTpl = t.id === 'page-layout' || (t.hooks && t.hooks.length);
+      var isCrud = String(t.id || '').indexOf('collection-') === 0;
+      if (want === 'page' && !isPageTpl) return;
+      if (want === 'content' && !isCrud) return;
+      if (want === 'all' && !isPageTpl && !isCrud) return;
+      var prev = byId[t.id] || {};
+      byId[t.id] = {
+        id: t.id,
+        title: t.title || prev.title || t.id,
+        description: t.description || prev.description || '',
+        hooks: Array.isArray(t.hooks) && t.hooks.length ? t.hooks : (prev.hooks || []),
+        map: Array.isArray(t.map) && t.map.length ? t.map : (prev.map || [])
+      };
+    });
+    var list = fallback.map(function(t) { return byId[t.id]; }).filter(Boolean);
+    Object.keys(byId).forEach(function(id) {
+      if (!list.some(function(t) { return t.id === id; })) list.push(byId[id]);
+    });
+    if (window.AgentFlowVizHtml && typeof window.AgentFlowVizHtml.foldPicker === 'function') {
+      list = window.AgentFlowVizHtml.foldPicker(list);
+    }
+    var pages = list.filter(function(t) { return t.id === 'page-layout' || (t.hooks && t.hooks.length); });
+    var cruds = list.filter(function(t) { return isCollectionVizTemplate(t.id); });
+    var extra = list.filter(function(t) {
+      return pages.indexOf(t) < 0 && cruds.indexOf(t) < 0;
+    });
+    var picked = list.filter(function(t) { return t.id === current; })[0] || null;
+    var html = '<div class="form-group"><label>Template à afficher</label>';
+    html += '<select data-key="visualizationId">';
+    html += '<option value="">— Choisir —</option>';
+    function writeOpts(rows) {
+      rows.forEach(function(t) {
+        html += '<option value="' + escapeHtml(t.id) + '"' + (t.id === current ? ' selected' : '') + '>'
+          + escapeHtml(t.title || t.id) + '</option>';
+      });
+    }
+    if (pages.length && cruds.length) {
+      html += '<optgroup label="Page">';
+      writeOpts(pages);
+      html += '</optgroup><optgroup label="Variante / items">';
+      writeOpts(cruds);
+      html += '</optgroup>';
+      writeOpts(extra);
+    } else {
+      writeOpts(list);
+    }
+    if (current && !list.some(function(t) { return t.id === current; })) {
+      html += '<option value="' + escapeHtml(current) + '" selected>' + escapeHtml(current) + '</option>';
+    }
+    html += '</select></div>';
+    if (picked && picked.description) {
+      html += '<p class="empty" style="margin:-4px 0 8px;">' + escapeHtml(picked.description) + '</p>';
+    }
+    return html;
+  }
+
+  function vizClickNavHtml(node) {
+    var tid = String((node.config && node.config.visualizationId) || '').trim();
+    if (!isCollectionVizTemplate(tid) || tid === 'collection-tabs') return '';
+    var current = String((node.config && node.config.clickNav) || 'replace').trim() || 'replace';
+    var html = '<div class="form-group"><label>Au clic</label>';
+    html += '<select data-key="clickNav">';
+    html += '<option value="replace"' + (current === 'replace' ? ' selected' : '') + '>Remplacer le hook par l’item</option>';
+    html += '<option value="tab"' + (current === 'tab' ? ' selected' : '') + '>Charger l’onglet</option>';
+    html += '</select></div>';
+    return html;
+  }
+
+  function listCanvasVizButtons() {
+    var out = [];
+    (state.nodes || []).forEach(function(n) {
+      if (!n || n.brickId !== 'visualization') return;
+      var tid = String((n.config && (n.config.visualizationId || n.config.productionTemplateId)) || '').trim();
+      if (!isCollectionVizTemplate(tid)) return;
+      var name = String(n.name || n.slug || 'Visualisation').trim() || 'Visualisation';
+      [
+        { id: 'create', label: 'Créer' },
+        { id: 'save', label: 'Modifier' },
+        { id: 'delete', label: 'Supprimer' }
+      ].forEach(function(p) {
+        out.push({
+          id: String(n.id) + ':' + p.id,
+          nodeId: n.id,
+          op: p.id,
+          title: name + ' · ' + p.label
+        });
+      });
+    });
+    return out;
+  }
+
+  function vizButtonTargetSelectHtml(value) {
+    var current = String(value || '').trim();
+    var rows = listCanvasVizButtons();
+    var html = '<div class="form-group"><label>Bouton visualisation</label>';
+    html += '<select data-key="buttonTarget">';
+    html += '<option value="">Lancer (carte agent)</option>';
+    var groups = {};
+    rows.forEach(function(row) {
+      if (!groups[row.nodeId]) groups[row.nodeId] = { title: row.title.split(' · ')[0], items: [] };
+      groups[row.nodeId].items.push(row);
+    });
+    Object.keys(groups).forEach(function(nodeId) {
+      var g = groups[nodeId];
+      html += '<optgroup label="' + escapeHtml(g.title) + '">';
+      g.items.forEach(function(row) {
+        html += '<option value="' + escapeHtml(row.id) + '"' + (row.id === current ? ' selected' : '') + '>'
+          + escapeHtml(row.title) + '</option>';
+      });
+      html += '</optgroup>';
+    });
+    if (current && !rows.some(function(row) { return row.id === current; })) {
+      html += '<option value="' + escapeHtml(current) + '" selected>' + escapeHtml(current) + '</option>';
+    }
+    html += '</select>';
+    html += '</div>';
+    return html;
+  }
+
+  function parseCanvasButtonTarget(raw) {
+    var s = String(raw || '').trim();
+    var i = s.lastIndexOf(':');
+    if (i <= 0) return null;
+    var op = s.slice(i + 1).trim();
+    var nodeId = s.slice(0, i).trim();
+    if (!nodeId || (op !== 'create' && op !== 'save' && op !== 'delete')) return null;
+    return { nodeId: nodeId, op: op };
+  }
+
+  function vizOpLabel(op) {
+    if (op === 'create') return 'Créer';
+    if (op === 'save') return 'Modifier';
+    if (op === 'delete') return 'Supprimer';
+    return String(op || 'visualisation');
+  }
+
+  function vizTriggerEventFields(node) {
+    var parsed = parseCanvasButtonTarget(node && node.config && node.config.buttonTarget);
+    if (!parsed) return [];
+    var col = collectionSchemaNodeForTrigger(node);
+    var fields = [{
+      key: '__vizOp',
+      label: 'Action',
+      type: 'text',
+      hint: 'Bouton CRUD',
+      example: parsed.op
+    }];
+    function addField(f) {
+      if (!f || !f.key || fields.some(function(x) { return x.key === f.key; })) return;
+      fields.push({
+        key: f.key,
+        label: f.label || f.key,
+        type: f.type || 'text',
+        hint: 'Info fiche · ' + parsed.op
+      });
+    }
+    if (parsed.op === 'save' || parsed.op === 'delete') {
+      addField({ key: 'id', label: 'Id', type: 'text' });
+    }
+    if (parsed.op !== 'delete') {
+      collectionFieldsOfNode(col).forEach(function(f) {
+        if (parsed.op === 'create' && f && f.key === 'id') return;
+        addField(f);
+      });
+    }
+    if (fields.length > 1) return fields;
+    var action = nodeNextIds(node).map(function(id) {
+      return state.nodes.find(function(n) { return n && n.id === id; });
+    }).filter(isComposeAction)[0];
+    if (!action) {
+      nodeNextIds(node).map(function(id) {
+        return state.nodes.find(function(n) { return n && n.id === id; });
+      }).filter(isInsertableAction).some(function(env) {
+        action = innerNodesOf(env.id).filter(isComposeAction)[0] || null;
+        return !!action;
+      });
+    }
+    ((action && action.config && action.config.variables) || []).forEach(function(v) {
+      if (!v || !v.key || v.key === '__vizOp') return;
+      if (parsed.op === 'create' && v.key === 'id') return;
+      addField(v);
+    });
+    return fields;
+  }
+
+  function collectionNodeForViz(viz) {
+    var slug = String((viz && viz.config && (
+      viz.config.collectionSourceSlug
+      || (viz.config.map && viz.config.map.collection)
+    )) || '').trim();
+    if (slug.indexOf('.') >= 0) slug = slug.slice(0, slug.indexOf('.'));
+    if (slug) {
+      var hit = state.nodes.find(function(n) {
+        return n && (String(n.slug || '') === slug || String(n.id || '') === slug);
+      });
+      if (hit) return hit;
+    }
+    if (viz) {
+      var incoming = getIncomingNodes(viz.id).filter(function(n) {
+        return n && n.brickId === 'data' && collectionFieldsOfNode(n).length;
+      });
+      if (incoming.length) return incoming[0];
+    }
+    var dataNodes = (state.nodes || []).filter(function(n) {
+      return n && n.brickId === 'data'
+        && (String((n.config && n.config.collectionId) || '').trim()
+          || collectionFieldsOfNode(n).length);
+    });
+    var notIntention = dataNodes.filter(function(n) { return !isIntentionListNode(n); });
+    if (viz) return (notIntention[0] || dataNodes[0] || null);
+    return notIntention[0] || dataNodes[0] || null;
+  }
+
+  function composeActionAfterTrigger(trigger) {
+    var nexts = nodeNextIds(trigger).map(function(id) {
+      return state.nodes.find(function(n) { return n && n.id === id; });
+    }).filter(Boolean);
+    var action = nexts.filter(isComposeAction)[0] || null;
+    if (action) return action;
+    nexts.filter(isInsertableAction).some(function(env) {
+      action = innerNodesOf(env.id).filter(isComposeAction)[0] || null;
+      return !!action;
+    });
+    return action;
+  }
+
+  function collectionOutputAfterAction(action) {
+    if (!action) return null;
+    var hit = nodeNextIds(action).map(function(id) {
+      return state.nodes.find(function(n) { return n && n.id === id; });
+    }).filter(isCollectionOutput)[0] || null;
+    if (hit) return hit;
+    innerNodesOf(innerOwnerId(action) || '').filter(isCollectionOutput).some(function(n) {
+      hit = n;
+      return true;
+    });
+    return hit;
+  }
+
+  function collectionSchemaNodeForTrigger(trigger) {
+    var parsed = parseCanvasButtonTarget(trigger && trigger.config && trigger.config.buttonTarget);
+    var viz = parsed && state.nodes.find(function(n) {
+      return n && (n.id === parsed.nodeId || n.slug === parsed.nodeId);
+    });
+    var col = collectionNodeForViz(viz);
+    if (collectionFieldsOfNode(col).length) return col;
+    var action = composeActionAfterTrigger(trigger);
+    var output = collectionOutputAfterAction(action);
+    if (collectionFieldsOfNode(output).length) return output;
+    if (trigger && trigger.innerOf) {
+      var innerOut = innerNodesOf(trigger.innerOf).filter(isCollectionOutput)[0];
+      if (collectionFieldsOfNode(innerOut).length) return innerOut;
+    }
+    return col || output || null;
+  }
+
+  function collectionFieldsOfNode(node) {
+    return ((node && node.config && node.config.modelFields) || []).filter(function(f) {
+      return f && f.key;
+    });
+  }
+
+  function ensureActionCollectionFields(action, col, opts) {
+    if (!action || !action.config) return;
+    var extra = opts && typeof opts === 'object' ? opts : {};
+    var fields = collectionFieldsOfNode(col).slice();
+    if (extra.onlyId) {
+      fields = [{ key: 'id', label: 'Id', type: 'text', required: true }];
+    } else if (extra.withId && !fields.some(function(f) { return f && f.key === 'id'; })) {
+      fields.unshift({ key: 'id', label: 'Id', type: 'text' });
+    } else if (!extra.withId) {
+      fields = fields.filter(function(f) { return f && f.key !== 'id'; });
+    }
+    if (!fields.length && !extra.vizOp) return;
+    if (!Array.isArray(action.config.variables)) action.config.variables = [];
+    if (!action.config.values || typeof action.config.values !== 'object') action.config.values = {};
+    action.config.actionId = 'ia.compose';
+    action.config.operation = 'ia.compose';
+    if (col && col.slug && !extra.onlyId) action.config.fieldsFrom = String(col.slug);
+    var have = {};
+    action.config.variables.forEach(function(v) {
+      if (v && v.key) have[v.key] = v;
+    });
+    if (extra.vizOp && !have.__vizOp) {
+      action.config.variables.unshift({
+        key: '__vizOp',
+        label: 'Action',
+        type: 'text',
+        required: true
+      });
+      have.__vizOp = true;
+    }
+    if (extra.vizOp && !String(action.config.values.__vizOp || '').trim()) {
+      action.config.values.__vizOp = '{{__vizOp}}';
+    }
+    fields.forEach(function(f) {
+      if (!have[f.key]) {
+        action.config.variables.push({
+          key: f.key,
+          label: f.label || f.key,
+          type: f.type || 'text',
+          required: !!f.required
+        });
+      }
+      if (!String(action.config.values[f.key] || '').trim()) {
+        action.config.values[f.key] = '{{' + f.key + '}}';
+      }
+    });
+    if (extra.onlyId) {
+      var keep = { id: true, __vizOp: true };
+      action.config.variables = action.config.variables.filter(function(v) {
+        return v && keep[v.key];
+      });
+      if (action.config.values) {
+        Object.keys(action.config.values).forEach(function(k) {
+          if (!keep[k]) delete action.config.values[k];
+        });
+      }
+      delete action.config.fieldsFrom;
+      var zone = String(action.config.activeZone || '');
+      if (zone && !keep[zone]) action.config.activeZone = keep.id ? 'id' : '';
+      var mapKey = String(action.config.activeOutputMapKey || '');
+      if (mapKey && mapKey !== 'id' && mapKey !== 'matchValue' && mapKey !== 'matchField') {
+        action.config.activeOutputMapKey = 'id';
+      }
+    } else if (!extra.withId && action.config.values) {
+      delete action.config.values.id;
+      action.config.variables = action.config.variables.filter(function(v) {
+        return v && v.key !== 'id';
+      });
+    }
+    pruneItemRowsFromCompose(action);
+  }
+
+  function stampCollectionOnOutput(output, col) {
+    if (!output || !output.config) return;
+    output.config.provider = 'collection';
+    output.config.connectorId = 'collection';
+    if (col && col.config) {
+      if (col.config.collectionId) output.config.collectionId = col.config.collectionId;
+      if (col.config.collectionNamespace) output.config.collectionNamespace = col.config.collectionNamespace;
+      if (col.config.modelName) output.config.modelName = col.config.modelName;
+      if (Array.isArray(col.config.modelFields) && col.config.modelFields.length) {
+        output.config.modelFields = col.config.modelFields.slice();
+      }
+    }
+  }
+
+  function crudWriteOwnerCount(output) {
+    return outputMapOwnerActions(output).filter(function(a) { return !!crudOpForAction(a); }).length;
+  }
+
+  function stampSharedWriteMode(output, writeMode) {
+    if (!output || !output.config) return;
+    var modes = {};
+    outputMapOwnerActions(output).forEach(function(a) {
+      var m = writeModeForCrudOp(crudOpForAction(a));
+      if (m) modes[m] = true;
+    });
+    var keys = Object.keys(modes);
+    if (keys.length === 1) output.config.writeMode = keys[0];
+    else if (keys.length > 1) {
+      if (!output.config.writeMode || output.config.writeMode === 'delete') {
+        output.config.writeMode = modes.insert ? 'insert' : (modes.update ? 'update' : writeMode);
+      }
+    } else if (writeMode) {
+      output.config.writeMode = writeMode;
+    }
+  }
+
+  function proposeCollectionWriteMap(action, output) {
+    if (!action || !output) return;
+    ensureMappingConfig(output);
+    var col = collectionNodeForViz(null);
+    var writeTrig = vizWriteTriggerForAction(action);
+    if (writeTrig && writeTrig.config && writeTrig.config.buttonTarget) {
+      var parsed = parseCanvasButtonTarget(writeTrig.config.buttonTarget);
+      var viz = parsed && state.nodes.find(function(x) {
+        return x && (x.id === parsed.nodeId || x.slug === parsed.nodeId);
+      });
+      var fromViz = collectionNodeForViz(viz);
+      if (fromViz) col = fromViz;
+    }
+    if (!col) {
+      col = getUpstreamNodes(action.id).filter(function(n) { return n && n.brickId === 'data'; })[0]
+        || collectionNodeForViz(null);
+    }
+    stampCollectionOnOutput(output, col);
+    var schemaSrc = collectionFieldsOfNode(col).length ? col : output;
+    var op = crudOpForAction(action);
+    var writeMode = writeModeForCrudOp(op) || 'insert';
+    var isUpdate = writeMode === 'update' || writeMode === 'upsert';
+    var isDelete = writeMode === 'delete';
+    ensureActionCollectionFields(action, schemaSrc, {
+      withId: isUpdate || isDelete,
+      onlyId: isDelete,
+      vizOp: true
+    });
+    var map = ensureOutputMap(action, output);
+    var slug = ensureNodeSlug(action);
+    var fields = collectionFieldsOfNode(schemaSrc);
+    if (isDelete) {
+      map.functionId = 'collection.delete';
+      map.openKeys = ['id', 'matchValue'];
+      map.values = {
+        id: '{{' + slug + '.id}}',
+        matchValue: '{{' + slug + '.id}}'
+      };
+      output.config.matchField = output.config.matchField || 'id';
+      action.config.activeZone = 'id';
+      action.config.activeOutputMapKey = 'id';
+    } else {
+      map.functionId = isUpdate ? 'collection.update' : 'collection.insert';
+      map.values = {};
+      map.openKeys = [];
+      fields.forEach(function(f) {
+        if (!f || !f.key || f.key === '__vizOp') return;
+        if (f.key === 'id' && !isUpdate) return;
+        map.openKeys.push(f.key);
+        map.values[f.key] = '{{' + slug + '.' + f.key + '}}';
+      });
+      if (isUpdate) {
+        output.config.matchField = output.config.matchField || 'id';
+        if (map.openKeys.indexOf('id') < 0) {
+          map.openKeys.unshift('id');
+          map.values.id = '{{' + slug + '.id}}';
+        }
+        if (map.openKeys.indexOf('matchValue') < 0) map.openKeys.push('matchValue');
+        map.values.matchValue = '{{' + slug + '.id}}';
+      } else {
+        delete map.values.id;
+        delete map.values.matchValue;
+        map.openKeys = map.openKeys.filter(function(k) { return k !== 'id' && k !== 'matchValue'; });
+        if (output.config.mapping) {
+          delete output.config.mapping.id;
+          delete output.config.mapping.matchValue;
+        }
+        output.config.matchValue = '';
+      }
+    }
+    stampSharedWriteMode(output, writeMode);
+    if (crudWriteOwnerCount(output) <= 1) syncOutputMapToNode(action, output);
+  }
+
+  function repairVizOpWriteMap(trigger) {
+    if (!isVizButtonTrigger(trigger)) return;
+    var action = composeActionAfterTrigger(trigger);
+    var output = collectionOutputAfterAction(action);
+    if (!output && trigger && trigger.innerOf) {
+      output = innerNodesOf(trigger.innerOf).filter(isCollectionOutput)[0] || null;
+    }
+    if (action && output) proposeCollectionWriteMap(action, output);
+  }
+
+  function ensureVizOpWriteChain(trigger) {
+    if (!trigger || !trigger.config) return;
+    var parsed = parseCanvasButtonTarget(trigger.config.buttonTarget);
+    if (!parsed || (parsed.op !== 'create' && parsed.op !== 'save' && parsed.op !== 'delete')) return;
+    var viz = state.nodes.find(function(n) {
+      return n && (n.id === parsed.nodeId || n.slug === parsed.nodeId);
+    });
+    var col = collectionNodeForViz(viz);
+    if (!col) return;
+    if (parsed.op !== 'delete' && !collectionFieldsOfNode(col).length) return;
+    var nexts = nodeNextIds(trigger).map(function(id) {
+      return state.nodes.find(function(n) { return n.id === id; });
+    }).filter(Boolean);
+    var action = nexts.filter(isComposeAction)[0];
+    if (!action) {
+      nexts.filter(isInsertableAction).some(function(env) {
+        action = innerNodesOf(env.id).filter(isComposeAction)[0] || null;
+        return !!action;
+      });
+    }
+    var output = action
+      ? nodeNextIds(action).map(function(id) {
+        return state.nodes.find(function(n) { return n.id === id; });
+      }).filter(isCollectionOutput)[0]
+      : nexts.filter(isCollectionOutput)[0];
+    if (!output && action) {
+      innerNodesOf(innerOwnerId(action) || '').filter(isCollectionOutput).some(function(n) {
+        output = n;
+        return true;
+      });
+    }
+    if (!action) {
+      var brickA = getBrick('action') || { id: 'action', kind: 'action' };
+      var actionName = parsed.op === 'delete' ? 'Fiche à supprimer'
+        : (parsed.op === 'save' ? 'Fiche à sauver' : 'Fiche à créer');
+      var actionSlug = parsed.op === 'delete' ? 'fiche_suppr'
+        : (parsed.op === 'save' ? 'fiche_sauver' : 'fiche');
+      action = addNodeFromBrick(brickA, (trigger.x || 0) + 240, trigger.y || 80, {
+        silent: true,
+        name: actionName,
+        slug: actionSlug
+      });
+      connectNodes(trigger.id, action.id);
+    }
+    ensureActionCollectionFields(action, col, {
+      withId: parsed.op === 'save' || parsed.op === 'delete',
+      onlyId: parsed.op === 'delete',
+      vizOp: true
+    });
+    if (!output) {
+      var brickO = getBrick('output') || { id: 'output', kind: 'action' };
+      var outName = parsed.op === 'delete' ? 'Supprimer'
+        : (parsed.op === 'save' ? 'Mettre à jour' : 'Enregistrer');
+      var outSlug = parsed.op === 'delete' ? 'supprimer'
+        : (parsed.op === 'save' ? 'maj' : 'enregistrer');
+      var outMode = parsed.op === 'delete' ? 'delete'
+        : (parsed.op === 'save' ? 'update' : 'insert');
+      output = addNodeFromBrick(brickO, (action.x || 0) + 240, action.y || (trigger.y || 80), {
+        silent: true,
+        name: outName,
+        slug: outSlug,
+        config: {
+          provider: 'collection',
+          connectorId: 'collection',
+          writeMode: outMode
+        }
+      });
+      connectNodes(action.id, output.id);
+    }
+    proposeCollectionWriteMap(action, output);
+  }
+
+  function vizButtonsBoundTriggers(node, op) {
+    var want = String((node && node.id) || '') + ':' + String(op || '');
+    var slugWant = String((node && node.slug) || '') + ':' + String(op || '');
+    return (state.nodes || []).filter(function(n) {
+      if (!isTriggerNode(n) || triggerModeOf(n) !== 'button') return false;
+      var t = String((n.config && n.config.buttonTarget) || '').trim();
+      return t === want || (!!node.slug && t === slugWant);
+    });
+  }
+
+  function vizCrudPortsHtml(node) {
+    var tid = String((node && node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    if (!isCollectionVizTemplate(tid)) return '';
+    var html = '<h4 class="agent-config-section">Boutons CRUD</h4>';
+    html += '<div class="agent-zone-list">';
+    [
+      { id: 'create', label: 'Créer' },
+      { id: 'save', label: 'Modifier' },
+      { id: 'delete', label: 'Supprimer' }
+    ].forEach(function(op) {
+      var n = nodeNextPortIds(node, op.id).length;
+      var trigs = vizButtonsBoundTriggers(node, op.id);
+      var bits = [];
+      if (n) bits.push(n + ' câble' + (n > 1 ? 's' : ''));
+      if (trigs.length) bits.push(trigs.length + ' déclencheur' + (trigs.length > 1 ? 's' : ''));
+      html += '<div class="agent-zone-preview">'
+        + '<span class="agent-zone-preview-name">' + escapeHtml(op.label) + '</span>'
+        + '<span class="agent-zone-preview-value' + (bits.length ? '' : ' is-empty') + '">'
+        + (bits.length ? bits.join(' · ') : '')
+        + '</span></div>';
+    });
+    html += '</div>';
+    return html;
+  }
+
+  function vizMapSlotsOf(node) {
+    if (window.AgentFlowVizContract && window.AgentFlowVizContract.showsUpstreamContract(node && node.config)) {
+      return window.AgentFlowVizContract.contractSlots(vizDataContractFields(node));
+    }
+    var tid = String((node && node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    var prod = findProductionTemplate(tid);
+    if (prod && Array.isArray(prod.map) && prod.map.length) return prod.map.slice();
+    var kind = (tid === 'page-layout' || !tid) && isPageVizNode(node) ? 'page' : 'content';
+    var fallback = vizFallbackTemplates(kind).filter(function(t) { return t.id === (tid || (kind === 'page' ? 'page-layout' : 'collection-card')); })[0];
+    if (!fallback) {
+      fallback = vizFallbackTemplates('page').concat(vizFallbackTemplates('content'))
+        .filter(function(t) { return t.id === tid; })[0];
+    }
+    return (fallback && fallback.map) ? fallback.map.slice() : [];
+  }
+
+  function vizMappedValue(node, slot) {
+    var cfg = (node && node.config) || {};
+    var map = cfg.map && typeof cfg.map === 'object' ? cfg.map : {};
+    var key = slot && slot.key ? slot.key : '';
+    if (key && map[key]) return String(map[key]);
+    if (slot && slot.configKey && cfg[slot.configKey]) return String(cfg[slot.configKey]);
+    return '';
+  }
+
+  function applyVizMapField(viz, key, val) {
+    if (!viz || viz.brickId !== 'visualization') return false;
+    if (!viz.config || typeof viz.config !== 'object') viz.config = {};
+    var k = String(key || '');
+    if (k.indexOf('vizMap:') === 0) {
+      var mapSlot = k.slice('vizMap:'.length);
+      if (!viz.config.map || typeof viz.config.map !== 'object') viz.config.map = {};
+      viz.config.map[mapSlot] = val;
+      var slotDef = vizMapSlotsOf(viz).filter(function(s) { return s && s.key === mapSlot; })[0];
+      if (mapSlot === 'collection') {
+        bindVizCollectionSource(viz, val);
+        return true;
+      }
+      if (slotDef && slotDef.configKey) viz.config[slotDef.configKey] = val;
+      return true;
+    }
+    if (k.indexOf('varValue:') === 0) {
+      var vk = k.slice('varValue:'.length);
+      if (!viz.config.varValues || typeof viz.config.varValues !== 'object') viz.config.varValues = {};
+      viz.config.varValues[vk] = val;
+      return true;
+    }
+    if (k === 'label') {
+      viz.config.label = val;
+      return true;
+    }
+    return false;
+  }
+
+  function vizLinkedActionFields(node) {
+    var fields = (collectContextFieldsForNode(node && node.id) || []).slice();
+    var seen = {};
+    fields.forEach(function(f) {
+      if (f && f.key) seen[f.key] = true;
+      if (f && f.localKey) seen[vizPathLocal(f.key)] = true;
+    });
+    function pushAction(action) {
+      if (!action || action.brickId !== 'action') return;
+      contractFieldsForActionNode(action).forEach(function(f) {
+        if (!f || !f.key) return;
+        var slug = ensureNodeSlug(action);
+        var key = slug ? (slug + '.' + f.key) : f.key;
+        if (seen[key] || seen[f.key]) return;
+        seen[key] = true;
+        fields.push({
+          key: key,
+          localKey: f.key,
+          label: f.label || f.key,
+          source: action.name || slug || 'Action',
+          slug: slug
+        });
+      });
+    }
+    if (node) {
+      getIncomingNodes(node.id).forEach(pushAction);
+      outgoingNodes(node, 'action').forEach(pushAction);
+      getUpstreamNodes(node.id).forEach(pushAction);
+    }
+    return fields;
+  }
+
+  function vizMapEditorHtml(action, viz) {
+    if (!viz) return '';
+    var legacyVizMap = String((viz.config && (viz.config.visualizationId || viz.config.productionTemplateId)) || '').trim();
+    if (!legacyVizMap) {
+      ensureVizInputContract(viz);
+      return outputMapEditorHtml(action, viz);
+    }
+    var html = '<div class="agent-viz-map-editor">';
+    html += '<p class="empty" style="margin:0 0 10px;">Champs de l’action « '
+      + escapeHtml((action && action.name) || 'Action')
+      + ' » vers les trous du template « '
+      + escapeHtml(vizMapTabLabel(viz))
+      + ' ». Pas une Sortie : la visualisation affiche, elle n’envoie pas.</p>';
+    html += vizCollectionAttachHtml(viz);
+    html += vizMapperAttachHtml(viz);
+    if (!vizMapSlotsOf(viz).length) {
+      html += (window.AgentFlowVizContract && window.AgentFlowVizContract.isCrudDisplay(viz && viz.config))
+        ? '<p class="empty">Aucune collection pour l’instant. Choisissez la collection à afficher.</p>'
+        : (window.AgentFlowVizContract && window.AgentFlowVizContract.isProjetDisplay(viz && viz.config))
+          ? '<p class="empty">Aucun champ du contrat de données. Reliez un bloc Entrées : ces champs sont proposés dans le prompt.</p>'
+          : '<p class="empty">Choisissez d’abord un template sur le bloc Visualisation (cards, onglets, page…).</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function vizDataContractFields(node) {
+    var out = [];
+    var seen = {};
+    function push(f, from) {
+      var key = String((f && (f.key || f.name || f.localKey)) || '').trim();
+      if (!key || seen[key]) return;
+      if (key === 'item' || key === 'items' || key === 'itemsCount') return;
+      seen[key] = true;
+      out.push({
+        key: key,
+        label: String((f && (f.label || f.key || key)) || key),
+        from: from || 'Données'
+      });
+    }
+    var upstream = node ? getUpstreamNodes(node.id) : [];
+    if (!upstream.length && node) upstream = vizDirectSources(node);
+    upstream.forEach(function(n) {
+      if (!n || n.brickId !== 'data') return;
+      var from = n.name || n.slug || 'Données';
+      contractFieldsForDataNode(n).forEach(function(f) { push(f, from); });
+      collectionListFields(n).forEach(function(f) { push(f, from); });
+      ((n.config && n.config.modelFields) || []).forEach(function(f) { push(f, from); });
+    });
+    ((node && node.config && node.config.modelFields) || []).forEach(function(f) {
+      push(f, 'Collection choisie');
+    });
+    var colId = linkedCollectionId(node);
+    if (colId) {
+      fieldsForFlowCollection(colId, collectionsInFlowForCondition(node)).forEach(function(f) {
+        push(f, 'Collection choisie');
+      });
+    }
+    return out;
+  }
+
+  function vizMapperAttachHtml(node) {
+    var slots = vizMapSlotsOf(node);
+    if (!slots.length) return '';
+    var dataFields = vizDataContractFields(node);
+    var actionFields = vizLinkedActionFields(node);
+    var dataKeys = {};
+    dataFields.forEach(function(f) { if (f && f.key) dataKeys[f.key] = true; });
+    function opts(selected) {
+      var html = '<option value="">— saisir manuellement —</option>';
+      if (dataFields.length) {
+        html += '<optgroup label="Contrat de données">';
+        dataFields.forEach(function(f) {
+          html += '<option value="' + escapeHtml(f.key) + '"' + (f.key === selected ? ' selected' : '') + '>'
+            + escapeHtml((f.label || f.key) + (f.from ? ' · ' + f.from : '')) + '</option>';
+        });
+        html += '</optgroup>';
+      }
+      var actionOpts = actionFields.filter(function(f) {
+        return f && f.key && !dataKeys[f.key] && !dataKeys[vizPathLocal(f.key)];
+      });
+      if (actionOpts.length) {
+        html += '<optgroup label="Action liée">';
+        actionOpts.forEach(function(f) {
+          html += '<option value="' + escapeHtml(f.key) + '"' + (f.key === selected ? ' selected' : '') + '>'
+            + escapeHtml((f.label || f.key) + (f.source ? ' · ' + f.source : '')) + '</option>';
+        });
+        html += '</optgroup>';
+      }
+      if (selected && selected !== '__literal__' && !dataFields.some(function(f) { return f.key === selected; })
+          && !actionFields.some(function(f) { return f && f.key === selected; })) {
+        html += '<option value="' + escapeHtml(selected) + '" selected>' + escapeHtml(selected) + '</option>';
+      }
+      return html;
+    }
+    var html = '<p class="empty" style="margin:8px 0 6px;">Titre : champ du contrat de données, ou saisi à la main. La visualisation n’invente pas le métier.</p>';
+    slots.forEach(function(slot) {
+      if (!slot || !slot.key || slot.key === 'collection') return;
+      var selected = vizMappedValue(node, slot);
+      var isTitle = slot.key === 'title';
+      html += '<div class="form-group"><label>' + escapeHtml(slot.label || slot.key) + '</label>';
+      html += '<select data-key="vizMap:' + escapeHtml(slot.key) + '">'
+        + opts(selected) + '</select>';
+      if (isTitle) {
+        var manual = String((node.config && node.config.label) || '').trim();
+        var showManual = !selected;
+        html += '<input type="text" data-key="label" maxlength="80" value="' + escapeHtml(manual) + '"'
+          + ' placeholder="Titre saisi à la main"'
+          + ' style="margin-top:6px;background:#111827;color:#e2e8f0;border-color:#1f2937;width:100%;'
+          + (showManual ? '' : 'display:none;') + '">';
+        html += '<p class="empty" style="margin:6px 0 0;">'
+          + (showManual
+            ? 'Aucun champ choisi : saisissez le titre de l’onglet.'
+            : 'Valeur du champ sur chaque ligne. Effacez le choix pour saisir un titre unique.')
+          + '</p>';
+      }
+      html += '</div>';
+    });
+    if (window.AgentFlowVizVars && typeof window.AgentFlowVizVars.extrasHtml === 'function') {
+      html += window.AgentFlowVizVars.extrasHtml(node, {
+        escapeHtml: escapeHtml,
+        optionsHtml: opts,
+        mappedValue: vizMappedValue
+      });
+    }
+    return html;
+  }
+
+  function vizCollectionSources(node) {
+    var out = [];
+    var seen = {};
+    function push(n, group) {
+      if (!n || n.brickId !== 'data') return;
+      var slug = String(n.slug || n.id || '').trim();
+      if (!slug || seen[slug]) return;
+      seen[slug] = true;
+      var name = String((n.config && (n.config.modelName || n.config.collectionNamespace)) || n.name || slug);
+      out.push({
+        key: slug,
+        label: name,
+        collectionId: String((n.config && n.config.collectionId) || ''),
+        group: group || 'flow',
+        node: n
+      });
+    }
+    if (node) getUpstreamNodes(node.id).forEach(function(n) { push(n, 'contrat'); });
+    (state.nodes || []).forEach(function(n) { push(n, 'flow'); });
+    return out;
+  }
+
+  function bindVizCollectionSource(viz, slug) {
+    if (!viz || !viz.config) return;
+    if (!viz.config.map || typeof viz.config.map !== 'object') viz.config.map = {};
+    var want = String(slug || '').trim();
+    viz.config.map.collection = want;
+    viz.config.collectionSourceSlug = want;
+    if (!want) return;
+    var hit = vizCollectionSources(viz).filter(function(r) { return r.key === want; })[0];
+    var dataNode = hit && hit.node;
+    if (!dataNode || !dataNode.config) return;
+    viz.config.collectionId = String(dataNode.config.collectionId || '');
+    viz.config.collectionNamespace = String(dataNode.config.collectionNamespace || '');
+    viz.config.modelName = String(dataNode.config.modelName || dataNode.name || '');
+    viz.config.modelFields = Array.isArray(dataNode.config.modelFields)
+      ? dataNode.config.modelFields.map(function(f) { return f && typeof f === 'object' ? Object.assign({}, f) : f; })
+      : [];
+  }
+
+  function vizCollectionAttachHtml(node) {
+    var tid = String((node && node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    var crud = !!(window.AgentFlowVizContract && window.AgentFlowVizContract.isCrudDisplay(node && node.config));
+    if (!crud && !isCollectionVizTemplate(tid)) return '';
+    if (!state.docCollectionsLoaded) loadDocCollections().then(function() { renderConfig(); });
+    var sources = vizCollectionSources(node);
+    var selected = String((node.config && node.config.map && node.config.map.collection)
+      || (node.config && node.config.collectionSourceSlug) || '').trim();
+    var colId = linkedCollectionId(node);
+    var html = '<div class="form-group"><label>Collection à afficher</label>';
+    html += '<select data-key="vizMap:collection">';
+    html += '<option value="">— saisir manuellement —</option>';
+    var contrat = sources.filter(function(s) { return s.group === 'contrat'; });
+    var others = sources.filter(function(s) { return s.group !== 'contrat'; });
+    function writeGroup(label, rows) {
+      if (!rows.length) return;
+      html += '<optgroup label="' + escapeHtml(label) + '">';
+      rows.forEach(function(s) {
+        html += '<option value="' + escapeHtml(s.key) + '"' + (s.key === selected ? ' selected' : '') + '>'
+          + escapeHtml(s.label) + '</option>';
+      });
+      html += '</optgroup>';
+    }
+    writeGroup('Contrat de données', contrat);
+    writeGroup('Dans ce flux', others);
+    if (selected && !sources.some(function(s) { return s.key === selected; })) {
+      html += '<option value="' + escapeHtml(selected) + '" selected>' + escapeHtml(selected) + '</option>';
+    }
+    html += '</select>';
+    if (!selected) {
+      html += '<select data-collection-pick="1" style="margin-top:6px;">';
+      html += '<option value="">— choisir une collection —</option>';
+      html += collectionV3OptionsHtml(colId, '');
+      html += '</select>';
+      html += '<p class="empty" style="margin:6px 0 0;">'
+        + (colId
+          ? ('Collection saisie · ' + escapeHtml(node.config.modelName || node.config.collectionNamespace || colId))
+          : 'Aucun bloc Données choisi : sélectionnez une collection.')
+        + '</p>';
+    } else {
+      html += '<p class="empty" style="margin:6px 0 0;">Lignes du bloc Données « '
+        + escapeHtml((sources.filter(function(s) { return s.key === selected; })[0] || {}).label || selected)
+        + ' ». Effacez le choix pour saisir une collection.</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function visualizationFieldsHtml(node) {
     if (!node.config || typeof node.config !== 'object') node.config = {};
-    if (!node.config.vizType) node.config.vizType = 'select';
+    var legacyViz = String((node.config.visualizationId || node.config.productionTemplateId) || '').trim();
+    if (!legacyViz) {
+      if (window.AgentFlowVizContract && window.AgentFlowVizContract.isProjetDisplay(node.config) && window.AgentFlowVizProjet) {
+        var incomingViz = getIncomingNodes(node.id).map(function(src) {
+          var stream = nodeNextPortIds(src, 'stream').indexOf(node.id) !== -1;
+          var main = nodeNextIds(src).concat(nodeNextFalseIds(src)).indexOf(node.id) !== -1;
+          var port = stream && !main ? 'Réflexion' : 'Affichage';
+          return { name: src.name || src.brickId, port: port };
+        });
+        var outgoingViz = [];
+        [
+          [nodeNextIds(node), 'Suite'],
+          [nodeNextPortIds(node, 'create'), 'Créer'],
+          [nodeNextPortIds(node, 'save'), 'Modifier'],
+          [nodeNextPortIds(node, 'delete'), 'Supprimer']
+        ].forEach(function(pair) {
+          (pair[0] || []).forEach(function(id) {
+            var hit = state.nodes.find(function(n) { return n && n.id === id; });
+            if (hit) outgoingViz.push({ name: hit.name || hit.brickId, port: pair[1] });
+          });
+        });
+        var inputRows = brickInputContractFields(node).map(function(field) {
+          var mapped = String((node.config.mapping && node.config.mapping[field.key]) || '').trim();
+          var literal = String((node.config.literals && node.config.literals[field.key]) || '').trim();
+          var value = mapped && mapped !== '__literal__' ? mapped : (literal || String(node.config[field.key] || '').trim());
+          return { label: field.label || field.key, key: field.key, value: value };
+        });
+        var vizBrick = getBrick(node.brickId) || {};
+        var vizOp = vizBrick.operations && vizBrick.operations[node.operation || 'visualization.run'];
+        var outputRows = ((vizOp && vizOp.outputMessage && vizOp.outputMessage.fields) || []).map(function(field) {
+          return { label: field.label || field.key, key: field.key };
+        });
+        return window.AgentFlowVizProjet.panelHtml({
+          incoming: incomingViz,
+          outgoing: outgoingViz,
+          inputs: inputRows,
+          outputs: outputRows,
+          contract: vizDataContractFields(node)
+        });
+      }
+      if (!(window.AgentFlowVizContract && window.AgentFlowVizContract.isCrudDisplay(node.config))) return '';
+      var crudHtml = '<div class="agent-viz-hook" style="margin:0 0 12px;padding:10px;border:1px solid #1f2937;border-radius:8px;background:#0f172a;">';
+      crudHtml += '<p class="empty" style="margin:0 0 10px;">Vue <strong style="color:#e2e8f0;">CRUD</strong>. La collection est le contenu affiché.</p>';
+      crudHtml += vizCollectionAttachHtml(node);
+      crudHtml += vizMapperAttachHtml(node);
+      if (!vizMapSlotsOf(node).length) {
+        crudHtml += '<p class="empty" style="margin:6px 0 0;color:#fbbf24;">Aucune collection pour l’instant.</p>';
+      }
+      crudHtml += '</div>';
+      return crudHtml;
+    }
+    delete node.config.vizType;
     syncVizRole(node);
     suggestVizFields(node);
     if (!Array.isArray(state.hookCatalog)) {
       loadHookCatalog().then(function() { renderConfig(); });
     }
-    var vizType = String(node.config.vizType || 'select');
+    if (!Array.isArray(state.productionTemplatesByUsage.visualization)
+        || !Array.isArray(state.productionTemplatesByUsage.page)) {
+      Promise.all([
+        loadProductionTemplates('visualization'),
+        loadProductionTemplates('page')
+      ]).then(function() { renderConfig(); });
+    }
+    ensureDefaultVizHook(node);
     var vizRole = vizRoleOf(node);
-    var valueField = String(node.config.valueField || '').trim();
-    var labelField = String(node.config.labelField || '').trim();
+    var tid = String((node.config.visualizationId || node.config.productionTemplateId) || '').trim();
     var surface = String(node.config.surface || '').trim();
-    var sources = vizDirectSources(node);
-    var ctxFields = vizContextFields(node);
-    var html = '<div class="agent-viz-simple" style="margin:0 0 12px;padding:10px;border:1px solid #1f2937;border-radius:8px;background:#0f172a;">';
-    html += '<p class="empty" style="margin:0 0 10px;">Sans IA. On attache un champ du flux amont, puis on choisit une ligne.</p>';
-    html += '<div class="form-group"><label>Type de visualisation</label>';
-    html += '<select data-key="vizType">';
-    html += '<option value="select"' + (vizType === 'select' ? ' selected' : '') + '>Liste déroulante</option>';
-    html += '<option value="page"' + (vizType === 'page' ? ' selected' : '') + '>Page (complexe)</option>';
-    html += '</select></div>';
-    html += '<p class="empty" style="margin:0 0 10px;">Rôle : <strong style="color:#e2e8f0;">'
-      + (vizRole === 'choose' ? 'choisir' : 'ajouter au flux')
-      + '</strong> — d’après le déclencheur amont'
-      + (vizRole === 'choose' ? ' (sélection de bloc).' : ' (exécution).')
-      + '</p>';
-    if (vizType === 'page') {
-      html += '<p class="empty" style="margin:8px 0 0;">Page complexe = sous-agent Design (chrome, zones). Ce bloc ne la génère pas.</p>';
+    var hookKind = hookKindOf(surface, node.config);
+    node.config.hookKind = hookKind;
+    var hookExecChoose = vizRole === 'choose' && String(node.slug || '') === 'choix_hook';
+    var hookParamChoose = vizRole === 'choose' && (nodeLane(node) === 'parametre' || String(node.slug || '') === 'choix_parametre');
+    var html = '<div class="agent-viz-hook" style="margin:0 0 12px;padding:10px;border:1px solid #1f2937;border-radius:8px;background:#0f172a;">';
+    if (hookExecChoose) {
+      html += '<p class="empty" style="margin:0 0 10px;">Cette visualisation est le hook. '
+        + 'Les paramètres des blocs se lisent en <code>hook."' + escapeHtml(node.name || node.slug || 'nom') + '".value</code>.</p>';
+    } else if (hookParamChoose) {
+      html += '<p class="empty" style="margin:0 0 10px;">Ancien bloc de paramétrage. Les paramètres se règlent dans <strong style="color:#e2e8f0;">Configuration</strong>.</p>';
+    } else {
+      html += '<p class="empty" style="margin:0 0 10px;">D’abord le <strong style="color:#e2e8f0;">hook</strong> (app par défaut), puis le <strong style="color:#e2e8f0;">template</strong> à afficher — page ou collection CRUD.</p>';
+    }
+    html += vizInheritedLayersHtml(node);
+    html += vizOuBlockHtml(node);
+    html += vizTemplateSelectHtml(node, 'all');
+    if (window.AgentFlowVizHtml && typeof window.AgentFlowVizHtml.hintHtml === 'function') {
+      html += window.AgentFlowVizHtml.hintHtml(cfg.docTemplateUrl);
+    }
+    html += vizClickNavHtml(node);
+    html += vizCrudPortsHtml(node);
+    html += vizCollectionAttachHtml(node);
+    html += vizMapperAttachHtml(node);
+    if (tid === 'page-layout') {
+      html += '<p class="empty" style="margin:0 0 8px;">Hooks créés par ce template : <strong style="color:#e2e8f0;">'
+        + escapeHtml(pageHooksOfNode(node).join(', ') || 'data') + '</strong></p>';
+    }
+    if (!surface) {
+      html += '<p class="empty" style="margin:6px 0 0;color:#fbbf24;">Choisissez le hook d’accroche.</p>';
       html += '</div>';
       return html;
     }
-    if (!sources.length) {
-      html += '<p class="empty" style="margin:8px 0 0;color:#fbbf24;">Reliez d’abord une liste (ex. Liste hooks) pour proposer Surface / Libellé / Description.</p>';
-      html += '</div>';
-      return html;
-    }
-    html += '<div class="form-group"><label>Attacher — valeur</label>';
-    html += contextFieldSelectHtml(ctxFields, valueField, 'valueField');
-    html += '</div>';
-    html += '<div class="form-group"><label>Attacher — libellé</label>';
-    html += contextFieldSelectHtml(ctxFields, labelField, 'labelField');
-    html += '</div>';
-    if (!valueField) {
-      html += '<p class="empty" style="margin:8px 0 0;color:#fbbf24;">Choisissez un champ valeur parmi l’amont.</p>';
+    if (!tid) {
+      html += '<p class="empty" style="margin:6px 0 0;color:#fbbf24;">Choisissez le template à afficher.</p>';
       html += '</div>';
       return html;
     }
     if (vizRole === 'apply') {
-      html += '<p class="empty" style="margin:8px 0 0;">À l’exécution, écrit dans le flux le hook déjà choisi (ce bloc ou le parent). Pas de nouvelle liste.</p>';
-      if (surface) {
-        html += '<p class="empty" style="margin:6px 0 0;">État sauvé : <strong style="color:#e2e8f0;">'
-          + escapeHtml(surface) + '</strong></p>';
-      }
-      html += '</div>';
-      return html;
+      html += '<p class="empty" style="margin:0 0 8px;">À l’exécution, écrit ce hook dans le flux. '
+        + 'Paramètres des blocs : <code>' + escapeHtml(hookValuePath(node)) + '</code>.</p>';
     }
-    var rows = vizRowsFromUpstream(node);
-    var localVal = vizPathLocal(valueField);
-    var localLab = vizPathLocal(labelField) || 'label';
-    html += '<div class="form-group"><label>Hook</label>';
-    html += '<select data-key="surface">';
-    html += '<option value="">— Choisir —</option>';
-    rows.forEach(function(row) {
-      var val = vizRowValue(row, localVal);
-      if (!val) return;
-      var lab = vizRowLabel(row, localLab) || val;
-      html += '<option value="' + escapeHtml(val) + '"' + (val === surface ? ' selected' : '') + '>'
-        + escapeHtml(lab) + '</option>';
+    if (hookKind === 'button') {
+      html += '<p class="empty" style="margin:8px 0 0;">Ce hook accroche un bouton (nom + image) dans la palette.</p>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function fieldTypeRules() {
+    return composeFieldTypes().map(function(t) {
+      var id = t.id;
+      var how = 'ligne de texte';
+      if (id === 'textarea') how = 'zone multiligne';
+      else if (id === 'number') how = 'saisie nombre';
+      else if (id === 'boolean') how = 'case Oui / Non';
+      else if (id === 'date') how = 'calendrier';
+      else if (id === 'datetime') how = 'date et heure';
+      else if (id === 'url' || id === 'image' || id === 'file') how = 'lien / URL';
+      else if (id === 'color') how = 'sélecteur de couleur';
+      else if (id === 'enum') how = 'liste de choix';
+      else if (id === 'array') how = 'tags (virgules)';
+      else if (id === 'text') how = 'ligne simple';
+      return { id: id, label: t.label || id, how: how };
     });
-    if (surface && !rows.some(function(row) { return vizRowValue(row, localVal) === surface; })) {
-      html += '<option value="' + escapeHtml(surface) + '" selected>' + escapeHtml(surface) + ' — hors liste</option>';
+  }
+
+  function loadAtelierPresets() {
+    if (state.atelierPresets && state.atelierPresets.length) {
+      return Promise.resolve(state.atelierPresets);
+    }
+    return fetch(API + '/atelier/presets', { headers: headers() })
+      .then(parseJson)
+      .then(function(data) {
+        state.atelierPresets = (data && Array.isArray(data.presets)) ? data.presets : [];
+        return state.atelierPresets;
+      })
+      .catch(function() {
+        if (!Array.isArray(state.atelierPresets)) state.atelierPresets = [];
+        return state.atelierPresets;
+      });
+  }
+
+  function vizHasProgrammedPage(node) {
+    if (!node || !node.config) return false;
+    if (hookKindOf(String(node.config.surface || '')) !== 'page') return false;
+    var preset = String(node.config.collectionPreset || '').trim().toLowerCase();
+    if (preset === 'hook') return false;
+    var explicit = Array.isArray(node.config.fields) && node.config.fields.length;
+    if (explicit) return true;
+    var schema = String(node.config.schemaSlug || '').trim().toLowerCase();
+    if (!schema || schema === 'hook' || schema === 'design') return false;
+    return true;
+  }
+
+  function insertableChosenSurface(node) {
+    return String((node && node.config && (node.config.executionSurface || node.config.chosenSurface)) || '').trim();
+  }
+
+  function insertableChosenList(node) {
+    var cfg = (node && node.config) || {};
+    if (Array.isArray(cfg.chosenValues) && cfg.chosenValues.length) {
+      return cfg.chosenValues.map(function(v) { return String(v || '').trim(); }).filter(Boolean);
+    }
+    var one = insertableChosenSurface(node);
+    return one ? [one] : [];
+  }
+
+  function setInsertableChosenSurface(node, surface) {
+    if (!node || !node.config) return;
+    var s = String(surface || '').trim();
+    node.config.executionSurface = s;
+    node.config.chosenSurface = s;
+    if (isInsertableHookNode(node)) node.config.hookSurface = s;
+    renderHookMenuBar();
+    if (state.activeTab === 'design') renderDesignTab();
+    renderCanvas();
+    renderConfig();
+  }
+
+  function bindHookedChoosePicker(host) {
+    if (!host) return;
+    host.querySelectorAll('[data-hook-choose-node]').forEach(function(el) {
+      el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'click', function() {
+        var id = el.getAttribute('data-hook-choose-node');
+        var node = state.nodes.find(function(n) { return n && n.id === id; });
+        if (!node) return;
+        if (el.type === 'checkbox') {
+          var values = [];
+          host.querySelectorAll('[data-hook-choose-node="' + id + '"]').forEach(function(box) {
+            if (box.type === 'checkbox' && box.checked) {
+              values.push(box.getAttribute('data-hook-choose-value'));
+            }
+          });
+          if (!node.config || typeof node.config !== 'object') node.config = {};
+          node.config.chosenValues = values;
+          setInsertableChosenSurface(node, values[0] || '');
+          return;
+        }
+        var val = el.tagName === 'SELECT'
+          ? el.value
+          : el.getAttribute('data-hook-choose-value');
+        setInsertableChosenSurface(node, val);
+      });
+    });
+  }
+
+  function hookedChoosePickerHtml(node, opts) {
+    opts = opts || {};
+    var rows = hostFlowQuoiOptions();
+    var current = insertableChosenSurface(node);
+    var selected = insertableChosenList(node);
+    var inner = packedChooseViz(insertablePackedFlow(node));
+    var widget = inner ? vizWidgetOf(inner) : 'list';
+    var nodeId = escapeHtml(node && node.id || '');
+    if (widget === 'checkbox') {
+      var checks = vizCheckboxListHtml(node && node.id || '', rows, selected, 'hook');
+      if (opts.compact) {
+        return '<div class="agent-hook-menu-item agent-hook-menu-item--checks">'
+          + '<span>' + escapeHtml((node && node.name) || 'Paramétrage') + '</span>'
+          + checks + '</div>';
+      }
+      return '<div class="agent-hooked-choose"><p class="empty" style="margin:0 0 12px;"><strong style="color:#e2e8f0;">Quoi afficher</strong> : cases à cocher de ce flux.</p>'
+        + checks + '</div>';
+    }
+    if (opts.compact) {
+      return '<label class="agent-hook-menu-item">'
+        + '<span>' + escapeHtml((node && node.name) || 'Paramétrage') + '</span>'
+        + '<select data-hook-choose-node="' + nodeId + '" class="form-control">'
+        + quoiSelectOptionsHtml(rows, current)
+        + '</select></label>';
+    }
+    var html = '<div class="agent-hooked-choose">';
+    html += '<p class="empty" style="margin:0 0 12px;"><strong style="color:#e2e8f0;">Quoi afficher</strong> : ce flux-ci '
+      + '(zones posées, blocs Données). L’onglet et le menu sont seulement <strong style="color:#e2e8f0;">où</strong> régler.</p>';
+    if (!rows.length) {
+      html += '<p class="empty">Rien à afficher dans ce flux pour l’instant — posez une zone (app) ou un bloc Données.</p>';
+    } else {
+      html += '<ul class="agent-hook-choose-list" style="list-style:none;margin:0;padding:0;">';
+      rows.forEach(function(row) {
+        var on = row.surface === current;
+        html += '<li><button type="button" class="agent-hook-choose-item' + (on ? ' is-selected' : '') + '"'
+          + ' data-hook-choose-node="' + nodeId + '" data-hook-choose-value="' + escapeHtml(row.surface) + '">';
+        html += '<strong>' + escapeHtml(row.label) + '</strong>';
+        html += ' <span class="agent-node-badge">ce flux</span>';
+        if (row.description) html += '<p class="empty" style="margin:6px 0 0;">' + escapeHtml(row.description) + '</p>';
+        html += '</button></li>';
+      });
+      html += '</ul>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function hookedChooseCatalogHtml(scope) {
+    if (!Array.isArray(state.hookCatalog)) {
+      loadHookCatalog().then(function() { renderDesignTab(); });
+    }
+    var want = String(scope || 'editor').trim();
+    var rows = hookCatalogOptions(want);
+    var html = '<div class="agent-hooked-choose">';
+    if (want === 'editor') {
+      html += '<p class="empty" style="margin:0 0 12px;">Hooks de <strong style="color:#e2e8f0;">configuration</strong> — pas les hooks app (page vierge, nav, data).</p>';
+    } else if (want === 'app') {
+      html += '<p class="empty" style="margin:0 0 12px;">Hooks de l’<strong style="color:#e2e8f0;">app</strong> : page vierge, plus une entrée par zone posée dans le projet.</p>';
+    } else {
+      html += '<p class="empty" style="margin:0 0 12px;">Liste de hooks.</p>';
+    }
+    if (!rows.length) {
+      html += '<p class="empty">Chargement de la liste…</p>';
+    } else {
+      html += '<ul class="agent-hook-choose-list" style="list-style:none;margin:0;padding:0;">';
+      rows.forEach(function(row) {
+        html += '<li style="margin:0 0 8px;padding:10px;border:1px solid #1f2937;border-radius:8px;background:#0f172a;">';
+        html += '<strong style="color:#e2e8f0;">' + escapeHtml(row.label) + '</strong>';
+        html += ' <span class="agent-node-badge">' + escapeHtml(row.scope === 'app' ? 'app' : 'config') + '</span>';
+        if (row.kind) {
+          html += ' <span class="agent-node-badge">' + escapeHtml(hookKindLabel(row.kind)) + '</span>';
+        }
+        if (row.description) {
+          html += '<p class="empty" style="margin:6px 0 0;">' + escapeHtml(row.description) + '</p>';
+        }
+        html += '</li>';
+      });
+      html += '</ul>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function vizPageFieldsOf(node) {
+    var pack = state._atelierPack || {};
+    if (pack.fields && pack.fields.length) return pack.fields;
+    var explicit = node && node.config && Array.isArray(node.config.fields) ? node.config.fields : [];
+    return explicit;
+  }
+
+  function vizPageFieldsHtml(node) {
+    if (!Array.isArray(state.atelierPresets) || !state.atelierPresets.length) {
+      loadAtelierPresets().then(function() { renderConfig(); });
+    }
+    var surface = String((node.config && node.config.surface) || '').trim();
+    var schema = String((node.config && (node.config.schemaSlug || node.config.collectionPreset)) || '').trim();
+    var fields = vizPageFieldsOf(node);
+    var html = '<p class="empty" style="margin:8px 0 10px;">Page accrochée en <strong style="color:#e2e8f0;">'
+      + escapeHtml(hookSurfaceLabel(surface))
+      + '</strong>. Le chrome (onglet / modal) est déjà là. Ici : <strong style="color:#e2e8f0;">quel champ, quel widget</strong> — mêmes règles que l’app.</p>';
+    html += '<div class="form-group"><label>Schéma de champs</label>';
+    html += '<select data-key="schemaSlug">';
+    html += '<option value="">— Choisir —</option>';
+    (state.atelierPresets || []).forEach(function(p) {
+      var id = String((p && (p.schemaSlug || p.id)) || '');
+      if (!id) return;
+      html += '<option value="' + escapeHtml(id) + '"' + (id === schema ? ' selected' : '') + '>'
+        + escapeHtml(p.name || id) + '</option>';
+    });
+    if (schema && !(state.atelierPresets || []).some(function(p) {
+      return String((p && (p.schemaSlug || p.id)) || '') === schema;
+    })) {
+      html += '<option value="' + escapeHtml(schema) + '" selected>' + escapeHtml(schema) + '</option>';
     }
     html += '</select></div>';
-    if (!rows.length) {
-      html += '<p class="empty" style="margin:6px 0 0;">Aucun hook dans l’amont. Vérifiez la collection du bloc relié.</p>';
-    } else if (!surface) {
-      html += '<p class="empty" style="margin:6px 0 0;color:#fbbf24;">Aucun hook choisi — l’exécution n’aura pas d’accroche.</p>';
+    html += '<p class="empty" style="margin:0 0 10px;">'
+      + (surface === 'modal'
+        ? 'À l’exécution : pause run, formulaire dans la modal.'
+        : (hookScopeOf(surface) === 'app'
+          ? (surface === 'app'
+            ? 'App : page user vierge. Les zones posées (nav, data…) sont des hooks à part.'
+            : 'App : zone « ' + surface + ' » de la page.')
+          : 'Dans l’éditeur : onglet. Le flux d’exécution reste à part.'))
+      + '</p>';
+    html += '<div class="agent-field-rules">';
+    fieldTypeRules().forEach(function(rule) {
+      html += '<span class="agent-field-rule"><code>' + escapeHtml(rule.label) + '</code> → '
+        + escapeHtml(rule.how) + '</span>';
+    });
+    html += '</div>';
+    if (!schema) {
+      html += '<p class="empty" style="margin:10px 0 0;color:#fbbf24;">Choisissez un schéma. Les champs s’affichent alors avec le widget de leur type.</p>';
+      return html;
     }
+    if (!fields.length) {
+      html += '<p class="empty" style="margin:10px 0 0;">Chargement des champs…</p>';
+      ensureAtelierCollectionForNode(node);
+      return html;
+    }
+    html += '<div class="agent-hook-fields" style="margin-top:12px;">';
+    fields.forEach(function(field) {
+      var type = (window.CollectionFieldTypes && CollectionFieldTypes.normalizeType)
+        ? CollectionFieldTypes.normalizeType(field.type || 'text')
+        : String(field.type || 'text');
+      var rule = fieldTypeRules().filter(function(r) { return r.id === type; })[0];
+      html += '<div class="agent-hook-field-row">'
+        + '<strong>' + escapeHtml(field.label || field.key) + '</strong>'
+        + (field.required ? ' <span class="agent-zone-preview-req">*</span>' : '')
+        + '<span class="agent-hook-field-meta">' + escapeHtml((rule && rule.label) || type)
+        + ' → ' + escapeHtml((rule && rule.how) || 'ligne') + '</span>'
+        + '</div>';
+    });
     html += '</div>';
     return html;
   }
@@ -7536,20 +17920,15 @@
     }
     var current = String(node.config.hookSurface || node.config.surface || '').trim();
     if (current === 'palette') current = '';
-    var rows = hookCatalogOptions();
-    var html = '<div class="form-group" style="margin:0 0 10px;"><label>Hook</label>';
-    html += '<select data-key="hookSurface">';
-    html += '<option value="">— Choisir —</option>';
-    rows.forEach(function(row) {
-      html += '<option value="' + escapeHtml(row.surface) + '"' + (row.surface === current ? ' selected' : '')
-        + (row.description ? ' title="' + escapeHtml(row.description) + '"' : '') + '>'
-        + escapeHtml(row.label) + '</option>';
-    });
+    var rows = hookCatalogOptions('editor');
+    var html = '<div class="form-group" style="margin:0 0 10px;"><label>Hook configuration — où afficher</label>';
+    html += '<select data-key="hookSurface" data-hook-node-id="' + escapeHtml(node.id) + '">';
+    html += hookSelectOptionsHtml(rows, current);
     html += '</select>';
     if (!rows.length) {
       html += '<p class="empty" style="margin:6px 0 0;">Chargement de la liste Hook (Surface / Libellé)…</p>';
     } else {
-      html += '<p class="empty" style="margin:6px 0 0;">Même liste que la collection Hook — pas le lieu d’accroche du bloc.</p>';
+      html += '<p class="empty" style="margin:6px 0 0;">Choisissez l’accroche : la liste s’affiche à cet endroit (onglet, configuration, panneau, modal).</p>';
     }
     html += '</div>';
     return html;
@@ -7634,29 +18013,124 @@
   }
 
   function hasSurfaceHook(surface) {
-    var legacy = state.nodes.some(function(n) {
-      if (!isHookAction(n)) return false;
-      if (!surface) return true;
-      var configured = hookConfiguredSurface(n);
-      if (!configured) return true;
-      return configured === surface;
-    });
-    if (legacy) return true;
-    var hasList = state.nodes.some(isHookCollectionNode);
-    var hookActs = state.nodes.filter(isHookComposeAction);
-    if (!surface) return hasList || hookActs.length > 0;
-    return hookActs.some(function(n) {
-      var raw = String(zoneValue(n, 'surface') || '').trim();
-      if (!raw || raw.indexOf('{{') >= 0) return true;
-      return raw === surface;
-    }) || (!hookActs.length && hasList && surface === 'tab')
-      || state.nodes.some(isInsertableHookNode)
-      || state.nodes.some(function(n) {
-        if (!n || n.brickId !== 'visualization') return false;
-        if (String((n.config && n.config.vizType) || 'select') === 'page') return false;
-        if (!surface) return true;
-        return String((n.config && n.config.surface) || 'panel') === surface;
+    if (!surface) {
+      return state.nodes.some(function(n) { return !!effectiveHookSurface(n); });
+    }
+    return nodesOnEditorSurface(surface).length > 0;
+  }
+
+  function openHookedSurface(surface) {
+    var s = String(surface || '').trim();
+    if (s === 'tab') setActiveTab('design');
+    else if (s === 'config') setActiveTab('app');
+    else setActiveTab('canvas');
+  }
+
+  function renderHookMenuBar() {
+    var host = document.getElementById('hookMenuHost');
+    if (!host) return;
+    var nodes = nodesHookedTo('menu');
+    var vizNodes = vizChooseNodesOn('menu');
+    if (!nodes.length && !vizNodes.length) {
+      host.style.display = 'none';
+      host.innerHTML = '';
+      return;
+    }
+    host.style.display = '';
+    host.innerHTML = vizNodes.map(function(n) {
+      var body = vizChooseControlHtml(n, 'menu');
+      if (!body) return '';
+      return '<label class="agent-hook-menu-item"><span>' + escapeHtml(n.name || 'Choix') + '</span>'
+        + body + '</label>';
+    }).concat(nodes.filter(function(n) {
+      return n.brickId !== 'visualization';
+    }).map(function(n) {
+      return hookedChoosePickerHtml(n, { compact: true });
+    })).join('');
+    bindVizChooseControls(host);
+    bindHookedChoosePicker(host);
+  }
+
+  function applyHookSurfaceChange(node, val) {
+    if (!node || !node.config) return;
+    val = String(val || '').trim();
+    if (val === 'palette') val = '';
+    node.config.hookSurface = val;
+    if (node.brickId === 'visualization') {
+      node.config.surface = val;
+      node.config.hookKind = hookKindOf(val, node.config);
+      if (!isListHangSurface(val)) node.config.vizWidget = '';
+    }
+    var picked = hookCatalogOptions().filter(function(r) {
+      return r.surface === val;
+    })[0];
+    if (picked && !String(node.config.label || '').trim()) node.config.label = picked.label;
+    updateConfigTabs();
+    renderCanvas();
+    renderConfig();
+    if (isConfiguratorViz(node)) {
+      setActiveTab('canvas');
+      return;
+    }
+    if (val === 'tab' || val === 'config' || val === 'configuration') openHookedSurface(val);
+    else setActiveTab('canvas');
+  }
+
+  function bindHookedSurfaceEvents(host) {
+    if (!host) return;
+    if (host.id !== 'agentConfig') {
+      host.querySelectorAll('[data-key="hookSurface"]').forEach(function(sel) {
+        sel.addEventListener('change', function() {
+          var id = sel.getAttribute('data-hook-node-id') || state.selectedNodeId;
+          var node = state.nodes.find(function(n) { return n && n.id === id; });
+          if (!node) return;
+          applyHookSurfaceChange(node, sel.value);
+        });
       });
+    }
+    host.querySelectorAll('[data-open-hook-surface]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        openHookedSurface(btn.getAttribute('data-open-hook-surface'));
+      });
+    });
+  }
+
+  function hookedSurfaceBodyHtml(node, surface) {
+    var inner = packedChooseViz(insertablePackedFlow(node));
+    var html = '<div class="agent-hooked-surface" data-hooked-node="' + escapeHtml(node.id) + '">';
+    html += '<h3 style="margin:0 0 6px;color:#e2e8f0;font-size:1.05rem;">'
+      + escapeHtml((inner && inner.name) || node.name || 'Hook') + '</h3>';
+    html += '<p class="empty" style="margin:0 0 12px;">Accroché ici (« '
+      + escapeHtml(hookSurfaceLabel(surface))
+      + ' »). L’accroche vient de la visualisation du sous-agent, pas du panneau droit.</p>';
+    html += '</div>';
+    return html;
+  }
+
+  function renderHookConfigSurface() {
+    var host = document.getElementById('hookConfigHost');
+    if (!host) return;
+    var nodes = nodesHookedTo('config').concat(nodesHookedTo('configuration'));
+    var vizNodes = vizChooseNodesOn('config').concat(vizChooseNodesOn('configuration'));
+    if (!nodes.length && !vizNodes.length) {
+      host.style.display = 'none';
+      host.innerHTML = '';
+      return;
+    }
+    host.style.display = '';
+    var html = nodes.map(function(n) { return hookedSurfaceBodyHtml(n, 'config'); }).join('');
+    vizChooseNodesOn('config').forEach(function(n) {
+      var body = vizChooseControlHtml(n, 'config');
+      if (!body) return;
+      html += '<div class="form-group agent-viz-panel-hook">';
+      html += '<label>' + escapeHtml(n.name || 'Choix') + '</label>';
+      html += body;
+      html += '</div>';
+    });
+    host.innerHTML = html;
+    bindHookedSurfaceEvents(host);
+    bindVizChooseControls(host);
+    bindHookedChoosePicker(host);
   }
 
   function loadPaletteCatalog() {
@@ -7673,6 +18147,7 @@
           applyPaletteRowToState(row);
           syncPaletteFields();
         }
+        updateConfigTabs();
         return state.paletteCatalog;
       })
       .catch(function() {
@@ -7794,7 +18269,7 @@
   }
 
   function openPaletteHookForm() {
-    state.selectedNodeId = null;
+    clearNodeSelection();
     state.selectedLink = null;
     state.paletteHookForm = false;
     setActiveTab('app');
@@ -7815,12 +18290,15 @@
       .then(function(data) {
         if (!data || !data.success) return data;
         if (node && node.config) {
-          if (data.catalogId) node.config.collectionId = data.catalogId;
-          else if (data.collectionId) node.config.collectionId = data.collectionId;
+          if (data.collectionId) node.config.collectionId = data.collectionId;
+          else if (data.catalogId) node.config.collectionId = data.catalogId;
           if (data.schemaSlug) node.config.schemaSlug = data.schemaSlug;
           if (data.slug) node.config.collectionNamespace = data.slug;
         }
         state._atelierPack = data;
+        if (window.AgentFlowVizTheme && data && data.record) {
+          state.vizDesign = AgentFlowVizTheme.mergeIntoDesign(currentVizDesign(), data.record);
+        }
         return loadDocCollections(true).then(function() {
           renderConfig();
           return data;
@@ -7902,12 +18380,20 @@
     });
   }
 
-  function brickInputContractFields(node) {
+  function brickInputContractFields(node, functionId) {
     if (!node) return [];
     var brick = getBrick(node.brickId) || {};
     var fields = (brick.inputContract && Array.isArray(brick.inputContract.fields))
       ? brick.inputContract.fields
       : [];
+    if (!fields.length && node.brickId === 'visualization') {
+      fields = [
+        { key: 'vue', label: 'Vue', required: false, type: 'text' },
+        { key: 'affichageId', label: 'Id d’affichage', required: false, type: 'text' },
+        { key: 'affichage', label: 'Contenu', required: false, type: 'textarea' },
+        { key: 'reflexion', label: 'Réflexion', required: false, type: 'textarea' }
+      ];
+    }
     if (!fields.length && node.brickId === 'ia') {
       fields = [
         { key: 'prompt', label: 'Prompt', required: true },
@@ -7921,9 +18407,26 @@
     if (isHookAction(node)) {
       return hookInputContractFields();
     }
-    if (node.brickId === 'output' && isFlowOutput(node)) {
-      ensureFlowExportFields(node);
-      return [];
+    if (node.brickId === 'output') {
+      var fnId = String(functionId || '').trim() || inferOutputFunctionId(node, null);
+      var fnFields = outputFunctionFields(node, fnId);
+      if (fnFields) {
+        return fnFields.map(function(f) {
+          return {
+            key: f.key,
+            label: f.label || f.key,
+            required: !!f.required,
+            advanced: false,
+            type: f.type || 'text',
+            table: !!f.table,
+            overlay: true
+          };
+        });
+      }
+      if (isFlowOutput(node) || isParameterOutput(node)) {
+        ensureFlowExportFields(node);
+        return [];
+      }
     }
     if (!fields.length && node.brickId === 'output') {
       fields = [
@@ -7933,21 +18436,6 @@
         { key: 'attachments', label: 'Pièces jointes', required: false, providers: ['mail'] },
         { key: 'message', label: 'Message', required: true, providers: ['facebook'] }
       ];
-    }
-    if (node.brickId === 'output' && isCollectionOutput(node)) {
-      ensureJsonModel(node);
-      return (node.config.modelFields || []).filter(function(f) {
-        return f && f.key;
-      }).map(function(f) {
-        return {
-          key: f.key,
-          label: f.label || f.key,
-          required: !!f.required,
-          advanced: false,
-          type: f.type || 'text',
-          overlay: true
-        };
-      });
     }
     var provider = nodeProvider(node);
     return fields.filter(function(f) {
@@ -7972,7 +18460,7 @@
     return String(cfg.docTemplateUrl || '').replace(/\/$/, '');
   }
 
-  function templateStudioEditUrl(template) {
+  function templateStudioEditUrl(template, node) {
     var id = String((template && (template.id || template._id)) || '').trim();
     var base = templateStudioBase();
     if (!id) return base + '/templates';
@@ -7985,10 +18473,11 @@
           + '&return=' + encodeURIComponent(window.location.href);
       }
     }
-    if (kind === 'prompt') return base + '/templates/edit/' + encodeURIComponent(id);
-    if (kind === 'html') return base + '/templates/edit/' + encodeURIComponent(id);
-    if (kind === 'word') return base + '/templates/edit/' + encodeURIComponent(id);
-    return base + '/templates/edit/' + encodeURIComponent(id);
+    var editUrl = base + '/templates/edit/' + encodeURIComponent(id);
+    var editQuery = [];
+    if (state.flowId) editQuery.push('flowId=' + encodeURIComponent(state.flowId));
+    if (node && node.id) editQuery.push('nodeId=' + encodeURIComponent(node.id));
+    return editQuery.length ? (editUrl + '?' + editQuery.join('&')) : editUrl;
   }
 
   function loadBlockTemplates(usage, force, provider) {
@@ -8321,14 +18810,13 @@
 
   function stampPairedPromptFromViz(vizNode, vizTpl) {
     var pairId = String((vizTpl && vizTpl.pairsWith) || '').trim();
-    if (!pairId) return Promise.resolve();
-    return loadProductionTemplates('ia').then(function() {
-      var pair = findProductionTemplate(pairId);
-      if (!pair) return;
-      iaNodesForVisualization(vizNode).forEach(function(ia) {
-        applyProductionTemplateToNode(ia, pair);
-      });
+    if (!pairId || pairId.indexOf('prompt-') !== 0) return Promise.resolve();
+    iaNodesForVisualization(vizNode).forEach(function(ia) {
+      if (!ia.config) ia.config = {};
+      ia.config.templateSlug = pairId;
+      ia.config.productionTemplateId = '';
     });
+    return loadBlockTemplates('ia').then(function() { renderConfig(); });
   }
 
   function instantiateVisualizationPage(node, tpl) {
@@ -8461,10 +18949,18 @@
       loadBlockTemplates(usage, false, provider).then(function() { renderConfig(); });
     }
     var id = nodeTemplateId(node);
+    var slug = String((node.config && (node.config.templateSlug || node.config.productionTemplateId)) || '').trim();
+    var list = templatesForUsage(usage, state.blockTemplatesByUsage[cacheKey] || [], provider);
+    if (!id && slug) {
+      var bySlug = list.find(function(tpl) { return String(tpl.slug || '') === slug; });
+      if (bySlug && bySlug.id) {
+        id = bySlug.id;
+        if (node && node.config) node.config.templateId = id;
+      }
+    }
     if (id && !state.blockTemplateDetails[id]) {
       loadBlockTemplateDetails(id).then(function() { renderConfig(); });
     }
-    var list = templatesForUsage(usage, state.blockTemplatesByUsage[cacheKey] || [], provider);
     var packed = id ? state.blockTemplateDetails[id] : null;
     var boundKind = normalizeListedKind(
       (packed && packed.template && packed.template.kind)
@@ -8502,7 +18998,10 @@
       if (!items.length) return;
       html += '<optgroup label="' + escapeHtml(group.label) + '">';
       items.forEach(function(tpl) {
-        html += '<option value="' + escapeHtml(tpl.id) + '"' + (tpl.id === id && boundOk ? ' selected' : '') + '>'
+        var tplSlug = String(tpl.slug || '');
+        var selected = boundOk && (tpl.id === id || (!id && slug && tplSlug === slug));
+        html += '<option value="' + escapeHtml(tpl.id) + '" data-slug="' + escapeHtml(tplSlug) + '"'
+          + (selected ? ' selected' : '') + '>'
           + escapeHtml(tpl.name || 'Sans nom') + '</option>';
       });
       html += '</optgroup>';
@@ -8538,7 +19037,7 @@
         editTpl = { id: id, kind: listed ? listed.kind : editTpl.kind, name: editTpl.name };
       }
       html += '<a class="btn-agent-ghost" data-template-edit="1" href="'
-        + escapeHtml(templateStudioEditUrl(editTpl))
+        + escapeHtml(templateStudioEditUrl(editTpl, node))
         + '" target="_blank" rel="noopener">Modifier</a>';
     }
     html += '</div>';
@@ -8620,6 +19119,7 @@
     };
     var body = { name: name, kind: kind, blockContract: contract };
     if (kind === 'prompt') {
+      body.section = 'agents';
       body.content = DEFAULT_PROMPT_TEMPLATE;
       body.promptConfig = {
         preset: 'intention',
@@ -8665,7 +19165,7 @@
         if (!node.config) node.config = {};
         node.config.templateId = newId;
         state.blockTemplatesByUsage[templatesCacheKey(usage, provider)] = null;
-        window.open(templateStudioEditUrl({ id: newId, kind: kind, name: created.name }), '_blank', 'noopener');
+        window.open(templateStudioEditUrl({ id: newId, kind: kind, name: created.name }, node), '_blank', 'noopener');
         return loadBlockTemplates(usage, true, provider).then(function() {
           return loadBlockTemplateDetails(newId, true);
         }).then(function() {
@@ -8832,11 +19332,15 @@
 
   function mappingSlotsForNode(node) {
     if (!node) return [];
+    var legacyVizMap = node.brickId === 'visualization'
+      && String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
     if (node.brickId !== 'ia' && node.brickId !== 'output'
       && node.brickId !== 'validation' && node.brickId !== 'human-doc-review'
+      && node.brickId !== 'visualization'
       && !isHookAction(node)) {
       return [];
     }
+    if (legacyVizMap) return [];
     var overlay = templateOverlayForNode(node);
     var contract = brickInputContractFields(node).filter(function(f) {
       return !overlay[f.key];
@@ -8942,6 +19446,35 @@
       out.push({ label: 'Flux', reason: 'non lié' });
     }
 
+    if (node.brickId === 'action' && !isInsertableAction(node)) {
+      listChoiceFields(node).forEach(function(field) {
+        var c = field.choice || {};
+        if (!c.sourceId && !c.sourceSlug) {
+          out.push({ label: field.label || field.key, reason: 'source non choisie' });
+        } else if (!String(fieldChoiceValue(node, field) || '').trim()) {
+          out.push({ label: field.label || field.key, reason: 'choix non fait' });
+        }
+      });
+    }
+    if (isInsertableAction(node)) {
+      var packedWarn = String(cfg.subFlowId || '').trim() && state.subAgentById[cfg.subFlowId];
+      if (packedWarn && !packedWarn._pending) {
+        collectPackedActionChoices(packedWarn, 'child').forEach(function(row) {
+          var field = row.field || {};
+          var saved = cfg.childChoices && cfg.childChoices[row.node.id];
+          var picked = saved && saved.fields && field.key ? saved.fields[field.key] : null;
+          if (!picked && saved && saved.value != null && (!saved.fields || !field.key)) picked = saved;
+          var val = picked && picked.value != null ? picked.value : fieldChoiceValue(row.node, field);
+          if (val === '' || val == null) {
+            out.push({
+              label: (field.label || field.key || row.node.name || 'Choix enfant'),
+              reason: 'choix non fait'
+            });
+          }
+        });
+      }
+    }
+
     if ((node.brickId === 'trigger' || node.kind === 'trigger')
         && String(cfg.mode || 'button') === 'webhook'
         && !String(cfg.webhookInstanceId || '').trim()) {
@@ -8950,11 +19483,13 @@
 
     if (isComposeAction(node)) {
       pruneOutputMaps(node);
+      pruneMappedViz(node);
       var vars = cfg.variables || [];
       var mappedOuts = cfg.mappedOutputIds || [];
-      if (!vars.length && !mappedOuts.length) out.push({ label: 'Champs', reason: 'non définis' });
+      if (!composeActionHasPreparedWork(node)) out.push({ label: 'Champs', reason: 'non définis' });
       vars.forEach(function(v) {
         if (!v || !v.required) return;
+        if (ensureFieldFill(v).fill === 'choice') return;
         if (String(zoneValue(node, v.key) || '').trim()) return;
         if (copyFromInherits(node, v.key)) return;
         out.push({ label: v.label || v.key, reason: 'vide' });
@@ -8963,7 +19498,7 @@
         var target = state.nodes.find(function(n) { return n.id === oid; });
         var map = getOutputMap(node, oid);
         if (!target || !map) return;
-        brickInputContractFields(target).forEach(function(slot) {
+        brickInputContractFields(target, inferOutputFunctionId(target, map)).forEach(function(slot) {
           if (!slot || !slot.required) return;
           var ov = map.values && String(map.values[slot.key] || '').trim();
           if (ov) return;
@@ -8984,14 +19519,10 @@
       }
     }
 
-    if (node.brickId === 'visualization' && String(cfg.vizType || 'select') !== 'page') {
-      var vizSrc = vizDirectSources(node);
-      if (!vizSrc.length) {
-        out.push({ label: 'Liste amont', reason: 'non reliée' });
-      } else if (!String(cfg.valueField || '').trim()) {
-        out.push({ label: 'Champ valeur', reason: 'non attaché' });
-      } else if (vizRoleOf(node) === 'choose' && !String(cfg.surface || '').trim()) {
-        out.push({ label: 'Hook', reason: 'non choisi' });
+    if (node.brickId === 'visualization') {
+      var legacyViz = String((cfg.visualizationId || cfg.productionTemplateId) || '').trim();
+      if (legacyViz && !String(cfg.surface || '').trim()) {
+        out.push({ label: 'Où', reason: 'non choisi' });
       }
     }
 
@@ -9529,17 +20060,22 @@
   }
 
   function mappingPanelHtml(node) {
-    if (node && node.brickId === 'output' && actionOwnsOutputMap(node)) {
-      var owner = outputMapOwnerAction(node);
-      var html = '<div class="agent-mapping-panel">';
-      html += '<p class="empty">Contenu préparé dans l’action'
-        + (owner ? ' « ' + escapeHtml(owner.name || 'Action') + ' »' : '')
-        + ', onglet <strong>' + escapeHtml(outputMapTabLabel(node)) + '</strong>. Ici : compte d’envoi uniquement.</p>';
-      html += '</div>';
-      return html;
+    if (node && node.brickId === 'output' && isCollectionOutput(node)) {
+      var actions = outputMapOwnerActions(node);
+      if (!actions.length) actions = getIncomingNodes(node.id).filter(isComposeAction);
+      actions.forEach(function(action) { proposeCollectionWriteMap(action, node); });
+      var colDbg = nodeLiveDebug(node)
+        || (state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[node.id] : null);
+      return (runPreviewDetailHtml(colDbg && colDbg.preview, colDbg && colDbg.error, node) || '')
+        + collectionWriteIoHtml(node, 'in')
+        + collectionWriteIoHtml(node, 'out');
     }
+    if (node && node.brickId === 'output' && actionOwnsOutputMap(node) && !isCollectionOutput(node)) {
+      return outputOwnedMapSummaryHtml(node);
+    }
+    var ioPrefix = '';
     var slots = mappingSlotsForNode(node);
-    if (!slots.length) return '';
+    if (!slots.length) return ioPrefix;
     ensureMappingConfig(node);
     if (node.brickId === 'output' && nodeProvider(node) === 'mail'
         && !isFlowOutput(node) && !isCollectionOutput(node)
@@ -9548,6 +20084,15 @@
     }
     suggestDefaultMapping(node);
     var fields = collectContextFieldsForNode(node.id).filter(function(f) { return !f.own; });
+    if (node.brickId === 'ia' || node.brickId === 'action') {
+      var mappedKeys = {};
+      fields.forEach(function(f) { if (f && f.key) mappedKeys[f.key] = true; });
+      promptVizContractFields(node).forEach(function(f) {
+        if (!f || !f.key || mappedKeys[f.key]) return;
+        mappedKeys[f.key] = true;
+        fields.push(f);
+      });
+    }
     var iaSlots = slots.filter(function(s) { return s.group !== 'template' && !s.advanced; });
     var advancedSlots = isExpertView()
       ? slots.filter(function(s) { return s.group !== 'template' && s.advanced; })
@@ -9560,7 +20105,10 @@
     }
     if (iaSlots.length) {
       html += compact ? '<h4>Entrées</h4>' : (isHookAction(node) ? '<h4>Entrées flux</h4>' : (isCollectionOutput(node) ? '<h4>Champs de la collection</h4>' : '<h4>Contrat du bloc</h4>'));
-      if (!compact) html += '<p class="empty">' + mappingHintForNode(node) + '</p>';
+      if (!compact) {
+        var mapHint = mappingHintForNode(node);
+        if (mapHint) html += '<p class="empty">' + mapHint + '</p>';
+      }
       iaSlots.forEach(function(slot) { html += mappingRowHtml(node, slot, fields); });
     } else if (tplSlots.length && !compact) {
       html += '<p class="empty">' + mappingHintForNode(node) + '</p>';
@@ -9578,7 +20126,7 @@
       tplSlots.forEach(function(slot) { html += mappingRowHtml(node, slot, fields); });
     }
     html += '</div>';
-    return html;
+    return ioPrefix + html;
   }
 
   function mappingHintForNode(node) {
@@ -9598,6 +20146,9 @@
         return 'Le template recouvre une partie du contrat. Il reste : <strong>'
           + labels.join('</strong>, <strong>') + '</strong>.';
       }
+      if (node.brickId === 'visualization') {
+        return 'Chat neuf : mappez la <strong>vue</strong>. Chat existant : mappez l’<strong>id d’affichage</strong>. Puis le <strong>contenu</strong>. La <strong>réflexion</strong> est le raisonnement du stream.';
+      }
       if (isHookAction(node)) {
         return 'Branchez <strong>surface</strong> (onglet, modal, app…), le <strong>libellé</strong>, et la page <strong>HTML / CSS</strong> déjà dessinée dans le flux. Pas de liste : une valeur fixe ou un champ amont.';
       }
@@ -9605,13 +20156,7 @@
         return 'Cochez les <strong>données déjà présentes dans le flux</strong>. Elles seront publiées sous le nom choisi — pas de contrat HTML/CSS à remplir.';
       }
       if (node.brickId === 'output' && isCollectionOutput(node)) {
-        if (!linkedCollectionId(node)) {
-          return 'Choisissez une collection client. Ses champs deviennent le contrat de sortie.';
-        }
-        if (!pending.length) {
-          return 'Ouvrez l’éditeur de collection pour définir les champs à enregistrer.';
-        }
-        return 'Branchez chaque champ de la collection sur une donnée des blocs précédents, ou une valeur fixe.';
+        return '';
       }
       if (node.brickId === 'output' && actionOwnsOutputMap(node)) {
         return 'Le contenu est préparé dans l’action (onglet de cette sortie). Ici : compte d’envoi.';
@@ -9690,6 +20235,15 @@
         node.config.literals.prompt = String(node.config.prompt || '');
       }
     }
+    var boundPrompt = String((node.config.templateId || node.config.templateSlug) || '').trim();
+    if (boundPrompt && node.config.mapping && node.config.mapping.prompt === '__literal__') {
+      var seededPrompt = String(node.config.prompt || '');
+      var literalPrompt = String((node.config.literals && node.config.literals.prompt) || '');
+      if (seededPrompt && literalPrompt === seededPrompt) {
+        delete node.config.mapping.prompt;
+        if (node.config.literals) delete node.config.literals.prompt;
+      }
+    }
     if (node.config.source !== 'custom') node.config.source = 'mapped';
     if (node.config.writeMode !== 'replace') node.config.writeMode = 'merge';
     node.operation = node.operation || 'ia.run';
@@ -9717,12 +20271,76 @@
     return html;
   }
 
+  function iaDraftPrompt(node) {
+    var id = nodeTemplateId(node);
+    if (id && !state.blockTemplateDetails[id]) loadBlockTemplateDetails(id).then(function() { renderConfig(); });
+    var tpl = id && state.blockTemplateDetails[id] && state.blockTemplateDetails[id].template;
+    var slug = String((node.config && (node.config.templateSlug || node.config.productionTemplateId)) || '').trim();
+    if (slug && !findProductionTemplate(slug)) {
+      loadProductionTemplates('ia').then(function() { renderConfig(); });
+    }
+    var prod = slug ? findProductionTemplate(slug) : null;
+    var hint = String(
+      (node.config && node.config.outputHint)
+      || (tpl && tpl.outputHint)
+      || (prod && prod.outputHint)
+      || ''
+    ).trim();
+    var prompt = String((tpl && (tpl.prompt || tpl.content)) || (prod && prod.prompt) || '').trim();
+    var context = String((tpl && tpl.context) || (prod && prod.context) || '').trim();
+    var rag = String((tpl && tpl.rag) || (prod && prod.rag) || '').trim();
+    return [context, rag, prompt, hint ? ('Format de sortie :\n' + hint) : '']
+      .map(function(part) { return String(part || '').trim(); })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  function iaLastSent(node) {
+    var dbg = nodeLiveDebug(node);
+    var preview = dbg && dbg.preview;
+    if (preview && preview.sent) return String(preview.sent);
+    var req = preview && preview.debug && preview.debug.request;
+    if (req && req.rendered) return String(req.rendered);
+    if (req && req.prompt) return String(req.prompt);
+    return '';
+  }
+
+  function iaPromptNow(node) {
+    var own = iaLastSent(node);
+    if (own) return own;
+    var stream = state.runDebug && state.runDebug.iaStream;
+    if (stream && stream.sent && (!stream.nodeId || !node || stream.nodeId === node.id)) {
+      return String(stream.sent);
+    }
+    var incoming = node ? getIncomingNodes(node.id) : [];
+    for (var i = 0; i < incoming.length; i++) {
+      var dbg = state.runDebug && state.runDebug.byNode
+        ? state.runDebug.byNode[incoming[i].id]
+        : null;
+      var preview = dbg && dbg.preview;
+      if (!preview) continue;
+      if (preview.sent) return String(preview.sent);
+      var produced = preview.debug && preview.debug.response && preview.debug.response.rendered;
+      if (produced != null && String(produced).trim()) return String(produced);
+      if (preview.zones && preview.zones.prompt) return String(preview.zones.prompt);
+      if (preview.body) return String(preview.body);
+    }
+    return '';
+  }
+
   function iaFieldsHtml(node) {
     ensureIaConfig(node);
     if (!state.entityLlmsLoaded) {
       loadEntityLlms().then(function() { renderConfig(); });
     }
-    var html = productionTemplatePanelHtml(node);
+    var html = '';
+    if (window.AgentIaSent) {
+      html += window.AgentIaSent.html({
+        sent: iaLastSent(node),
+        draft: iaDraftPrompt(node),
+        escapeHtml: escapeHtml
+      });
+    }
     html += templateBindPanelHtml(node);
     html += mappingPanelHtml(node);
     html += iaOutputContractHtml(node);
@@ -9792,9 +20410,98 @@
 
   function collectionKeyOf(col) {
     if (!col) return '';
-    var raw = col._id || col.id || col.collectionId;
-    if (raw && typeof raw === 'object') raw = raw.$oid || raw.toString();
+    var raw = col._id != null ? col._id : (col.id || col.collectionId);
+    if (raw && typeof raw === 'object') {
+      if (raw.$oid) raw = raw.$oid;
+      else if (typeof raw.toHexString === 'function') raw = raw.toHexString();
+      else if (raw.type === 'Buffer' && Array.isArray(raw.data)) {
+        raw = raw.data.map(function(b) { return Number(b).toString(16).padStart(2, '0'); }).join('');
+      } else if (raw.buffer && Array.isArray(raw.buffer.data)) {
+        raw = raw.buffer.data.map(function(b) { return Number(b).toString(16).padStart(2, '0'); }).join('');
+      } else {
+        raw = '';
+      }
+    }
     return String(raw || '').replace(/^ObjectId\("([^"]+)"\)$/, '$1');
+  }
+
+  function satelliteParentKeyOf(model) {
+    if (!model || model.satelliteParentId == null || model.satelliteParentId === '') return '';
+    var id = collectionKeyOf({ _id: model.satelliteParentId });
+    if (!id || id === 'none' || id === 'null' || id === 'undefined') return '';
+    return id;
+  }
+
+  function collectionFieldKeyOf(f) {
+    return String((f && (f.name || f.key)) || '').trim();
+  }
+
+  function mergeCollectionFieldLists(parentFields, satFields) {
+    var seen = {};
+    var out = [];
+    (parentFields || []).concat(satFields || []).forEach(function(f) {
+      var k = collectionFieldKeyOf(f);
+      if (!k || seen[k]) return;
+      seen[k] = 1;
+      out.push(f);
+    });
+    return out;
+  }
+
+  function parentElementIdOfRow(el) {
+    if (!el) return '';
+    if (el.parentElementId != null && el.parentElementId !== '') {
+      return collectionKeyOf({ _id: el.parentElementId });
+    }
+    if (el.values && el.values.parentElementId != null && el.values.parentElementId !== '') {
+      return collectionKeyOf({ _id: el.values.parentElementId });
+    }
+    return '';
+  }
+
+  function collectionElementValue(el, key) {
+    if (!el || !key) return undefined;
+    if (el.values && typeof el.values === 'object' && el.values[key] !== undefined) return el.values[key];
+    if (el[key] !== undefined) return el[key];
+    return undefined;
+  }
+
+  function joinSatelliteCollectionModel(parent, parentEls, satellite, satEls) {
+    var parentFields = (parent && parent.fields) || [];
+    var satFields = (satellite && satellite.fields) || [];
+    var fields = mergeCollectionFieldLists(parentFields, satFields);
+    var byParent = {};
+    var parentKeys = {};
+    parentFields.forEach(function(f) {
+      var k = collectionFieldKeyOf(f);
+      if (k) parentKeys[k] = 1;
+    });
+    (satEls || []).forEach(function(el) {
+      var pid = parentElementIdOfRow(el);
+      if (pid) byParent[pid] = el;
+    });
+    var elements = (parentEls || []).map(function(parentEl) {
+      var pid = collectionKeyOf(parentEl);
+      var sat = pid ? (byParent[pid] || null) : null;
+      var row = { _id: pid, parentElementId: pid };
+      parentFields.forEach(function(f) {
+        var k = collectionFieldKeyOf(f);
+        if (!k) return;
+        var v = collectionElementValue(parentEl, k);
+        if (v !== undefined) row[k] = v;
+      });
+      if (sat) {
+        satFields.forEach(function(f) {
+          var k = collectionFieldKeyOf(f);
+          if (!k || parentKeys[k]) return;
+          var v = collectionElementValue(sat, k);
+          if (v !== undefined) row[k] = v;
+        });
+        row.satelliteElementId = collectionKeyOf(sat);
+      }
+      return row;
+    });
+    return Object.assign({}, satellite, { fields: fields, elements: elements });
   }
 
   function fieldEnumFromCollection(f) {
@@ -9818,6 +20525,7 @@
         key: key,
         label: String((f && (f.label || f.name || f.key)) || key),
         type: type,
+        table: !!(f && f.table),
         unit: String((f && (f.unit || (f.validationOverrides && f.validationOverrides.unit))) || ''),
         required: !!(f && f.required),
         enum: choices.length ? choices : undefined
@@ -9853,9 +20561,19 @@
     node.config.collectionNamespace = String(model.slug || model.namespace || model.name || id);
     node.config.modelName = String(model.name || model.slug || '');
     node.config.modelFields = fieldsFromCollection(model);
-    node.config.modelRows = rowsFromCollection(model);
+    if (node.brickId === 'output') {
+      node.config.modelRows = [];
+      node.config.payload = '';
+    } else {
+      node.config.modelRows = rowsFromCollection(model);
+    }
     node.config.referenceFields = Array.isArray(model.referenceFields) ? model.referenceFields.slice() : [];
-    if (isSchemaCatalogCollection(model)) {
+    if (node.brickId === 'visualization') {
+      if (!node.config.map || typeof node.config.map !== 'object') node.config.map = {};
+      node.config.map.collection = '';
+      node.config.collectionSourceSlug = '';
+    }
+    if (node.brickId !== 'visualization' && isSchemaCatalogCollection(model)) {
       var nodeSlug = String(node.slug || '');
       node.config.schemaSlug = (nodeSlug === 'collection_design' || nodeSlug === 'design')
         ? 'design'
@@ -9867,7 +20585,7 @@
     syncJsonPayloadFromModel(node);
   }
 
-  function loadV3CollectionDetail(id) {
+  function fetchCollectionWithElements(id) {
     return docTemplateFetch('/collections/' + encodeURIComponent(id)).then(function(payload) {
       if (!payload || !payload.success || !payload.data) {
         throw new Error((payload && (payload.error || payload.message)) || 'Collection introuvable');
@@ -9879,6 +20597,18 @@
         return model;
       }).catch(function() {
         model.elements = [];
+        return model;
+      });
+    });
+  }
+
+  function loadV3CollectionDetail(id) {
+    return fetchCollectionWithElements(id).then(function(model) {
+      var parentId = satelliteParentKeyOf(model);
+      if (!parentId) return model;
+      return fetchCollectionWithElements(parentId).then(function(parent) {
+        return joinSatelliteCollectionModel(parent, parent.elements, model, model.elements);
+      }).catch(function() {
         return model;
       });
     });
@@ -9927,9 +20657,9 @@
       })
       .catch(function() {
         state.intentionPresets = [
-          { id: 'mail', label: 'Mail', slug: 'preset-intentions-mail' },
-          { id: 'reseaux-sociaux', label: 'Réseaux sociaux', slug: 'preset-intentions-reseaux-sociaux' },
-          { id: 'contact', label: 'Contact / formulaire', slug: 'preset-intentions-contact' }
+          { id: 'mail', label: 'Intention mail', slug: 'preset-intentions-mail' },
+          { id: 'reseaux-sociaux', label: 'Intention réseaux sociaux', slug: 'preset-intentions-reseaux-sociaux' },
+          { id: 'contact', label: 'Intention contact', slug: 'preset-intentions-contact' }
         ];
         state.intentionPresetsLoaded = true;
         state._intentionPresetsLoading = null;
@@ -9942,6 +20672,12 @@
     var slug = String((col && col.slug) || '');
     return slug.indexOf('preset-intentions-') === 0
       || (Array.isArray(col && col.tags) && col.tags.indexOf('preset') !== -1);
+  }
+
+  function isAgentCollection(col) {
+    var slug = String((col && col.slug) || '');
+    if (slug.indexOf('agent-') === 0) return true;
+    return Array.isArray(col && col.tags) && col.tags.indexOf('agent') !== -1;
   }
 
   function isSchemaCatalogCollection(col) {
@@ -9960,14 +20696,25 @@
 
   function collectionV3OptionsHtml(colId, presetId) {
     var html = '';
+    var agent = [];
     var schemas = [];
     var others = [];
     (state.docCollections || []).forEach(function(col) {
       var id = collectionKeyOf(col);
       if (!id || isPresetCollection(col)) return;
-      if (isSchemaCatalogCollection(col)) schemas.push(col);
+      if (isAgentCollection(col)) agent.push(col);
+      else if (isSchemaCatalogCollection(col)) schemas.push(col);
       else others.push(col);
     });
+    if (agent.length) {
+      html += '<optgroup label="Agent">';
+      agent.forEach(function(col) {
+        var id = collectionKeyOf(col);
+        html += '<option value="' + escapeHtml(id) + '"' + (colId === id && !presetId ? ' selected' : '') + '>'
+          + escapeHtml(collectionOptionLabel(col)) + '</option>';
+      });
+      html += '</optgroup>';
+    }
     if (schemas.length) {
       html += '<optgroup label="Schémas (nom / type)">';
       schemas.forEach(function(col) {
@@ -10152,12 +20899,71 @@
     node.config.payload = rows.length ? JSON.stringify(rows, null, 2) : (node.config.payload || '');
   }
 
+  function isAttachmentList(value) {
+    return Array.isArray(value) && value[0] && typeof value[0] === 'object'
+      && (value[0].filename || value[0].fileName || value[0].contentType);
+  }
+
+  function nestedValueTableHtml(value, colLabel) {
+    var rows = Array.isArray(value) ? value : [];
+    if (!rows.length) return '<span class="empty">—</span>';
+    var html = '<table class="json-model-table json-model-table--nested"><thead><tr>';
+    var first = rows[0];
+    if (first && typeof first === 'object' && !Array.isArray(first) && !isAttachmentList(rows)) {
+      var keys = Object.keys(first).filter(function(k) {
+        return k !== 'id' && k !== '_id';
+      }).slice(0, 6);
+      if (!keys.length) keys = Object.keys(first).slice(0, 4);
+      keys.forEach(function(k) {
+        html += '<th>' + escapeHtml(k) + '</th>';
+      });
+      html += '</tr></thead><tbody>';
+      rows.forEach(function(item) {
+        html += '<tr>';
+        keys.forEach(function(k) {
+          var v = item && item[k];
+          html += '<td>' + escapeHtml(v == null || v === '' ? '—' : String(v)) + '</td>';
+        });
+        html += '</tr>';
+      });
+    } else {
+      html += '<th>' + escapeHtml(colLabel || 'Valeur') + '</th></tr></thead><tbody>';
+      rows.forEach(function(item) {
+        var shown = item;
+        if (item && typeof item === 'object') {
+          shown = item.filename || item.fileName || item.name || item.email || item.value || item.text || JSON.stringify(item);
+        }
+        html += '<tr><td>' + escapeHtml(shown == null || shown === '' ? '—' : String(shown)) + '</td></tr>';
+      });
+    }
+    html += '</tbody></table>';
+    return html;
+  }
+
+  function previewCollectionCellHtml(value, field) {
+    if (Array.isArray(value) && !isAttachmentList(value)) {
+      return nestedValueTableHtml(value, (field && (field.label || field.key)) || 'Valeur');
+    }
+    if (field && field.type === 'boolean') {
+      return escapeHtml(value === true || value === 'true' ? 'oui' : 'non');
+    }
+    return escapeHtml(value == null || value === '' ? '—' : String(value));
+  }
+
   function jsonModelPreviewHtml(node) {
     var fields = (node && node.config && node.config.modelFields) || [];
     var rows = (node && node.config && node.config.modelRows) || [];
-    if (!fields.length || !rows.length) return '';
-    var max = Math.min(rows.length, 5);
+    if (!fields.length) return '';
     var html = '<div class="json-model-preview">';
+    if (!rows.length) {
+      html += '<p class="empty" style="margin:8px 0 0;">Contrat : '
+        + fields.map(function(f) {
+          return escapeHtml(f.label || f.key) + (f.required ? ' *' : '');
+        }).join(', ')
+        + '</p></div>';
+      return html;
+    }
+    var max = Math.min(rows.length, 5);
     html += '<table class="json-model-table json-model-table--preview"><thead><tr>';
     fields.forEach(function(f) {
       html += '<th>' + escapeHtml(f.label || f.key) + (f.required ? ' *' : '') + '</th>';
@@ -10168,8 +20974,8 @@
       html += '<tr>';
       fields.forEach(function(f) {
         var val = row[f.key];
-        if (f.type === 'boolean') val = val === true || val === 'true' ? 'oui' : 'non';
-        html += '<td>' + escapeHtml(val == null || val === '' ? '—' : String(val)) + '</td>';
+        html += '<td' + ((f && f.table) || Array.isArray(val) ? ' class="is-nested-cell"' : '') + '>'
+          + previewCollectionCellHtml(val, f) + '</td>';
       });
       html += '</tr>';
     }
@@ -10215,11 +21021,9 @@
 
     if (provider === 'json') {
       ensureJsonModel(node);
+      ensureIntentionListFields(node);
       if (!state.docCollectionsLoaded) loadDocCollections().then(function() { renderConfig(); });
       if (!state.intentionPresetsLoaded) loadIntentionPresets().then(function() { renderConfig(); });
-      var fieldsN = (node.config.modelFields || []).length;
-      var rowsN = (node.config.modelRows || []).length;
-      var modelName = String(node.config.modelName || '').trim();
       var colId = linkedCollectionId(node);
       var presetId = String((node.config && node.config.presetId) || '');
       html += '<div class="form-group"><label>Collection</label>';
@@ -10241,29 +21045,35 @@
       html += '</select>';
       if (state.docCollectionsError) {
         html += '<p class="empty" style="margin-top:6px; color:#fbbf24;">' + escapeHtml(state.docCollectionsError) + '</p>';
-      } else if (node.config.schemaSlug) {
-        html += '<p class="empty" style="margin-top:6px; color:#93c5fd;">Schéma · <code>'
-          + escapeHtml(node.config.schemaSlug) + '</code> — champs nom / type (pas une collection vide).</p>';
-      } else if (colId) {
-        html += '<p class="empty" style="margin-top:6px; color:#93c5fd;">Collection · <code>'
-          + escapeHtml(node.config.collectionNamespace || colId) + '</code></p>';
-      } else if (presetId) {
-        html += '<p class="empty" style="margin-top:6px;">Liste préconstruite — sera créée comme collection au premier chargement.</p>';
-      } else {
-        html += '<p class="empty" style="margin-top:6px;">Liste locale, ou une collection existante.</p>';
       }
       html += '</div>';
-      html += '<div class="form-group"><label>Modèle</label>';
-      html += '<p class="empty" style="margin:6px 0 8px;">'
-        + (modelName ? escapeHtml(modelName) + ' · ' : '')
-        + fieldsN + ' champ(s) · ' + rowsN + ' ligne(s)'
-        + '</p>';
+      html += '<div class="form-group">';
       html += '<button type="button" class="btn-agent" data-open-collection-editor="1">Ouvrir l’éditeur de collection</button>';
-      if (cfg.docTemplateUrl) {
-        html += ' <a class="btn-agent-ghost" href="' + escapeHtml(String(cfg.docTemplateUrl).replace(/\/$/, '') + '/collections') + '" target="_blank" rel="noopener">Toutes les collections</a>';
+      html += '</div>';
+      var readMode = String((node.config && node.config.readMode) || 'all').toLowerCase() === 'one' ? 'one' : 'all';
+      var readMatch = String((node.config && node.config.matchField) || '').trim();
+      var readVal = String((node.config && node.config.matchValue) || '');
+      html += '<div class="form-group"><label>Lecture</label>';
+      html += '<select data-key="readMode">';
+      html += '<option value="all"' + (readMode === 'all' ? ' selected' : '') + '>Toutes les lignes</option>';
+      html += '<option value="one"' + (readMode === 'one' ? ' selected' : '') + '>Une seule ligne</option>';
+      html += '</select></div>';
+      html += '<div class="form-group"><label>Filtrer par</label>';
+      html += '<select data-key="matchField">';
+      html += collectionMatchFieldOptionsHtml(node, readMatch, true);
+      html += '</select>';
+      if (readMatch) {
+        html += '<input type="text" data-key="matchValue" value="' + escapeHtml(readVal)
+          + '" placeholder="valeur ou {{slug.champ}}" style="margin-top:8px;">';
+        html += '<p class="empty" style="margin-top:6px;">'
+          + (readMode === 'one'
+            ? 'Première ligne dont la clé correspond.'
+            : 'Garde uniquement les lignes dont la clé correspond.')
+          + '</p>';
+      } else {
+        html += '<p class="empty" style="margin-top:6px;">Sans filtre : toute la collection'
+          + (readMode === 'one' ? ' (première ligne seulement)' : '') + '.</p>';
       }
-      html += '<p class="empty" style="margin-top:8px;">L’éditeur V3 s’ouvre dans un autre onglet. Au retour, le bloc se met à jour.</p>';
-      html += jsonModelPreviewHtml(node);
       html += '</div>';
       return html;
     }
@@ -10312,12 +21122,22 @@
 
   function outputCollectionFieldsHtml(node) {
     if (!state.docCollectionsLoaded) loadDocCollections().then(function() { renderConfig(); });
+    if (node && node.config) {
+      node.config.modelRows = [];
+      node.config.payload = '';
+    }
     ensureJsonModel(node);
     var colId = linkedCollectionId(node);
     var fieldsN = (node.config.modelFields || []).length;
     var modelName = String(node.config.modelName || '').trim();
-    var writeMode = String((node.config && node.config.writeMode) || 'insert');
-    if (writeMode !== 'upsert') writeMode = 'insert';
+    var writeMode = collectionWriteModeOf(node);
+    if (writeMode === 'insert' && node.config.mapping) {
+      delete node.config.mapping.id;
+      delete node.config.mapping.matchValue;
+      node.config.matchValue = '';
+    }
+    var matchField = collectionMatchFieldOf(node, writeMode);
+    var matchValue = String((node.config && node.config.matchValue) || '');
     var html = '<div class="form-group"><label>Collection</label>';
     html += '<select data-collection-pick="1">';
     html += '<option value="">— Choisir —</option>';
@@ -10336,19 +21156,30 @@
       html += '<p class="empty" style="margin-top:6px;">Une collection existante, ou créez-en une dans l’éditeur.</p>';
     }
     html += '</div>';
-    html += '<div class="form-group"><label>Écriture</label>';
+    html += '<div class="form-group"><label>Fonction par défaut</label>';
     html += '<select data-key="writeMode">';
-    html += '<option value="insert"' + (writeMode === 'insert' ? ' selected' : '') + '>Toujours créer une ligne</option>';
-    html += '<option value="upsert"' + (writeMode === 'upsert' ? ' selected' : '') + '>Mettre à jour si même événement</option>';
+    html += '<option value="insert"' + (writeMode === 'insert' ? ' selected' : '') + '>Créer une ligne</option>';
+    html += '<option value="update"' + (writeMode === 'update' ? ' selected' : '') + '>Mettre à jour</option>';
+    html += '<option value="upsert"' + (writeMode === 'upsert' ? ' selected' : '') + '>Créer ou mettre à jour</option>';
+    html += '<option value="delete"' + (writeMode === 'delete' ? ' selected' : '') + '>Supprimer</option>';
     html += '</select>';
-    html += '<p class="empty" style="margin-top:6px;">Une ligne par passage de ce bloc. La mise à jour reprend le même mail / commentaire (sourceRef).</p></div>';
+    html += '<p class="empty" style="margin-top:6px;">Si une Action mappe cette Sortie, c’est sa fonction qui compte. '
+      + escapeHtml(collectionCrudHint(writeMode, matchField)) + '</p></div>';
+    if (writeMode !== 'insert') {
+      html += '<div class="form-group"><label>Clé de ligne</label>';
+      html += '<select data-key="matchField">';
+      html += collectionMatchFieldOptionsHtml(node, matchField, false);
+      html += '</select>';
+      html += '<input type="text" data-key="matchValue" value="' + escapeHtml(matchValue)
+        + '" placeholder="vide = id / champ mappé / événement courant" style="margin-top:8px;">';
+      html += '<p class="empty" style="margin-top:6px;">Dans une boucle, l’id de la ligne courante suffit. Pour une intention, choisissez le champ <em>name</em>.</p></div>';
+    }
     html += '<div class="form-group">';
     html += '<button type="button" class="btn-agent" data-open-collection-editor="1">Ouvrir l’éditeur de collection</button>';
     if (cfg.docTemplateUrl) {
       html += ' <a class="btn-agent-ghost" href="' + escapeHtml(String(cfg.docTemplateUrl).replace(/\/$/, '') + '/collections') + '" target="_blank" rel="noopener">Toutes les collections</a>';
     }
     html += '<p class="empty" style="margin-top:8px;">L’éditeur V3 s’ouvre dans un autre onglet. Au retour, le schéma se met à jour — branchez ensuite les champs ci-dessous.</p>';
-    html += jsonModelPreviewHtml(node);
     html += '</div>';
     return html;
   }
@@ -10435,7 +21266,13 @@
       });
     }
     html += '</select>';
-    html += '<p class="empty" style="margin-top:6px;">Flux nommé (données du run), collection client, ou connecteur sortant.</p></div>';
+    html += '<p class="empty" style="margin-top:6px;">Flux nommé, paramètres de l’agent (self), collection, ou connecteur sortant.</p></div>';
+
+    if (isParameterOutput(node)) {
+      html += flowOutputFieldsHtml(node);
+      html += '<p class="empty" style="margin-top:8px;">Les paramètres des blocs se lisent en <code>hook."nom visualisation".value</code>.</p>';
+      return html;
+    }
 
     if (isFlowOutput(node)) {
       html += flowOutputFieldsHtml(node);
@@ -10590,16 +21427,45 @@
         { key: 'html', label: 'HTML', example: '<header>…</header>' },
         { key: 'css', label: 'CSS', example: 'header { … }' },
         { key: 'decision', label: 'Décision', example: 'approved' },
+        { key: 'fieldType', label: 'Type', example: 'text' },
+        { key: 'commitWhen', label: 'Quand', example: 'change' },
         { key: 'editedText', label: 'Texte validé', example: '…' }
       );
     }
     if (node.brickId === 'visualization') {
-      out.push(
-        { key: 'vizType', label: 'Type', example: 'select' },
-        { key: 'surface', label: 'Surface', example: 'panel' },
-        { key: 'label', label: 'Libellé', example: 'Panneau droit' },
-        { key: 'hookMounted', label: 'Accroché', example: true }
-      );
+      var legacyVizOut = String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+      if (legacyVizOut) {
+        out.push(
+          { key: 'surface', label: 'Hook', example: 'panel' },
+          { key: 'hookKind', label: 'Suite', example: 'list' },
+          { key: 'label', label: 'Libellé', example: 'Panneau droit' },
+          { key: 'hookMounted', label: 'Accroché', example: true }
+        );
+      } else {
+        nodeLocalFields(node).forEach(function(f) {
+          if (!f || !f.key) return;
+          if (out.some(function(x) { return x.key === f.key; })) return;
+          out.push(f);
+        });
+      }
+    }
+    if (node.brickId === 'trigger' || node.kind === 'trigger') {
+      vizTriggerEventFields(node).forEach(function(f) {
+        if (!f || !f.key) return;
+        if (out.some(function(x) { return x.key === f.key; })) return;
+        out.push(f);
+      });
+    }
+    if (node.brickId === 'output') {
+      outputBrickOutFields(node).forEach(function(f) {
+        if (!f || !f.key) return;
+        if (out.some(function(x) { return x.key === f.key; })) return;
+        out.push({
+          key: f.key,
+          label: f.label || humanizeFieldKey(f.key),
+          example: f.example
+        });
+      });
     }
     return out;
   }
@@ -10648,15 +21514,55 @@
     };
   }
 
+  function vizOwnContract(node) {
+    var fields = nodeLocalFields(node).map(function(f) {
+      var value = node && node.config ? node.config[f.key] : undefined;
+      return {
+        key: f.key,
+        label: f.label || f.key,
+        example: value != null && value !== '' ? value : undefined
+      };
+    });
+    var example = {};
+    fields.forEach(function(f) {
+      if (f && f.key && f.example !== undefined) example[f.key] = f.example;
+    });
+    return {
+      fields: fields,
+      example: example,
+      sources: []
+    };
+  }
+
   function contractAtNode(node, side, memo) {
     memo = memo || {};
     if (!node) return emptyFlowContract();
     var key = node.id + ':' + side;
     if (memo[key]) return memo[key];
+    var legacyViz = node.brickId === 'visualization'
+      && String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    if (node.brickId === 'visualization' && !legacyViz) {
+      var own = vizOwnContract(node);
+      memo[key] = own;
+      return own;
+    }
     var incoming = getIncomingNodes(node.id);
     var input = incoming.length
       ? unionFlowContracts(incoming.map(function(n) { return contractAtNode(n, 'out', memo); }))
       : emptyFlowContract();
+    if ((!incoming.length || !(input.fields || []).length || isVizButtonTrigger(node)) && isTriggerNode(node)) {
+      var eventFields = vizTriggerEventFields(node);
+      if (eventFields.length) {
+        input = {
+          fields: eventFields.slice(),
+          example: eventFields.reduce(function(acc, f) {
+            if (f && f.key) acc[f.key] = '{{' + f.key + '}}';
+            return acc;
+          }, {}),
+          sources: ['Formulaire bouton visualisation']
+        };
+      }
+    }
     var result = side === 'in' ? input : mergeFlowContract(input, node);
     memo[key] = result;
     return result;
@@ -10723,22 +21629,52 @@
       setContractModalTitle('Sortie — ' + name);
       return;
     }
-    var schemaHtml = (isOut && node.brickId === 'data')
-      ? dataContractPreviewHtml(node)
-      : flowContractPreviewHtml(contractAtNode(node, isOut ? 'out' : 'in'));
-    var hint = live
-      ? (isOut
-        ? 'Données réellement sorties au dernier run, puis contrat du bloc.'
-        : 'Données réellement reçues au dernier run, puis contrat du bloc.')
-      : (isOut
-        ? 'Message émis par ce bloc (données amont + champs ajoutés ici).'
+    if (isVizButtonTrigger(node) || isCollectionOutput(node)) {
+      var extra = isCollectionOutput(node)
+        ? collectionWriteIoHtml(node, isOut ? 'out' : 'in')
+        : (live ? '' : triggerEventIoHtml(node));
+      openContractModalContent(
+        (isOut ? 'Sortie' : 'Entrée') + ' — ' + name,
+        live
+          ? ''
+          : (isCollectionOutput(node)
+            ? (isOut
+              ? 'Lancez Créer / Sauver pour voir la ligne écrite.'
+              : 'Champs mappés vers la collection.')
+            : ''),
+        (live || '') + extra
+      );
+      return;
+    }
+    var ownViz = node.brickId === 'visualization'
+      && !String((node.config && (node.config.visualizationId || node.config.productionTemplateId)) || '').trim();
+    var schemaHtml;
+    if (isVizButtonTrigger(node)) {
+      schemaHtml = triggerEventIoHtml(node);
+    } else if (isCollectionOutput(node)) {
+      schemaHtml = collectionWriteIoHtml(node, isOut ? 'out' : 'in');
+    } else if (isOut && node.brickId === 'data') {
+      schemaHtml = dataContractPreviewHtml(node);
+    } else if (node.brickId === 'output') {
+      schemaHtml = outputBrickContractPreviewHtml(node, isOut ? 'out' : 'in');
+    } else if (ownViz) {
+      schemaHtml = flowContractPreviewHtml(vizOwnContract(node));
+    } else {
+      schemaHtml = flowContractPreviewHtml(contractAtNode(node, isOut ? 'out' : 'in'));
+    }
+    var hint = ownViz || live ? '' : (isOut
+      ? (node.brickId === 'output'
+        ? 'Champs émis par ce bloc après envoi / écriture.'
+        : 'Message émis par ce bloc (données amont + champs ajoutés ici).')
+      : (node.brickId === 'output'
+        ? 'Champs que ce bloc consomme (contrat de la fonction, mappé dans l’action).'
         : (node.brickId === 'ia'
           ? 'Données reçues (souvent le contrat mail / tableau amont). Le mapping du bloc IA reste prompt / contexte / RAG ; les champs du template se mappent à part.'
-          : 'Message reçu par ce bloc, avant son traitement.'));
+          : 'Message reçu par ce bloc, avant son traitement.')));
     openContractModalContent(
-      (isOut ? 'Sortie' : 'Entrée') + ' — ' + name,
+      ownViz ? ('Contrat — ' + name) : ((isOut ? 'Sortie' : 'Entrée') + ' — ' + name),
       hint,
-      (live || '') + (schemaHtml || '')
+      (ownViz ? '' : (live || '')) + (schemaHtml || '')
     );
   }
 
@@ -10771,14 +21707,23 @@
   }
 
   function dataContractButtonHtml(node) {
+    if (window.AgentFlowMailRead && window.AgentFlowMailRead.isMail(node)) {
+      return window.AgentFlowMailRead.readingHtml(node);
+    }
+    if (isCollectionListDataNode(node)) {
+      return '<div class="agent-data-test-actions">'
+        + '<button type="button" class="btn-agent" data-test-data="1">Tester la lecture</button>'
+        + '</div>';
+    }
     var kinds = allKindsForPreview(node);
     var html = '<div class="agent-data-test-actions">';
     html += '<button type="button" class="btn-agent" data-test-data="1">Tester la lecture</button>';
     if (kinds.length) {
-      html += '<button type="button" class="btn-agent-ghost agent-expert-only" id="btnOpenDataContract" data-open-data-contract="1">Voir la structure des données</button>';
+      html += '<button type="button" class="btn-agent-ghost" id="btnOpenDataContract" data-open-data-contract="1">Voir la structure des données</button>';
     }
     html += '</div>';
     html += '<p class="empty" style="margin-top:6px;">Lit le compte ou la collection de ce bloc, sans lancer l’agent.</p>';
+    html += dataIntrospectionHtml(node);
     return html;
   }
 
@@ -10835,6 +21780,8 @@
   }
 
   function closeDataTestModal() {
+    state.dataTestNodeId = null;
+    state.dataTestSig = '';
     var el = document.getElementById('dataTestModal');
     if (!el) return;
     el.classList.remove('is-open');
@@ -10863,8 +21810,8 @@
     if (typeof value === 'boolean') return value ? 'oui' : 'non';
     if (Array.isArray(value)) {
       if (!value.length) return '—';
-      if (value[0] && typeof value[0] === 'object' && (value[0].filename || value[0].name)) {
-        return value.map(function(att) { return att.filename || att.name; }).filter(Boolean).join(', ') || String(value.length);
+      if (isAttachmentList(value)) {
+        return value.map(function(att) { return att.filename || att.fileName || att.name; }).filter(Boolean).join(', ') || String(value.length);
       }
       return String(value.length) + ' élément(s)';
     }
@@ -10886,7 +21833,7 @@
     var fields = Array.isArray(preview && preview.modelFields) ? preview.modelFields : [];
     if (fields.length) {
       return fields.map(function(f) {
-        return { key: f.key, label: f.label || f.key };
+        return { key: f.key, label: f.label || f.key, table: !!(f && f.table) };
       }).filter(function(c) { return c.key; });
     }
     var preferred = [
@@ -10942,7 +21889,14 @@
         html += '<tr>';
         html += '<td>' + (i + 1) + '</td>';
         cols.forEach(function(c) {
-          html += '<td>' + escapeHtml(formatDataTestCell(row ? row[c.key] : null)) + '</td>';
+          var val = row ? row[c.key] : null;
+          var list = Array.isArray(val)
+            ? val
+            : ((c && c.table && val != null && val !== '') ? [val] : null);
+          var nested = list && !isAttachmentList(list);
+          html += '<td' + (nested || (c && c.table) ? ' class="is-nested-cell"' : '') + '>'
+            + (nested ? nestedValueTableHtml(list, c.label) : escapeHtml(formatDataTestCell(val)))
+            + '</td>';
         });
         html += '</tr>';
       });
@@ -10969,12 +21923,14 @@
   function setDataTestButtonsBusy(busy) {
     document.querySelectorAll('[data-test-data]').forEach(function(btn) {
       btn.disabled = !!busy;
-      btn.textContent = busy ? 'Lecture…' : 'Tester la lecture';
+      btn.textContent = busy ? 'Lecture…' : (btn.getAttribute('data-idle-label') || 'Tester la lecture');
     });
   }
 
   function testDataNode(node) {
     if (!node || node.brickId !== 'data') return Promise.resolve();
+    state.dataTestNodeId = null;
+    state.dataTestSig = '';
     if (state._dataTestBusy) return Promise.resolve();
     state._dataTestBusy = true;
     setDataTestButtonsBusy(true);
@@ -11044,7 +22000,7 @@
     var node = state.nodes.find(function(n) { return n.id === state.selectedNodeId; });
     if (node && node.config) {
       el.querySelectorAll('[data-field-key]').forEach(function(input) {
-        setZoneValue(node, input.getAttribute('data-field-key'), input.value);
+        applyComposeFieldInput(node, input);
       });
     }
     el.classList.remove('is-open');
@@ -11085,7 +22041,7 @@
       tip.style.left = left + 'px';
       tip.style.top = top + 'px';
     }
-    container.querySelectorAll('.agent-compose-field[data-hint], [data-insert-snippet][data-hint]').forEach(function(btn) {
+    container.querySelectorAll('.agent-compose-field[data-hint], [data-insert-snippet][data-hint], [data-insert-object][data-hint]').forEach(function(btn) {
       btn.addEventListener('mouseenter', function() { show(btn); });
       btn.addEventListener('mouseleave', hideComposeFieldTip);
       btn.addEventListener('focus', function() { show(btn); });
@@ -11096,14 +22052,25 @@
   }
 
   function focusedComposeField(container, node) {
-    var active = container.querySelector('[data-field-key]:focus');
+    var active = container.querySelector('[data-field-key]:focus, [data-output-map-key]:focus, [data-output-mail-slot]:focus');
     if (active) return active;
+    var mail = node.config && node.config.activeOutputMail;
+    if (mail && mail.slot != null && mail.row != null) {
+      var mailEl = container.querySelector('[data-output-mail-row="' + String(mail.row).replace(/"/g, '')
+        + '"][data-output-mail-slot="' + String(mail.slot).replace(/"/g, '') + '"]');
+      if (mailEl) return mailEl;
+    }
+    var outKey = node.config && node.config.activeOutputMapKey;
+    if (outKey) {
+      var outEl = container.querySelector('[data-output-map-key="' + String(outKey).replace(/"/g, '') + '"]');
+      if (outEl) return outEl;
+    }
     var key = node.config && node.config.activeZone;
     if (key) {
       var el = container.querySelector('[data-field-key="' + key.replace(/"/g, '') + '"]');
       if (el) return el;
     }
-    return container.querySelector('[data-field-key]');
+    return container.querySelector('[data-field-key], [data-output-map-key], [data-output-mail-slot]');
   }
 
   function composeFieldTypeOf(node, key) {
@@ -11155,26 +22122,25 @@
   function refreshComposeModal(node) {
     var body = document.getElementById('actionComposeModalBody');
     if (!body) return;
-    var keepKey = node.config && node.config.activeZone;
     var openSources = readComposeOpenSources(body);
     body.innerHTML = actionComposeEditorHtml(node);
     bindComposeEditor(body, node);
     applyComposeOpenSources(body, openSources);
-    if (keepKey) {
-      var el = body.querySelector('[data-field-key="' + keepKey.replace(/"/g, '') + '"]');
-      if (el) el.focus();
-    }
+    var el = focusedComposeField(body, node);
+    if (el) el.focus();
   }
 
   function bindComposeEditor(container, node) {
     if (!container || !node) return;
     container._node = node;
+    bindActionChoiceEvents(container);
     bindComposeFieldTips(container);
+    bindComposeObjInspect(container);
     container.querySelectorAll('.agent-compose-source').forEach(function(source) {
       var bar = source.querySelector('.agent-compose-source-head') || source.querySelector('.agent-compose-source-toggle');
       if (!bar) return;
       bar.addEventListener('click', function(ev) {
-        if (ev.target.closest('[data-insert-snippet], [data-insert]')) return;
+        if (ev.target.closest('[data-insert-snippet], [data-insert], [data-insert-object]')) return;
         ev.preventDefault();
         ev.stopPropagation();
         var open = source.classList.toggle('is-open');
@@ -11213,9 +22179,26 @@
     container.querySelectorAll('[data-field-key]').forEach(function(input) {
       input.addEventListener('focus', function() {
         node.config.activeZone = input.getAttribute('data-field-key');
+        node.config.activeOutputMapKey = '';
+        node.config.activeOutputMail = null;
       });
       input.addEventListener('input', function() {
-        setZoneValue(node, input.getAttribute('data-field-key'), input.value);
+        applyComposeFieldInput(node, input);
+      });
+    });
+    container.querySelectorAll('[data-output-map-key]').forEach(function(input) {
+      input.addEventListener('focus', function() {
+        node.config.activeOutputMapKey = input.getAttribute('data-output-map-key');
+        node.config.activeOutputMail = null;
+      });
+    });
+    container.querySelectorAll('[data-output-mail-slot]').forEach(function(input) {
+      input.addEventListener('focus', function() {
+        node.config.activeOutputMail = {
+          row: input.getAttribute('data-output-mail-row'),
+          slot: input.getAttribute('data-output-mail-slot')
+        };
+        node.config.activeOutputMapKey = '';
       });
     });
     container.querySelectorAll('button[data-side-tab]').forEach(function(btn) {
@@ -11235,6 +22218,16 @@
         setComposeFieldRequired(node, box.getAttribute('data-set-field-required'), box.checked);
         renderCanvas();
       });
+    });
+    container.querySelectorAll('[data-set-field-table]').forEach(function(box) {
+      box.addEventListener('change', function() {
+        setComposeFieldTable(node, box.getAttribute('data-set-field-table'), box.checked);
+        refreshComposeModal(node);
+        renderCanvas();
+      });
+    });
+    bindComposeTableControls(container, node, function() {
+      refreshComposeModal(node);
     });
     container.querySelectorAll('[data-field-label]').forEach(function(input) {
       input.addEventListener('keydown', function(ev) {
@@ -11262,50 +22255,10 @@
         if (slugEl) slugEl.textContent = '{{' + ensureNodeSlug(node) + '.' + oldKey + '}}';
       });
     });
-    container.querySelectorAll('[data-insert], [data-insert-snippet]').forEach(function(btn) {
+    container.querySelectorAll('[data-insert], [data-insert-snippet], [data-insert-object]').forEach(function(btn) {
       btn.addEventListener('mousedown', function(ev) { ev.preventDefault(); });
       btn.addEventListener('click', function() {
-        var snippetId = btn.getAttribute('data-insert-snippet') || '';
-        var nsSlug = btn.getAttribute('data-ns-slug') || '';
-        var dataInsert = btn.getAttribute('data-insert') || '';
-        var ta = focusedComposeField(container, node);
-        if (!ta && !((node.config && node.config.variables) || []).length) {
-          addComposeZone(node, 'texte', 'Texte');
-          refreshComposeModal(node);
-          ta = focusedComposeField(container, node);
-        }
-        if (!ta) return;
-        var token = '';
-        var cursorOffset = null;
-        if (snippetId === 'ns-loop-open' || snippetId === 'ns-loop' || snippetId === 'items-digest') {
-          var slug = nsSlug || upstreamDataSlug(node) || 'donnees';
-          var open = '{{#' + slug + '[i]}}';
-          var close = '{{/' + slug + '}}';
-          var current = ta.value || '';
-          var selStart = typeof ta.selectionStart === 'number' ? ta.selectionStart : current.length;
-          var selEnd = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : selStart;
-          var selected = current.slice(selStart, selEnd);
-          if (selected) {
-            token = open + '\n' + selected + '\n' + close;
-          } else {
-            token = open + '\n\n' + close;
-            cursorOffset = open.length + 1;
-          }
-        } else if (snippetId === 'ns-loop-close') {
-          var closeSlug = nsSlug || upstreamDataSlug(node) || 'donnees';
-          token = '{{/' + closeSlug + '}}';
-        } else {
-          token = dataInsert;
-        }
-        var start = typeof ta.selectionStart === 'number' ? ta.selectionStart : String(ta.value || '').length;
-        var end = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : start;
-        var v = ta.value || '';
-        ta.value = v.slice(0, start) + token + v.slice(end);
-        var caret = start + (cursorOffset != null ? cursorOffset : token.length);
-        ta.selectionStart = ta.selectionEnd = caret;
-        ta.focus();
-        setZoneValue(node, ta.getAttribute('data-field-key'), ta.value);
-        node.config.activeZone = ta.getAttribute('data-field-key');
+        applyComposeInsert(container, node, btn);
       });
     });
     var addZone = container.querySelector('[data-add-zone]');
@@ -11342,6 +22295,7 @@
       btn.addEventListener('click', function() {
         node.config.activeComposeTab = btn.getAttribute('data-compose-tab') || 'fields';
         node.config.pickingOutput = false;
+        node.config.pickingFunctionFor = '';
         refreshComposeModal(node);
       });
     });
@@ -11355,7 +22309,50 @@
     container.querySelectorAll('[data-pick-output]').forEach(function(btn) {
       btn.addEventListener('click', function() {
         var out = state.nodes.find(function(n) { return n.id === btn.getAttribute('data-pick-output'); });
-        if (out) addOutputMap(node, out);
+        if (out) beginPickFunction(node, out);
+        refreshComposeModal(node);
+        renderCanvas();
+      });
+    });
+    container.querySelectorAll('[data-pick-viz]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var viz = state.nodes.find(function(n) { return n.id === btn.getAttribute('data-pick-viz'); });
+        if (viz) addVizMap(node, viz);
+        refreshComposeModal(node);
+        renderCanvas();
+      });
+    });
+    container.querySelectorAll('[data-remove-viz-map]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        removeVizMap(node, btn.getAttribute('data-remove-viz-map'));
+        refreshComposeModal(node);
+        renderCanvas();
+      });
+    });
+    container.querySelectorAll('.agent-viz-map-editor [data-key]').forEach(function(input) {
+      input.addEventListener('change', function() {
+        var viz = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!viz || viz.brickId !== 'visualization') return;
+        applyVizMapField(viz, input.getAttribute('data-key'), input.value);
+        refreshComposeModal(node);
+        renderCanvas();
+      });
+    });
+    container.querySelectorAll('.agent-viz-map-editor [data-collection-pick]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        var viz = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!viz || viz.brickId !== 'visualization') return;
+        applyCollectionChoice(viz, sel.value).then(function() {
+          refreshComposeModal(node);
+          renderCanvas();
+        });
+      });
+    });
+    container.querySelectorAll('[data-pick-output-fn]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var outId = String((node.config && node.config.pickingFunctionFor) || '').trim();
+        var out = state.nodes.find(function(n) { return n.id === outId; });
+        if (out) addOutputMap(node, out, btn.getAttribute('data-pick-output-fn'));
         refreshComposeModal(node);
         renderCanvas();
       });
@@ -11364,6 +22361,7 @@
     if (cancelPick) {
       cancelPick.addEventListener('click', function() {
         node.config.pickingOutput = false;
+        node.config.pickingFunctionFor = '';
         refreshComposeModal(node);
       });
     }
@@ -11381,6 +22379,79 @@
         setOutputMapCopyFrom(node, out, sel.value);
         refreshComposeModal(node);
         renderCanvas();
+      });
+    });
+    container.querySelectorAll('[data-output-function]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        var map = ensureOutputMap(node, out);
+        map.functionId = String(sel.value || '').trim();
+        syncOutputMapToNode(node, out);
+        refreshComposeModal(node);
+        renderCanvas();
+      });
+    });
+    container.querySelectorAll('[data-set-output-map-table]').forEach(function(box) {
+      box.addEventListener('change', function() {
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        setOutputMapTable(node, out, box.checked);
+        refreshComposeModal(node);
+        renderCanvas();
+      });
+    });
+    container.querySelectorAll('[data-output-mail-row]').forEach(function(input) {
+      input.addEventListener('input', function() {
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        setOutputMapMailCell(
+          node,
+          out,
+          input.getAttribute('data-output-mail-row'),
+          input.getAttribute('data-output-mail-slot'),
+          composeEditorValue(input)
+        );
+      });
+    });
+    container.querySelectorAll('[data-output-mail-add]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        addOutputMapMailRow(node, out);
+        refreshComposeModal(node);
+      });
+    });
+    container.querySelectorAll('[data-output-mail-remove]').forEach(function(btn) {
+      btn.addEventListener('click', function(ev) {
+        ev.preventDefault();
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        removeOutputMapMailRow(node, out, btn.getAttribute('data-output-mail-remove'));
+        refreshComposeModal(node);
+      });
+    });
+    container.querySelectorAll('[data-output-slot-map]').forEach(function(sel) {
+      sel.addEventListener('change', function() {
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        setOutputMapSlotMap(node, out, sel.getAttribute('data-output-slot-map'), sel.value);
+        refreshComposeModal(node);
+      });
+    });
+    container.querySelectorAll('[data-output-slot-explode]').forEach(function(box) {
+      box.addEventListener('change', function() {
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        setOutputMapSlotFlag(node, out, box.getAttribute('data-output-slot-explode'), 'explode', box.checked);
+      });
+    });
+    container.querySelectorAll('[data-output-slot-unique]').forEach(function(box) {
+      box.addEventListener('change', function() {
+        var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
+        if (!out) return;
+        setOutputMapSlotFlag(node, out, box.getAttribute('data-output-slot-unique'), 'unique', box.checked);
       });
     });
     container.querySelectorAll('[data-add-output-slot]').forEach(function(sel) {
@@ -11406,12 +22477,53 @@
       input.addEventListener('input', function() {
         var out = state.nodes.find(function(n) { return n.id === node.config.activeComposeTab; });
         if (!out) return;
-        setOutputMapValue(node, out, input.getAttribute('data-output-map-key'), input.value);
+        setOutputMapValue(node, out, input.getAttribute('data-output-map-key'), composeEditorValue(input));
       });
       input.addEventListener('change', function() {
         renderCanvas();
       });
     });
+    container.querySelectorAll('[data-compose-mix]').forEach(function(el) {
+      el.addEventListener('keydown', function(ev) {
+        if (ev.key === 'Enter' && !el.classList.contains('is-multiline')) ev.preventDefault();
+      });
+      el.addEventListener('paste', function(ev) {
+        ev.preventDefault();
+        var text = (ev.clipboardData || window.clipboardData).getData('text/plain') || '';
+        if (looksLikeAgentNodesPack(text)) return;
+        document.execCommand('insertText', false, text);
+      });
+      el.addEventListener('blur', function() {
+        var inspect = container.querySelector('[data-obj-inspect]');
+        var inspectOpen = inspect && !inspect.hasAttribute('hidden') && inspect.innerHTML;
+        applyComposeFieldInput(node, el);
+        if (inspectOpen) return;
+        var selected = el.querySelector('.agent-compose-obj.is-selected');
+        var token = selected && selected.getAttribute('data-token');
+        var raw = serializeComposeMix(el);
+        var next = composeMixInnerHtml(raw, composeMixRowVar(el), composeMixSourceSlug(el));
+        if (el.innerHTML !== next) el.innerHTML = next;
+        if (token) {
+          var chips = el.querySelectorAll('.agent-compose-obj');
+          for (var i = 0; i < chips.length; i++) {
+            if (chips[i].getAttribute('data-token') === token) {
+              chips[i].classList.add('is-selected');
+              break;
+            }
+          }
+        }
+      });
+    });
+    if (window.AgentFlowVizVars && typeof window.AgentFlowVizVars.bind === 'function') {
+      window.AgentFlowVizVars.bind(container, node, {
+        render: function() { refreshComposeModal(node); renderCanvas(); },
+        addActionVar: function(key, label) {
+          addComposeZone(node, key, label);
+          var found = (node.config.variables || []).find(function(v) { return v && v.key === key; });
+          if (found) found.type = 'text';
+        }
+      });
+    }
   }
 
   function refreshOpenActionComposeModal() {
@@ -11421,6 +22533,136 @@
     if (node && node.brickId === 'action' && !isFunctionAction(node)) {
       refreshComposeModal(node);
     }
+    if (node && node.brickId === 'visualization') {
+      refreshVizComposeModal(node);
+    }
+  }
+
+  function vizCollectSourceFieldKeys(source) {
+    var keys = [];
+    if (!source) return keys;
+    var skip = { length: 1, item: 1, items: 1, itemIndex: 1, itemNumber: 1, i: 1 };
+    source.querySelectorAll('[data-insert], [data-viz-add-field]').forEach(function(btn) {
+      if (btn.getAttribute('data-insert-snippet')) return;
+      var key = btn.getAttribute('data-viz-add-field') || vizFieldKeyFromInsert(btn.getAttribute('data-insert'));
+      if (!key) return;
+      var local = vizPathLocal(key);
+      if (skip[local]) return;
+      if (keys.indexOf(key) === -1) keys.push(key);
+    });
+    return keys;
+  }
+
+  function bindVizComposeSources(container) {
+    if (!container) return;
+    var node = state.nodes.find(function(n) { return n && n.id === state.selectedNodeId; });
+    container.querySelectorAll('.agent-compose-source').forEach(function(source, idx) {
+      var objectId = 'viz-obj-' + idx;
+      source.setAttribute('data-viz-object-id', objectId);
+      var bar = source.querySelector('.agent-compose-source-head') || source.querySelector('.agent-compose-source-toggle');
+      if (!bar) return;
+      bar.setAttribute('draggable', 'true');
+      bar.setAttribute('title', 'Glisser l’objet complet vers les champs libres');
+      bar.addEventListener('dragstart', function(e) {
+        bar._vizDragged = true;
+        e.dataTransfer.setData('text/plain', 'viz-object:' + objectId);
+        e.dataTransfer.effectAllowed = 'copy';
+        source.classList.add('is-dragging');
+      });
+      bar.addEventListener('dragend', function() {
+        source.classList.remove('is-dragging');
+      });
+      bar.addEventListener('click', function(ev) {
+        if (bar._vizDragged) {
+          bar._vizDragged = false;
+          ev.preventDefault();
+          ev.stopPropagation();
+          return;
+        }
+        if (ev.target.closest('[data-viz-add-field], [data-insert], [data-insert-snippet]')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        var open = source.classList.toggle('is-open');
+        var btn = source.querySelector('[data-toggle-source]');
+        if (btn) btn.textContent = open ? 'Replier' : 'Ouvrir';
+      });
+    });
+    container.querySelectorAll('.agent-compose-field[data-insert], .agent-compose-field[data-viz-add-field]').forEach(function(btn) {
+      btn.setAttribute('draggable', 'true');
+      btn.addEventListener('dragstart', function(e) {
+        e.stopPropagation();
+        var key = btn.getAttribute('data-viz-add-field') || vizFieldKeyFromInsert(btn.getAttribute('data-insert'));
+        if (!key) return;
+        e.dataTransfer.setData('text/plain', 'viz-field:' + key);
+        e.dataTransfer.effectAllowed = 'copy';
+      });
+    });
+    var drop = container.querySelector('.agent-compose-main');
+    if (drop) {
+      function hasVizDrag(e) {
+        var types = e.dataTransfer && e.dataTransfer.types;
+        if (!types) return false;
+        return Array.prototype.indexOf.call(types, 'text/plain') !== -1
+          || Array.prototype.indexOf.call(types, 'Text') !== -1;
+      }
+      drop.addEventListener('dragover', function(e) {
+        if (!hasVizDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        drop.classList.add('is-drag-over');
+      });
+      drop.addEventListener('dragleave', function(e) {
+        if (e.relatedTarget && drop.contains(e.relatedTarget)) return;
+        drop.classList.remove('is-drag-over');
+      });
+      drop.addEventListener('drop', function(e) {
+        e.preventDefault();
+        drop.classList.remove('is-drag-over');
+        if (!node || node.brickId !== 'visualization') return;
+        var raw = String(e.dataTransfer.getData('text/plain') || '');
+        var fieldKey = raw.indexOf('viz-field:') === 0 ? raw.slice('viz-field:'.length) : '';
+        var objectId = raw.indexOf('viz-object:') === 0 ? raw.slice('viz-object:'.length) : '';
+        if (fieldKey) {
+          addVizDisplayField(node, fieldKey);
+        } else if (objectId) {
+          var source = container.querySelector('[data-viz-object-id="' + String(objectId).replace(/"/g, '') + '"]');
+          addVizObjectFromSource(node, source);
+        }
+        afterVizFieldEdit();
+      });
+    }
+  }
+
+  function refreshVizComposeModal(node) {
+    var body = document.getElementById('actionComposeModalBody');
+    if (!body || !node) return;
+    var openSources = readComposeOpenSources(body);
+    body.innerHTML = vizComposeEditorHtml(node);
+    bindVizChooseControls(body);
+    bindHookedSurfaceEvents(body);
+    bindVizComposeSources(body);
+    bindVizFieldEditor(body);
+    applyComposeOpenSources(body, openSources);
+  }
+
+  function openVizComposeModal(node, focusKey) {
+    if (!node || node.brickId !== 'visualization') return;
+    ensureVizFields(node);
+    var el = ensureActionComposeModal();
+    applyExpertViewClass();
+    var title = el.querySelector('#actionComposeModalTitle');
+    if (title) title.textContent = (node.name && node.name !== 'Visualisation') ? node.name : 'Champs de la visualisation';
+    refreshVizComposeModal(node);
+    el.removeAttribute('hidden');
+    el.classList.add('is-open');
+    el.style.display = 'flex';
+    var focus = null;
+    if (focusKey) {
+      el.querySelectorAll('[data-viz-field-label]').forEach(function(inp) {
+        if (!focus && inp.getAttribute('data-viz-field-label') === focusKey) focus = inp;
+      });
+    }
+    if (focus) setTimeout(function() { focus.focus(); }, 0);
   }
 
   function openActionComposeModal(node, focusKey) {
@@ -11479,6 +22721,16 @@
         if (node && node.brickId === 'action') openActionComposeModal(node);
         return;
       }
+      if (t.closest('[data-open-viz-compose]')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var vizBtn = t.closest('[data-open-viz-compose]');
+        var vizNode = state.nodes.find(function(n) { return n.id === state.selectedNodeId; });
+        if (vizNode && vizNode.brickId === 'visualization') {
+          openVizComposeModal(vizNode, vizBtn && vizBtn.getAttribute('data-viz-focus-field'));
+        }
+        return;
+      }
       if (t.closest('[data-close-compose-modal]')) {
         ev.preventDefault();
         closeActionComposeModal();
@@ -11507,10 +22759,16 @@
     if (!n || !n.config) return;
     if (n.brickId !== 'data' && !isCollectionOutput(n)) return;
     var id = linkedCollectionId(n);
-    if (!id) return;
-    loadV3CollectionDetail(id)
+    if (!id && !(n.config && (n.config.collectionNamespace || n.config.modelName || n.config.schemaSlug))) return;
+    loadDocCollections().then(function() {
+      var hit = matchDocCollectionForNode(n);
+      if (hit) bindNodeToDocCollection(n, hit);
+      id = linkedCollectionId(n);
+      if (!id) return null;
+      return loadV3CollectionDetail(id);
+    })
       .then(function(model) {
-        applyCollectionToNode(n, model);
+        if (model) applyCollectionToNode(n, model);
         return loadDocCollections(true);
       })
       .then(function() {
@@ -11522,7 +22780,6 @@
 
   function openCollectionEditor(node, mode) {
     if (!node) return;
-    var id = linkedCollectionId(node);
     function go(collectionId, pageMode) {
       state._collectionEditorOpen = true;
       saveFlow({ silent: true }).catch(function() { /* on ouvre quand même */ }).then(function() {
@@ -11531,20 +22788,34 @@
         if (!win) window.location.href = url;
       });
     }
-    if (id) {
-      var hasFields = Array.isArray(node.config.modelFields) && node.config.modelFields.length;
-      go(id, mode || (hasFields ? 'elements' : 'edit'));
-      return;
-    }
-    var suggested = String((node.config && node.config.modelName) || '').trim() || 'Nouvelle collection';
-    var name = window.prompt('Nom de la collection (éditeur V3)', suggested);
-    if (!name) return;
-    createDocCollection(name.trim(), node).then(function(model) {
-      renderCanvas();
-      renderConfig();
-      go(collectionKeyOf(model) || linkedCollectionId(node), 'edit');
-    }).catch(function(err) {
-      window.alert('Impossible de créer la collection : ' + ((err && err.message) || err));
+    loadDocCollections().then(function() {
+      var hit = matchDocCollectionForNode(node);
+      var id = hit ? bindNodeToDocCollection(node, hit) : '';
+      if (id) {
+        var hasFields = (Array.isArray(node.config.modelFields) && node.config.modelFields.length)
+          || (hit && Array.isArray(hit.fields) && hit.fields.length);
+        go(id, mode || (hasFields ? 'elements' : 'edit'));
+        return;
+      }
+      if (linkedCollectionId(node)) {
+        var base = String(cfg.docTemplateUrl || '').replace(/\/index\.php$/i, '').replace(/\/$/, '');
+        window.alert('Cette collection n’est plus liée au catalogue. Choisissez-la dans l’onglet Collections.');
+        if (base) {
+          state._collectionEditorOpen = true;
+          window.open(base + '/collections', 'gdriCollectionEditor');
+        }
+        return;
+      }
+      var suggested = String((node.config && node.config.modelName) || '').trim() || 'Nouvelle collection';
+      var name = window.prompt('Nom de la collection (éditeur V3)', suggested);
+      if (!name) return;
+      createDocCollection(name.trim(), node).then(function(model) {
+        renderCanvas();
+        renderConfig();
+        go(collectionKeyOf(model) || linkedCollectionId(node), 'edit');
+      }).catch(function(err) {
+        window.alert('Impossible de créer la collection : ' + ((err && err.message) || err));
+      });
     });
   }
 
@@ -11638,6 +22909,13 @@
         ev.preventDefault();
         ev.stopPropagation();
         if (state.selectedLink) openLinkContract(state.selectedLink);
+        return;
+      }
+      if (t.closest('[data-open-output-map-owner]')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        var ownerBtn = t.closest('[data-open-output-map-owner]');
+        openOutputMapOnAction(ownerBtn.getAttribute('data-open-output-map-owner'), ownerBtn.getAttribute('data-output-id'));
         return;
       }
       var portBtn = t.closest('[data-open-port-contract]');
@@ -11767,8 +23045,35 @@
       return inst ? ('webhook · ' + (inst.name || instanceIdOf(inst))) : 'webhook';
     }
     if (m === 'cron') return 'cron';
+    if (m === 'chat' || m === 'message') return 'message du chat';
     if (m === 'block' || m === 'select' || m === 'import') return 'bloc · sélection / import';
+    if (m === 'open' || m === 'load' || m === 'mount' || m === 'appear') {
+      var scope = String((config && config.openScope) || 'app');
+      var target = String((config && config.openTarget) || '').trim();
+      var lab = scope === 'page' ? 'page' : (scope === 'hook' ? 'hook' : 'app');
+      return 'ouverture · ' + lab + (target ? ' · ' + target : '');
+    }
+    var btn = String((config && config.buttonTarget) || '').trim();
+    if (btn) {
+      var hit = listCanvasVizButtons().filter(function(b) { return b.id === btn; })[0];
+      return 'bouton · ' + (hit ? hit.title : btn);
+    }
     return 'bouton';
+  }
+
+  function openTriggerPreviewHref(node) {
+    if (!runPageUrl || !state.flowId) return '';
+    var scope = String((node && node.config && node.config.openScope) || 'app').trim().toLowerCase();
+    if (scope !== 'page' && scope !== 'hook') scope = 'app';
+    var target = String((node && node.config && node.config.openTarget) || '').trim();
+    var sep = runPageUrl.indexOf('?') >= 0 ? '&' : '?';
+    var href = runPageUrl + sep + 'flowId=' + encodeURIComponent(state.flowId)
+      + '&space=' + encodeURIComponent(editorSpace || 'entity')
+      + '&open=' + encodeURIComponent(scope);
+    if (target && (scope === 'page' || scope === 'hook')) {
+      href += '&target=' + encodeURIComponent(target);
+    }
+    return href;
   }
 
   function dataNodeSummary(config) {
@@ -11782,10 +23087,16 @@
       var name = String((config && config.modelName) || '').trim();
       var id = String((config && (config.collectionId || config.collectionNamespace)) || '').trim();
       var prefix = id ? 'collection' : 'liste';
-      if (name && rows) return prefix + ' · ' + name + ' (' + rows + ')';
-      if (rows) return prefix + ' · ' + rows + ' ligne(s)';
-      if (id) return 'collection · ' + (name || id);
-      return raw ? 'liste · saisi' : 'liste';
+      var readMode = String((config && config.readMode) || 'all').toLowerCase() === 'one' ? 'une' : '';
+      var matchField = String((config && config.matchField) || '').trim();
+      var base = '';
+      if (name && rows) base = prefix + ' · ' + name + ' (' + rows + ')';
+      else if (rows) base = prefix + ' · ' + rows + ' ligne(s)';
+      else if (id) base = 'collection · ' + (name || id);
+      else base = raw ? 'liste · saisi' : 'liste';
+      if (matchField) base += ' · ' + matchField;
+      if (readMode) base += ' · ' + readMode;
+      return base;
     }
     if (provider === 'database') {
       var src = String((config && config.dbSource) || 'intentions');
@@ -11820,9 +23131,20 @@
       if (nFields) label += ' · ' + nFields + ' champ' + (nFields > 1 ? 's' : '');
       return label;
     }
+    if (provider === 'parametre' || provider === 'parameter' || provider === 'self'
+        || connectorId === 'parametre' || connectorId === 'parameter' || connectorId === 'self') {
+      var paramName = String((config && config.exportName) || 'hook').trim() || 'hook';
+      return 'Self · ' + paramName + '.parametre';
+    }
     if (provider === 'collection' || connectorId === 'collection') {
       var name = String((config && (config.modelName || config.collectionNamespace || config.collectionId)) || '').trim();
-      return name ? ('Collection · ' + name) : 'Collection';
+      var mode = String((config && config.writeMode) || 'insert').toLowerCase();
+      var modeLabel = mode === 'update' ? 'update'
+        : mode === 'upsert' ? 'upsert'
+        : mode === 'delete' || mode === 'remove' ? 'delete'
+        : 'insert';
+      var label = name ? ('Collection · ' + name) : 'Collection';
+      return label + ' · ' + modeLabel;
     }
     var type = connectorTypeById(connectorId);
     var typeName = (type && type.name) || outputProviderLabel(provider || connectorId);
@@ -11989,6 +23311,7 @@
       var actionsData = results[3];
       state.dataContracts = (contractsData && contractsData.contracts) || state.dataContracts;
       state.actionContracts = (actionsData && actionsData.contracts) || state.actionContracts;
+      state.outputContracts = (actionsData && actionsData.outputs) || state.outputContracts;
       state.zoneContracts = (actionsData && actionsData.zones) || state.zoneContracts;
       state.connectorTypes = (typesData && (typesData.data || typesData.connectors)) || [];
       if (!Array.isArray(state.connectorTypes)) state.connectorTypes = [];
@@ -12188,6 +23511,9 @@
         help: 'Webhooks déjà posés sur les connecteurs. Entrées s’aligne sur le même canal.'
       });
     }
+    if (key === 'buttonTarget') {
+      return vizButtonTargetSelectHtml(value);
+    }
     if (key === 'instanceId' && opts.brickId === 'data') {
       return connectorInstanceSelectHtml({
         key: 'instanceId',
@@ -12221,12 +23547,18 @@
       return '<div class="form-group"><label class="agent-check"><input type="checkbox" data-key="' + key + '" data-type="boolean"' + checked + '><span>' + title + '</span></label></div>';
     }
     if (key === 'body' || key === 'message' || (schema && schema.format === 'textarea')) {
-      return '<div class="form-group"><label>' + title + '</label><textarea rows="4" data-key="' + key + '">' + (value != null ? value : '') + '</textarea></div>';
+      return '<div class="form-group"><label>' + title + '</label><textarea rows="4" data-key="' + key + '">'
+        + escapeHtml(value != null ? value : '') + '</textarea></div>';
     }
     if (schema && schema.enum) {
       var enumLabels = (schema.enumLabels && typeof schema.enumLabels === 'object') ? schema.enumLabels : {};
+      var enumValues = schema.enum.slice();
+      if (key === 'mode' && opts.brickId === 'trigger') {
+        enumValues = enumValues.filter(function(opt) { return opt !== 'block'; });
+        if (value != null && value !== '' && enumValues.indexOf(String(value)) === -1) enumValues.push(String(value));
+      }
       return '<div class="form-group"><label>' + title + '</label><select data-key="' + key + '">'
-        + schema.enum.map(function(opt) {
+        + enumValues.map(function(opt) {
           var lab = enumLabels[opt] || (key === 'op' ? logicOpLabel(opt) : opt);
           return '<option value="' + opt + '"' + (String(value) === String(opt) ? ' selected' : '') + '>'
             + escapeHtml(lab) + '</option>';
@@ -12236,7 +23568,22 @@
       return '<div class="form-group"><label>' + title + '</label><input type="number" data-key="' + key + '" value="' + (value != null ? value : (schema.default || '')) + '"></div>';
     }
     var inputType = (schema && schema.format === 'email') ? 'email' : ((schema && schema.format === 'uri') ? 'url' : 'text');
-    return '<div class="form-group"><label>' + title + '</label><input type="' + inputType + '" data-key="' + key + '" value="' + (value != null ? value : '') + '"></div>';
+    return '<div class="form-group"><label>' + title + '</label><input type="' + inputType + '" data-key="' + key + '" value="'
+      + escapeHtml(value != null && typeof value !== 'object' ? value : '') + '"></div>';
+  }
+
+  function vizSchemaFieldVisible(prop, config) {
+    var when = prop && prop.showWhen;
+    if (!when || typeof when !== 'object') return true;
+    var cfg = config || {};
+    return Object.keys(when).every(function(key) {
+      var actual = cfg[key];
+      if (actual == null || actual === '') {
+        if (key === 'vizMode') actual = 'projet';
+        else if (key === 'displayType') actual = 'parametrique';
+      }
+      return String(actual) === String(when[key]);
+    });
   }
 
   function triggerFieldVisible(key, config) {
@@ -12244,7 +23591,14 @@
     if (key === 'pollIntervalMinutes' || key === 'webhookPath') return false;
     var mode = String((config && config.mode) || 'button');
     if (key === 'webhookInstanceId') return mode === 'webhook';
-    if (key === 'blockOnSelect' || key === 'blockOnImport') return mode === 'block';
+    if (key === 'blockOnSelect' || key === 'blockOnImport') return false;
+    if (key === 'buttonTarget') return mode === 'button' || mode === 'manual';
+    if (key === 'openScope') return mode === 'open' || mode === 'load' || mode === 'mount' || mode === 'appear';
+    if (key === 'openTarget') {
+      if (mode !== 'open' && mode !== 'load' && mode !== 'mount' && mode !== 'appear') return false;
+      var scope = String((config && config.openScope) || 'app');
+      return scope === 'page' || scope === 'hook';
+    }
     if (mode !== 'cron') return false;
     var preset = String((config && config.preset) || 'daily');
     if (key === 'preset' || key === 'hour' || key === 'minute') return true;
@@ -12470,7 +23824,8 @@
     if (key === 'pollByDate' || key === 'pollByCount' || key === 'lookbackHours' || key === 'pollLimit') return false;
     if (key === 'payload' || key === 'dbSource' || key === 'presetId' || key === 'schemaSlug' || key === 'fieldsFrom') return false;
     if (key === 'collectionNamespace' || key === 'collectionId' || key === 'modelName' || key === 'modelFields'
-      || key === 'modelRows' || key === 'referenceFields') return false;
+      || key === 'modelRows' || key === 'referenceFields'
+      || key === 'readMode' || key === 'matchField' || key === 'matchValue') return false;
     return true;
   }
 
@@ -12486,10 +23841,11 @@
     if (key === 'to' || key === 'subject' || key === 'body' || key === 'message' || key === 'templateId') return false;
     if (key === 'provider' || key === 'instanceId' || key === 'accountRef' || key === 'pageId' || key === 'connectorId') return false;
     if (key === 'collectionId' || key === 'collectionNamespace' || key === 'modelName' || key === 'modelFields'
-      || key === 'modelRows' || key === 'writeMode' || key === 'referenceFields') return false;
+      || key === 'modelRows' || key === 'writeMode' || key === 'referenceFields'
+      || key === 'matchField' || key === 'matchValue') return false;
     if (key === 'exportName' || key === 'exportFields' || key === 'copyFrom') return false;
     var p = String((config && config.provider) || '').toLowerCase();
-    if (key === 'action') return p === 'facebook';
+    if (key === 'action') return false;
     if (key === 'usePreviousRoute') return p === 'mail' || p === 'facebook';
     if (key === 'attachPrevious') return p === 'mail';
     if (key === 'emitUrl' || key === 'emitMethod') return p === 'webhook' || p === 'http';
@@ -12511,12 +23867,17 @@
       || (link.portId === 'false' ? 'Faux'
         : (link.portId === 'true' ? 'Vrai'
           : (link.portId === 'body' ? 'Répéter'
-            : (link.portId === 'done' ? 'Terminé' : 'Sortie'))));
+            : (link.portId === 'done' ? 'Terminé'
+              : (link.portId === 'stream' ? 'Stream' : 'Sortie')))));
     var html = '<h3>Lien</h3>';
     html += '<p class="empty" style="margin-bottom:12px;">' + escapeHtml(srcName) + ' (' + portLabel + ') → ' + escapeHtml(tgtName) + '</p>';
-    html += runIoShortcutHtml(source);
-    html += '<p class="empty" style="margin-bottom:12px;">Contrat de données qui circule sur ce lien (sortie du bloc amont, éventuellement enrichie).</p>';
-    html += '<button type="button" class="btn-agent-ghost" data-open-link-contract="1">Voir le contrat de données</button>';
+    var mailQuiet = (window.AgentFlowMailRead && window.AgentFlowMailRead.isMail(source))
+      || isCollectionListDataNode(source);
+    if (!mailQuiet) {
+      html += runIoShortcutHtml(source);
+      html += '<p class="empty" style="margin-bottom:12px;">Contrat de données qui circule sur ce lien (sortie du bloc amont, éventuellement enrichie).</p>';
+      html += '<button type="button" class="btn-agent-ghost" data-open-link-contract="1">Voir le contrat de données</button>';
+    }
     html += '<button type="button" class="btn-agent-ghost btn-agent-danger" id="btnDeleteLink" style="margin-top:12px;">Supprimer ce lien</button>';
     host.innerHTML = html;
     var delLink = document.getElementById('btnDeleteLink');
@@ -12528,21 +23889,51 @@
   function renderConfig() {
     var host = document.getElementById('agentConfig');
     if (!host) return;
-    if (state.selectedLink && !state.selectedNodeId) {
+    (state.nodes || []).forEach(function(n) {
+      if (n && isComposeAction(n)) pruneItemRowsFromCompose(n);
+    });
+    if (state.selectedLink && !selectedIdList().length) {
       renderLinkConfig(host);
       return;
     }
+    var many = selectedIdList();
+    if (many.length > 1) {
+      var names = selectedNodes().map(function(n) { return n.name || n.brickId; });
+      var htmlMany = '<h3 style="margin:0 0 8px;color:#e2e8f0;">' + many.length + ' blocs sélectionnés</h3>';
+      htmlMany += '<p class="empty" style="margin:0 0 12px;">' + escapeHtml(names.slice(0, 6).join(', '))
+        + (names.length > 6 ? '…' : '') + '</p>';
+      htmlMany += '<p class="empty" style="margin:0 0 12px;">Ctrl+clic pour ajouter / retirer · glisser un cadre sur le canvas · '
+        + 'Ctrl+C copier · Ctrl+V coller · Ctrl+X couper · Ctrl+Z annuler · Suppr tout retirer.</p>';
+      htmlMany += '<button type="button" class="btn-agent" id="btnWrapSelectedNodes" style="margin:0 8px 8px 0;">Encapsuler en sous-agent</button>';
+      htmlMany += '<button type="button" class="btn-agent" id="btnCopySelectedNodes" style="margin:0 8px 8px 0;">Copier</button>';
+      htmlMany += '<button type="button" class="btn-agent-ghost btn-agent-danger" id="btnDeleteSelectedNodes">Supprimer la sélection</button>';
+      host.innerHTML = htmlMany;
+      var wrapBtn = document.getElementById('btnWrapSelectedNodes');
+      if (wrapBtn) wrapBtn.addEventListener('click', function() { encapsulateSelection(); });
+      var copyBtn = document.getElementById('btnCopySelectedNodes');
+      if (copyBtn) copyBtn.addEventListener('click', function() { copySelectedNodes(); });
+      var delMany = document.getElementById('btnDeleteSelectedNodes');
+      if (delMany) delMany.addEventListener('click', function() { deleteSelectedNode(); });
+      return;
+    }
     var node = state.nodes.find(function(n) { return n.id === state.selectedNodeId; });
+    if (node) repairClipboardDumpOnNode(node);
     if (!node) {
       if (state.paletteHookForm) {
         host.innerHTML = paletteHookFormHtml();
         bindPaletteHookForm(host);
         return;
       }
-      host.innerHTML = '<p class="empty">Sélectionnez un bloc ou un lien sur le canvas.</p>';
+      var emptyPanel = panelVizPickersHtml();
+      host.innerHTML = (emptyPanel || '') + '<p class="empty">Sélectionnez un bloc ou un lien sur le canvas.</p>';
+      bindVizChooseControls(host);
       return;
     }
     state.paletteHookForm = false;
+    if (isInsertableHookNode(node)) {
+      renderInsertableHookConfig(host, node);
+      return;
+    }
     var brick = getBrick(node.brickId) || {};
     var schema = null;
     if (node.kind === 'trigger' && brick.trigger && brick.trigger.configSchema) {
@@ -12554,32 +23945,53 @@
     }
 
     if (node.brickId === 'trigger') {
-      var rawMode = String((node.config && node.config.mode) || 'button');
-      if (rawMode !== 'cron' && rawMode !== 'webhook' && rawMode !== 'block') node.config.mode = 'button';
+      var rawMode = String((node.config && node.config.mode) || 'button').toLowerCase();
+      if (rawMode === 'message') rawMode = 'chat';
+      if (rawMode === 'chat') node.config.mode = 'chat';
+      else if (rawMode !== 'cron' && rawMode !== 'webhook' && rawMode !== 'block' && rawMode !== 'open' && rawMode !== 'load' && rawMode !== 'mount' && rawMode !== 'appear') node.config.mode = 'button';
     }
 
-    var html = '<div class="agent-node-identity">';
+    var html = node.brickId === 'visualization' ? '' : panelVizPickersHtml();
+    html += '<div class="agent-node-identity">';
     html += '<label>Nom du bloc</label>';
     html += '<input type="text" data-node-name value="' + escapeHtml(node.name || brick.name || '') + '" placeholder="'
       + escapeHtml(brick.name || 'Bloc') + '">';
     if (isExpertView()) {
       html += '<p class="empty agent-node-slug-hint">Namespace <code>{{' + escapeHtml(ensureNodeSlug(node)) + '.*}}</code></p>';
     }
-    html += runIoShortcutHtml(node);
+    if (!isTriggerNode(node)) html += runIoShortcutHtml(node);
     if (isExpertView()) {
       html += '<label>Identifiant</label>';
       html += '<input type="text" data-node-slug value="' + escapeHtml(node.slug || '') + '">';
     }
     html += '</div>';
     html += nodeWarningsHtml(node);
-    if (brick.description && node.brickId !== 'data' && node.brickId !== 'action' && node.brickId !== 'ia' && node.brickId !== 'condition') {
+    if (brick.description && node.brickId !== 'data' && node.brickId !== 'action' && node.brickId !== 'ia' && node.brickId !== 'condition' && node.brickId !== 'visualization') {
       html += '<p class="empty" style="margin-bottom:12px;">' + brick.description + '</p>';
     }
-    if (node.brickId === 'trigger' && node.config.mode === 'button') {
-      html += '<p class="empty" style="margin-bottom:12px; color:#94a3b8;">Le bouton ▶ Lancer démarre l’agent. Pour un événement canal, passez en mode Webhook et choisissez une instance connecteur.</p>';
+    if (node.brickId === 'trigger') {
+      html += '<button type="button" class="btn-agent-ghost" id="btnWrapTriggerChain" style="margin:0 0 12px;">Encapsuler la chaîne en sous-agent</button>';
     }
-    if (node.brickId === 'trigger' && node.config.mode === 'block') {
-      html += '<p class="empty" style="margin-bottom:12px; color:#94a3b8;">À la sélection ou à l’import d’un bloc : la liste de hooks se met à jour, puis tu choisis l’accroche dans le panneau droit. Pas d’IA.</p>';
+    if (node.brickId === 'trigger' && triggerModeOf(node) === 'button'
+        && /:(create|save|delete)$/.test(String((node.config && node.config.buttonTarget) || ''))) {
+      var beforeChain = state.nodes.length;
+      ensureVizOpWriteChain(node);
+      if (state.nodes.length !== beforeChain) {
+        render();
+        return;
+      }
+    }
+    if (node.brickId === 'trigger' && triggerModeOf(node) === 'open') {
+      html += '<p class="empty" style="margin-bottom:12px; color:#94a3b8;">À l’ouverture : app, une page, ou un hook (data…). '
+        + 'Ce n’est pas le bouton Lancer — reliez Entrées → Visualisation sur cette chaîne.';
+      var preview = openTriggerPreviewHref(node);
+      if (preview) {
+        html += ' <a href="' + escapeHtml(preview) + '" target="_blank" rel="noopener">Tester</a>.';
+      }
+      html += '</p>';
+    }
+    if (node.brickId === 'trigger' && node.config.mode === 'chat') {
+      html += '<p class="empty" style="margin-bottom:12px; color:#94a3b8;">Un message du chat démarre cette chaîne.</p>';
     }
     if (node.brickId === 'trigger' && node.config.mode === 'webhook') {
       html += '<p class="empty" style="margin-bottom:12px; color:#94a3b8;">Le webhook est configuré dans Connecteurs. Ici on choisit lequel écoute cet agent. Entrées se préremplit sur le même canal.</p>';
@@ -12617,10 +24029,14 @@
     }
 
     if (node.brickId === 'human-doc-review' || node.brickId === 'validation') {
+      html += validationHowFieldsHtml(node);
       html += vizBlockDataHtml(node);
     }
     if (node.brickId === 'visualization') {
-      html += visualizationFieldsHtml(node);
+      ensureVizInputContract(node);
+      var legacyVizPanel = String((node.config.visualizationId || node.config.productionTemplateId) || '').trim();
+      if (legacyVizPanel) html += visualizationFieldsHtml(node);
+      else html += mappingPanelHtml(node);
     }
 
     var incoming = getIncomingNodes(node.id);
@@ -12630,36 +24046,48 @@
     var outgoingFalse = nodeNextFalseIds(node).map(function(id) {
       return state.nodes.find(function(n) { return n.id === id; });
     }).filter(Boolean);
-    html += '<div class="agent-conn-panel">';
-    html += '<div class="agent-conn-row"><span>Entrée' + (incoming.length > 1 ? 's (' + incoming.length + ')' : '') + '</span><strong>' + escapeHtml(namesList(incoming)) + '</strong>'
-      + '<button type="button" class="btn-agent-ghost agent-expert-only" data-open-port-contract="in" style="margin-left:auto;">Contrat</button></div>';
+    var contractBtnClass = (node.brickId === 'output' || node.brickId === 'visualization' || isVizButtonTrigger(node))
+      ? 'btn-agent-ghost'
+      : 'btn-agent-ghost agent-expert-only';
+    var mailQuiet = (window.AgentFlowMailRead && window.AgentFlowMailRead.isMail(node))
+      || isCollectionListDataNode(node);
+    function contractBtn(side) {
+      if (mailQuiet) return '';
+      return '<button type="button" class="' + contractBtnClass + '" data-open-port-contract="'
+        + side + '" style="margin-left:auto;">Contrat</button>';
+    }
+    var connHtml = '<div class="agent-conn-panel">';
+    if (!isTriggerNode(node)) {
+      connHtml += '<div class="agent-conn-row"><span>Entrée' + (incoming.length > 1 ? 's (' + incoming.length + ')' : '') + '</span><strong>' + escapeHtml(namesList(incoming)) + '</strong>'
+        + contractBtn('in') + '</div>';
+    }
     if (isConditionNode(node) && isCaseCondition(node)) {
       namedOutputPorts(node).forEach(function(p) {
         var targets = nodeNextPortIds(node, p.id).map(function(id) {
           return state.nodes.find(function(n) { return n.id === id; });
         }).filter(Boolean);
-        html += '<div class="agent-conn-row"><span>' + escapeHtml(p.label) + '</span><strong>'
+        connHtml += '<div class="agent-conn-row"><span>' + escapeHtml(p.label) + '</span><strong>'
           + escapeHtml(namesList(targets)) + '</strong></div>';
       });
-      html += '<p class="empty agent-expert-only" style="margin-top:8px;">Tirez depuis un <strong>cas</strong> ou <strong>Défaut</strong>.</p>';
+      connHtml += '<p class="empty agent-expert-only" style="margin-top:8px;">Tirez depuis un <strong>cas</strong> ou <strong>Défaut</strong>.</p>';
     } else if (isConditionNode(node)) {
-      html += '<div class="agent-conn-row"><span>Vrai</span><strong>' + escapeHtml(namesList(outgoing)) + '</strong>'
+      connHtml += '<div class="agent-conn-row"><span>Vrai</span><strong>' + escapeHtml(namesList(outgoing)) + '</strong>'
         + '<button type="button" class="btn-agent-ghost agent-expert-only" data-open-port-contract="out" style="margin-left:auto;">Contrat</button></div>';
-      html += '<div class="agent-conn-row"><span>Faux</span><strong>' + escapeHtml(namesList(outgoingFalse)) + '</strong></div>';
-      html += '<p class="empty agent-expert-only" style="margin-top:8px;">Tirez depuis le port <strong>Vrai</strong> ou <strong>Faux</strong>. Plusieurs blocs peuvent être reliés à chaque sortie.</p>';
+      connHtml += '<div class="agent-conn-row"><span>Faux</span><strong>' + escapeHtml(namesList(outgoingFalse)) + '</strong></div>';
+      connHtml += '<p class="empty agent-expert-only" style="margin-top:8px;">Tirez depuis le port <strong>Vrai</strong> ou <strong>Faux</strong>. Plusieurs blocs peuvent être reliés à chaque sortie.</p>';
     } else if (isLoopNode(node)) {
-      html += '<div class="agent-conn-row"><span>Répéter</span><strong>' + escapeHtml(namesList(outgoing)) + '</strong>'
+      connHtml += '<div class="agent-conn-row"><span>Répéter</span><strong>' + escapeHtml(namesList(outgoing)) + '</strong>'
         + '<button type="button" class="btn-agent-ghost agent-expert-only" data-open-port-contract="out" style="margin-left:auto;">Contrat</button></div>';
-      html += '<div class="agent-conn-row"><span>Terminé</span><strong>' + escapeHtml(namesList(outgoingFalse)) + '</strong></div>';
-      html += '<p class="empty agent-expert-only" style="margin-top:8px;">Port <strong>Répéter</strong> → premier bloc du cycle. Reliez le <strong>dernier</strong> bloc du cycle vers cette boucle. Port <strong>Terminé</strong> → la suite.</p>';
+      connHtml += '<div class="agent-conn-row"><span>Terminé</span><strong>' + escapeHtml(namesList(outgoingFalse)) + '</strong></div>';
+      connHtml += '<p class="empty agent-expert-only" style="margin-top:8px;">Port <strong>Répéter</strong> → premier bloc du cycle. Reliez le <strong>dernier</strong> bloc du cycle vers cette boucle. Port <strong>Terminé</strong> → la suite.</p>';
     } else {
-      html += '<div class="agent-conn-row"><span>Sortie' + (outgoing.length > 1 ? 's (' + outgoing.length + ')' : '') + '</span><strong>' + escapeHtml(namesList(outgoing)) + '</strong>'
-        + '<button type="button" class="btn-agent-ghost agent-expert-only" data-open-port-contract="out" style="margin-left:auto;">Contrat</button></div>';
+      connHtml += '<div class="agent-conn-row"><span>Sortie' + (outgoing.length > 1 ? 's (' + outgoing.length + ')' : '') + '</span><strong>' + escapeHtml(namesList(outgoing)) + '</strong>'
+        + contractBtn('out') + '</div>';
     }
     if (allOutgoingIds(node).length) {
-      html += '<button type="button" class="btn-agent-ghost" id="btnDisconnectNode" style="margin-top:8px;">Déconnecter les sorties</button>';
+      connHtml += '<button type="button" class="btn-agent-ghost" id="btnDisconnectNode" style="margin-top:8px;">Déconnecter les sorties</button>';
     } else if (node.brickId !== 'ia') {
-      html += '<p class="empty agent-expert-only" style="margin-top:8px;">' + (isConditionNode(node) && isCaseCondition(node)
+      connHtml += '<p class="empty agent-expert-only" style="margin-top:8px;">' + (isConditionNode(node) && isCaseCondition(node)
         ? 'Glissez depuis un cas ou Défaut vers un autre bloc.'
         : (isConditionNode(node)
         ? 'Glissez depuis Vrai ou Faux vers un autre bloc.'
@@ -12667,7 +24095,8 @@
           ? 'Glissez depuis Répéter vers le premier bloc, puis le dernier bloc vers cette boucle.'
           : 'Glissez depuis un port bas/droite vers un autre bloc. Plusieurs liens sont possibles.'))) + '</p>';
     }
-    html += '</div>';
+    connHtml += '</div>';
+    if (!isTriggerNode(node)) html += connHtml;
 
     var contextFields = collectContextFieldsForNode(node.id);
 
@@ -12697,7 +24126,11 @@
         if (node.brickId === 'action' && !actionSchemaFieldVisible(key)) return;
         if (node.brickId === 'ia' && !iaSchemaFieldVisible(key)) return;
         if (node.brickId === 'output' && !outputSchemaFieldVisible(key, node.config)) return;
-        if (node.brickId === 'visualization') return;
+        if (node.brickId === 'visualization') {
+          var legacyVizFields = String((node.config.visualizationId || node.config.productionTemplateId) || '').trim();
+          if (key === 'vue' || key === 'affichageId' || key === 'affichage' || key === 'reflexion') return;
+          if (legacyVizFields || !vizSchemaFieldVisible(prop, node.config)) return;
+        }
         if ((node.brickId === 'validation' || node.brickId === 'human-doc-review') &&
             (key === 'reviewContext' || key === 'templateNamespace' || key === 'templateId')) return;
         html += fieldHtml(key, prop, val, {
@@ -12705,6 +24138,7 @@
           provider: node.config && node.config.provider,
           contextFields: contextFields
         });
+        if (node.brickId === 'visualization' && key === 'displayType') html += visualizationFieldsHtml(node);
       });
     } else if (!isConditionNode(node)) {
       html += '<p class="empty">Aucun paramètre pour ce bloc.</p>';
@@ -12726,8 +24160,31 @@
       html += '</ul></details>';
     }
 
-    html += '<button type="button" class="btn-agent-ghost btn-agent-danger" id="btnDeleteNode" style="margin-top:12px;">Supprimer ce bloc</button>';
+    if (isTriggerNode(node)) {
+      html += '<details class="agent-io-fold"><summary>I/O</summary>'
+        + runIoShortcutHtml(node)
+        + connHtml
+        + '</details>';
+    }
+
+    html += '<button type="button" class="btn-agent-ghost btn-agent-danger" id="btnDeleteNode" data-delete-selected-node="1" style="margin-top:12px;">Supprimer ce bloc</button>';
+    if (!isInsertableAction(node) && !isInnerCanvasNode(node)) {
+      html += '<button type="button" class="btn-agent-ghost" id="btnWrapOneNode" style="margin-top:8px;">Encapsuler en sous-agent</button>';
+    }
     host.innerHTML = html;
+    var delNow = host.querySelector('[data-delete-selected-node]');
+    if (delNow) {
+      delNow.addEventListener('click', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+        deleteSelectedNode();
+      });
+    }
+    bindHookedSurfaceEvents(host);
+    bindHookedChoosePicker(host);
+    bindVizChooseControls(host);
+    bindActionChoiceEvents(host);
+    bindHookValueEditor(host, isInsertableAction(node) ? 'insertable' : 'canvas');
 
     var nameInput = host.querySelector('[data-node-name]');
     if (nameInput) {
@@ -12803,6 +24260,9 @@
       tplSelect.addEventListener('change', function() {
         if (!node.config) node.config = {};
         node.config.templateId = String(tplSelect.value || '').trim();
+        var chosen = tplSelect.options[tplSelect.selectedIndex];
+        node.config.templateSlug = chosen ? String(chosen.getAttribute('data-slug') || '') : '';
+        if (node.brickId === 'ia') node.config.productionTemplateId = '';
         if (node.config.templateId) {
           loadBlockTemplateDetails(node.config.templateId).then(function() {
             stampPairedPromptFromDocSlots(node);
@@ -12952,6 +24412,27 @@
         }
         var val = input.value;
         if (input.type === 'number') val = parseInt(val, 10);
+        if (node.brickId === 'visualization' && key && (key.indexOf('vizSource:') === 0 || key.indexOf('vizLabel:') === 0)) {
+          var fieldKey = key.slice(key.indexOf(':') + 1);
+          var field = vizFieldByKey(node, fieldKey);
+          if (field) {
+            if (key.indexOf('vizSource:') === 0) {
+              field.source = val;
+              if (!String(node.config.valueField || '').trim()) node.config.valueField = val;
+            } else {
+              field.labelSource = val;
+              if (!String(node.config.labelField || '').trim()) node.config.labelField = val;
+            }
+          }
+          render();
+          return;
+        }
+        if (node.brickId === 'visualization' && key && (key.indexOf('vizMap:') === 0 || key.indexOf('varValue:') === 0 || key === 'label')) {
+          if (applyVizMapField(node, key, val)) {
+            render();
+            return;
+          }
+        }
         if (key === 'copyFrom') {
           setCopyFrom(node, val);
           render();
@@ -12964,26 +24445,42 @@
           render();
           return;
         }
-        if (node.brickId === 'visualization' && (key === 'vizType' || key === 'valueField' || key === 'labelField' || key === 'surface')) {
+        if (node.brickId === 'visualization' && (key === 'vizMode' || key === 'project' || key === 'displayType' || key === 'chat' || key === 'page' || key === 'method' || key === 'popupTitle' || key === 'popupTemplate' || key === 'valueField' || key === 'labelField' || key === 'logoField' || key === 'surface' || key === 'schemaSlug' || key === 'vizWidget' || key === 'visualizationId' || key === 'clickNav' || key === 'label')) {
+          if (key === 'displayType') node.config.displayFixed = true;
+          if (key === 'vizWidget') {
+            node.config.hookKind = val === 'checkbox' ? 'checkbox' : 'list';
+          }
+          if (key === 'visualizationId') {
+            node.config.productionTemplateId = val;
+            if (!String(node.config.surface || '').trim()) node.config.surface = defaultVizSurface(node);
+            if (val === 'collection-tabs') node.config.clickNav = 'tab';
+          }
           if (key === 'surface') {
-            var localLab = vizPathLocal(node.config.labelField) || 'label';
-            var hit = vizRowsFromUpstream(node).filter(function(row) {
-              return vizRowValue(row, vizPathLocal(node.config.valueField)) === String(val || '');
+            if (!isListHangSurface(val)) node.config.vizWidget = '';
+            node.config.hookKind = hookKindOf(val, node.config);
+            var picked = hookCatalogOptions().filter(function(row) {
+              return row.surface === String(val || '');
             })[0];
-            if (hit) node.config.label = vizRowLabel(hit, localLab);
+            if (picked && !String(node.config.label || '').trim()) node.config.label = picked.label;
+            if (hookKindOf(val, node.config) === 'page' && !String(node.config.schemaSlug || '').trim()
+                && !isConfiguratorViz(node) && !(node.config.fields || []).length
+                && String(node.config.visualizationId || '') === 'page-layout') {
+              node.config.schemaSlug = 'design';
+            }
+            updateConfigTabs();
+            if (val === 'tab' || val === 'config') openHookedSurface(val);
+          }
+          if (key === 'schemaSlug') {
+            node.config.collectionPreset = val;
+            node.config.schemaSlug = val;
+            state._atelierPack = null;
+            if (val) ensureAtelierCollectionForNode(node);
           }
           render();
           return;
         }
         if (key === 'hookSurface') {
-          if (val === 'palette') val = '';
-          node.config.hookSurface = val;
-          if (node.brickId === 'visualization') node.config.surface = val;
-          var pickedHook = hookCatalogOptions().filter(function(r) {
-            return r.surface === String(val || '');
-          })[0];
-          if (pickedHook) node.config.label = pickedHook.label;
-          render();
+          applyHookSurfaceChange(node, val);
           return;
         }
         if (node.brickId === 'data' && key === 'provider') {
@@ -13049,10 +24546,18 @@
           var page = findFacebookPage(val);
           node.config.pageName = page ? (page.pageName || '') : '';
         }
-        if (node.brickId === 'trigger' && (key === 'mode' || key === 'preset' || key === 'webhookInstanceId')) {
+        if (node.brickId === 'trigger' && key === 'buttonTarget') {
+          ensureVizOpWriteChain(node);
+          render();
+          return;
+        }
+        if (node.brickId === 'trigger' && (key === 'mode' || key === 'preset' || key === 'webhookInstanceId' || key === 'openScope')) {
           if (key === 'mode' && val === 'block') {
             if (node.config.blockOnSelect == null) node.config.blockOnSelect = true;
             if (node.config.blockOnImport == null) node.config.blockOnImport = true;
+          }
+          if (key === 'mode' && (val === 'open' || val === 'load' || val === 'mount' || val === 'appear')) {
+            if (!String(node.config.openScope || '').trim()) node.config.openScope = 'app';
           }
           if (key === 'mode' || key === 'webhookInstanceId') {
             var prevPreset = state.lastWebhookPresetId;
@@ -13106,8 +24611,20 @@
           render();
           return;
         }
+        if (node.brickId === 'data' && (key === 'readMode' || key === 'matchField')) {
+          render();
+          return;
+        }
         if (node.brickId === 'output' && key === 'writeMode') {
+          if (isCollectionOutput(node)) {
+            render();
+            return;
+          }
           renderCanvas();
+          return;
+        }
+        if (node.brickId === 'output' && isCollectionOutput(node) && key === 'matchField') {
+          render();
           return;
         }
         if (node.brickId === 'output' && key === 'exportName') {
@@ -13129,6 +24646,9 @@
             } else {
               node.config.kind = 'function';
             }
+            if (aid === 'table.group' && !node.config.field) {
+              node.config.field = 'intention';
+            }
             if (aid === 'surface.hook') {
               node.config.actionId = 'surface.hook';
               node.config.operation = 'surface.hook';
@@ -13144,7 +24664,7 @@
           render();
           return;
         }
-        if (node.brickId === 'action' && (key === 'prompt' || key === 'folder' || key === 'subfolder' || key === 'messageField')) {
+        if (node.brickId === 'action' && (key === 'prompt' || key === 'folder' || key === 'subfolder' || key === 'messageField' || key === 'field' || key === 'listSlug' || key === 'sourceSlug')) {
           renderCanvas();
         }
         if (key === 'pageId' && (isFacebookListenNode(node) || node.brickId === 'facebook-out')) {
@@ -13193,6 +24713,13 @@
         render();
       });
     });
+    host.querySelectorAll('[data-set-field-table]').forEach(function(box) {
+      box.addEventListener('change', function() {
+        setComposeFieldTable(node, box.getAttribute('data-set-field-table'), box.checked);
+        render();
+      });
+    });
+    bindComposeTableControls(host, node, render);
     host.querySelectorAll('[data-field-label]').forEach(function(input) {
       input.addEventListener('keydown', function(ev) {
         if (ev.key === 'Enter') {
@@ -13223,6 +24750,19 @@
         if (!label) return;
         addComposeZone(node, label, label);
         render();
+      });
+    }
+    if (window.AgentFlowVizBlock && typeof window.AgentFlowVizBlock.bind === 'function') {
+      window.AgentFlowVizBlock.bind(host, node, function () { render(); });
+    }
+    if (window.AgentFlowVizVars && typeof window.AgentFlowVizVars.bind === 'function') {
+      window.AgentFlowVizVars.bind(host, node, {
+        render: render,
+        addActionVar: function(key, label) {
+          addComposeZone(node, key, label);
+          var found = (node.config.variables || []).find(function(v) { return v && v.key === key; });
+          if (found) found.type = 'text';
+        }
       });
     }
     host.querySelectorAll('[data-apply-zone-preset]').forEach(function(applyPreset) {
@@ -13282,10 +24822,15 @@
         deleteSelectedNode();
       });
     }
+    var wrapOne = document.getElementById('btnWrapOneNode');
+    if (wrapOne) {
+      wrapOne.addEventListener('click', function() { encapsulateSelection([node.id]); });
+    }
 
     var disconnect = document.getElementById('btnDisconnectNode');
     if (disconnect) {
       disconnect.addEventListener('click', function() {
+        pushCanvasUndo();
         disconnectOutgoing(node.id);
         render();
       });
@@ -13317,6 +24862,52 @@
       btnImportSub.addEventListener('click', function() {
         importOfficialSubAgent(node);
       });
+    }
+    var wrapChain = document.getElementById('btnWrapTriggerChain');
+    if (wrapChain) {
+      wrapChain.addEventListener('click', function() { encapsulateTriggerChain(node); });
+    }
+    var innerComment = host.querySelector('[data-inner-comment]');
+    if (innerComment) {
+      innerComment.addEventListener('change', function() {
+        if (isLocalInsertableNode(node)) {
+          writeInsertableIdentity(node, { description: innerComment.value });
+          return;
+        }
+        if (!node.config || typeof node.config !== 'object') node.config = {};
+        node.config.innerComment = innerComment.value;
+      });
+    }
+    function bindInsertableIdentityField(el, key, refreshLook) {
+      if (!el) return;
+      var apply = function() {
+        var patch = {};
+        patch[key] = String(el.value || '').trim();
+        writeInsertableIdentity(node, patch);
+        if (refreshLook) renderCanvas();
+      };
+      el.addEventListener('change', apply);
+      if (refreshLook) el.addEventListener('input', apply);
+    }
+    bindInsertableIdentityField(host.querySelector('[data-insertable-icon]'), 'iconEmoji', true);
+    bindInsertableIdentityField(host.querySelector('[data-insertable-logo]'), 'logoUrl', true);
+    bindInsertableIdentityField(host.querySelector('[data-insertable-parent]'), 'parentFamily', false);
+    bindInsertableIdentityField(host.querySelector('[data-insertable-surface]'), 'hookSurface', true);
+    var innerExpand = host.querySelector('[data-inner-expand]');
+    if (innerExpand) {
+      innerExpand.addEventListener('click', function() { toggleInsertableExpanded(node); });
+    }
+    var innerTab = host.querySelector('[data-inner-tab]');
+    if (innerTab) {
+      innerTab.addEventListener('click', function() { openInnerTab(node); });
+    }
+    var innerExtract = host.querySelector('[data-inner-extract]');
+    if (innerExtract) {
+      innerExtract.addEventListener('click', function() { extractInsertableToPublished(node); });
+    }
+    var innerPublish = host.querySelector('[data-inner-publish]');
+    if (innerPublish) {
+      innerPublish.addEventListener('click', function() { publishLocalInsertable(node); });
     }
     var previewFrame = document.getElementById('subAgentPreviewFrame');
     if (previewFrame && node && node.config && node.config.subFlowId) {
@@ -13377,6 +24968,8 @@
   }
 
   function render() {
+    syncCanvasLaneSwitch();
+    syncCanvasTabs();
     renderPalette();
     renderCanvas();
     renderConfig();
@@ -13463,8 +25056,18 @@
     var tabDoc = document.getElementById('tabDocReview');
     var tabFb = document.getElementById('tabFacebook');
     var tabDesign = document.getElementById('tabDesign');
-    var vizNodes = state.nodes.filter(isVizNode);
-    if (tabDesign) tabDesign.style.display = (vizNodes.length && hasSurfaceHook('tab')) ? '' : 'none';
+    var hookTabNode = nodesOnEditorSurface('tab')[0] || null;
+    if (tabDesign) {
+      tabDesign.style.display = hookTabNode ? '' : 'none';
+      tabDesign.textContent = hookTabNode
+        ? (String((hookTabNode.config && hookTabNode.config.label) || '').trim()
+          || hookTabNode.name
+          || hookSurfaceLabel('tab'))
+        : 'Onglet';
+    }
+    renderHookConfigSurface();
+    renderHookMenuBar();
+    renderChoiceActionTabs();
     var routeNodes = nodesForEditorTab('routing');
     var docNodes = nodesForEditorTab('doc-review');
     var intNodes = nodesForEditorTab('intentions');
@@ -13548,11 +25151,14 @@
     var mailPanel = document.getElementById('panelMailChannel');
     var appPanel = document.getElementById('panelApp');
     var designPanel = document.getElementById('panelDesign');
+    var choicePanel = document.getElementById('panelChoiceAction');
     var showFb = !!(channelNode && isFacebookListenNode(channelNode));
     var showMail = !!(channelNode && isMailDataNode(channelNode));
+    var showChoice = isChoiceActionTab(tab);
     if (canvas) canvas.style.display = tab === 'canvas' ? '' : 'none';
     if (appPanel) appPanel.style.display = tab === 'app' ? '' : 'none';
     if (designPanel) designPanel.style.display = tab === 'design' ? '' : 'none';
+    if (choicePanel) choicePanel.style.display = showChoice ? '' : 'none';
     if (intentions) intentions.style.display = tab === 'intentions' ? '' : 'none';
     if (routing) routing.style.display = tab === 'routing' ? '' : 'none';
     if (docReview) docReview.style.display = tab === 'doc-review' ? '' : 'none';
@@ -13561,10 +25167,17 @@
     if (tab === 'app') {
       loadHookCatalog().then(function() {
         syncAppFields();
+        renderHookConfigSurface();
+        renderHookParametres();
       });
+      renderHookConfigSurface();
+      renderHookParametres();
     }
     if (tab === 'design') {
       renderDesignTab();
+    }
+    if (showChoice) {
+      renderChoiceActionPanel(tab);
     }
     if (tab === 'intentions') loadAnalyseConfigPanel();
     if (tab === 'routing') loadRouteConfigPanel();
@@ -13574,17 +25187,15 @@
   }
 
   function isFacebookListenNode(n) {
-    if (!n) return false;
-    if (n.brickId === 'facebook') return true;
-    return n.brickId === 'data' && String((n.config && n.config.provider) || '') === 'facebook';
+    return ChannelKind.isFacebookListenNode(n);
   }
 
   function isMailDataNode(n) {
-    return !!(n && n.brickId === 'data' && String((n.config && n.config.provider) || '') === 'mail');
+    return ChannelKind.isMailDataNode(n);
   }
 
   function isChannelDataNode(n) {
-    return isFacebookListenNode(n) || isMailDataNode(n);
+    return ChannelKind.isChannelDataNode(n);
   }
 
   function listChannelDataNodes() {
@@ -13592,14 +25203,11 @@
   }
 
   function channelTabId(node) {
-    return node ? ('channel:' + node.id) : '';
+    return ChannelKind.channelTabId(node);
   }
 
   function nodeFromChannelTab(tab) {
-    var raw = String(tab || '');
-    if (raw.indexOf('channel:') !== 0) return null;
-    var id = raw.slice('channel:'.length);
-    return state.nodes.find(function(n) { return n.id === id; }) || null;
+    return ChannelKind.nodeFromChannelTab(state.nodes, tab);
   }
 
   function getActiveChannelNode() {
@@ -13619,10 +25227,7 @@
   }
 
   function channelTabLabel(node) {
-    var slug = ensureNodeSlug(node);
-    if (isFacebookListenNode(node)) return 'Facebook · ' + slug;
-    if (isMailDataNode(node)) return 'Mail · ' + slug;
-    return slug;
+    return ChannelKind.channelTabLabel(node, ensureNodeSlug(node));
   }
 
   function persistActiveChannelPanel() {
@@ -13646,70 +25251,19 @@
   }
 
   function ensureMailQueryConfig(node) {
-    if (!node) return;
-    if (!node.config || typeof node.config !== 'object') node.config = {};
-    if (node.config.unseenOnly === undefined) node.config.unseenOnly = false;
-    if (node.config.fromContains === undefined) node.config.fromContains = '';
-    if (node.config.subjectContains === undefined) node.config.subjectContains = '';
-    if (node.config.pollByDate === undefined) node.config.pollByDate = false;
-    if (node.config.pollByCount === undefined) node.config.pollByCount = true;
-    if (node.config.lookbackHours === undefined) node.config.lookbackHours = 168;
-    if (node.config.pollLimit === undefined) node.config.pollLimit = 20;
-    node.config.provider = 'mail';
+    return MailQuery.ensureMailQueryConfig(node);
   }
 
   function setMailLookbackHours(hours) {
-    var ui = hoursToLookbackUi(hours);
-    var valueEl = document.getElementById('mailLookbackValue');
-    var unitEl = document.getElementById('mailLookbackUnit');
-    if (unitEl) unitEl.value = ui.unit;
-    if (valueEl) valueEl.value = ui.value;
-    syncMailLookbackHidden();
+    return MailQuery.setMailLookbackHours(hours);
   }
 
   function syncMailLookbackHidden() {
-    var valueEl = document.getElementById('mailLookbackValue');
-    var unitEl = document.getElementById('mailLookbackUnit');
-    var hidden = document.getElementById('mailLookback');
-    var hint = document.getElementById('mailLookbackHint');
-    if (!valueEl || !unitEl) return;
-    var hours = lookbackUiToHours(valueEl.value, unitEl.value);
-    if (hidden) hidden.value = String(hours);
-    if (hint) {
-      hint.textContent = 'Fenêtre active : ' + formatLookbackLabel(hours)
-        + ' — seuls les mails reçus dans cette période (SEARCH SINCE, max 90 j).';
-    }
-    document.querySelectorAll('#mailLookbackPresets [data-mail-lookback-hours]').forEach(function(btn) {
-      var preset = parseInt(btn.getAttribute('data-mail-lookback-hours'), 10);
-      btn.classList.toggle('btn-agent', preset === hours);
-      btn.classList.toggle('btn-agent-ghost', preset !== hours);
-    });
+    return MailQuery.syncMailLookbackHidden();
   }
 
   function syncMailQueryUi() {
-    var byDate = !!(document.getElementById('mailPollByDate') && document.getElementById('mailPollByDate').checked);
-    var byCount = !!(document.getElementById('mailPollByCount') && document.getElementById('mailPollByCount').checked);
-    if (!byDate && !byCount) {
-      var dateBox = document.getElementById('mailPollByDate');
-      if (dateBox) dateBox.checked = true;
-      byDate = true;
-    }
-    var dateFields = document.getElementById('mailPollDateFields');
-    if (dateFields) dateFields.style.display = byDate ? '' : 'none';
-    var countFields = document.getElementById('mailPollCountFields');
-    if (countFields) countFields.style.display = byCount ? '' : 'none';
-    var boundHint = document.getElementById('mailPollBoundHint');
-    if (boundHint) {
-      if (byDate && byCount) {
-        boundHint.textContent = 'Les deux : SEARCH date + au plus N messages (les plus récents de la fenêtre).';
-      } else if (byDate) {
-        boundHint.textContent = 'Date seule : tous les mails de la fenêtre (plafond sécurité 100).';
-      } else {
-        boundHint.textContent = 'Nombre seul : les N plus récents, sans filtre de date.';
-      }
-    }
-    var presets = document.getElementById('mailLookbackPresets');
-    if (presets) presets.style.pointerEvents = byDate ? '' : 'none';
+    return MailQuery.syncMailQueryUi();
   }
 
   function loadMailChannelPanel(node) {
@@ -13752,37 +25306,7 @@
   }
 
   function readMailChannelFromPanel(node) {
-    if (!isMailDataNode(node)) return;
-    if (!node.config || typeof node.config !== 'object') node.config = {};
-    var box = document.getElementById('mailPanelMailbox');
-    if (box) node.config.mailbox = String(box.value || '').trim();
-    var unseenEl = document.getElementById('mailUnseenOnly');
-    if (unseenEl) node.config.unseenOnly = !!unseenEl.checked;
-    var fromEl = document.getElementById('mailFromContains');
-    if (fromEl) node.config.fromContains = String(fromEl.value || '').trim();
-    var subEl = document.getElementById('mailSubjectContains');
-    if (subEl) node.config.subjectContains = String(subEl.value || '').trim();
-    var byDateEl = document.getElementById('mailPollByDate');
-    var byCountEl = document.getElementById('mailPollByCount');
-    if (byDateEl) node.config.pollByDate = !!byDateEl.checked;
-    if (byCountEl) node.config.pollByCount = !!byCountEl.checked;
-    var lookHidden = document.getElementById('mailLookback');
-    var lookVal = document.getElementById('mailLookbackValue');
-    var lookUnit = document.getElementById('mailLookbackUnit');
-    if (lookVal && lookUnit) {
-      node.config.lookbackHours = lookbackUiToHours(lookVal.value, lookUnit.value);
-    } else if (lookHidden) {
-      node.config.lookbackHours = clampFbInt(lookHidden.value, 168, 1, 2160);
-    }
-    var limitEl = document.getElementById('mailPollLimit');
-    if (limitEl) node.config.pollLimit = clampFbInt(limitEl.value, 20, 1, 100);
-    var host = document.getElementById('mailPanelKinds');
-    if (!host) return;
-    var kinds = [];
-    host.querySelectorAll('input[data-kind]').forEach(function(cb) {
-      if (cb.checked) kinds.push(cb.getAttribute('data-kind'));
-    });
-    if (kinds.length) node.config.kinds = kinds;
+    return MailQuery.readMailQueryFromPanel(node);
   }
 
   function ensureFacebookListenConfig(node) {
@@ -13796,78 +25320,35 @@
   }
 
   function clampFbInt(raw, fallback, min, max) {
-    var n = parseInt(raw, 10);
-    if (!Number.isFinite(n)) n = fallback;
-    return Math.min(Math.max(n, min), max);
+    return MailQuery.clampFbInt(raw, fallback, min, max);
   }
 
   function hoursToLookbackUi(hours) {
-    var h = clampFbInt(hours, 168, 1, 2160);
-    if (h % 24 === 0 && h >= 24) {
-      return { value: h / 24, unit: 'days', hours: h };
-    }
-    return { value: h, unit: 'hours', hours: h };
+    return MailQuery.hoursToLookbackUi(hours);
   }
 
   function lookbackUiToHours(value, unit) {
-    var v = clampFbInt(value, unit === 'days' ? 7 : 168, 1, 2160);
-    var hours = unit === 'days' ? v * 24 : v;
-    return clampFbInt(hours, 168, 1, 2160);
+    return MailQuery.lookbackUiToHours(value, unit);
   }
 
   function formatLookbackLabel(hours) {
-    var h = clampFbInt(hours, 168, 1, 2160);
-    if (h % 24 === 0 && h >= 24) {
-      var d = h / 24;
-      return d + ' j';
-    }
-    return h + ' h';
+    return MailQuery.formatLookbackLabel(hours);
   }
 
   function facebookWebhookLabels(events) {
-    var map = {
-      comments: 'com.',
-      messages: 'MP',
-      posts: 'posts',
-      notifications: 'notif.'
-    };
-    var list = Array.isArray(events) ? events : [];
-    if (!list.length) return 'webhook';
-    return list.map(function(e) { return map[e] || e; }).join('+');
+    return FbLabels.facebookWebhookLabels(events);
   }
 
   function facebookPageShortLabel(cfg) {
-    var page = findFacebookPage(cfg && cfg.pageId);
-    var pageLabel = (page && page.pageName) || (cfg && cfg.pageName) || (cfg && cfg.pageId) || '';
-    if (!pageLabel) return 'sans page';
-    return String(pageLabel).length > 18 ? String(pageLabel).slice(0, 16) + '…' : pageLabel;
+    return FbLabels.facebookPageShortLabel(cfg, findFacebookPage(cfg && cfg.pageId));
   }
 
   function facebookOutNodeSummary(cfg) {
-    if (!cfg) return 'sortant';
-    var action = cfg.action === 'reply' ? 'réponse' : 'publish';
-    return facebookPageShortLabel(cfg) + ' · ' + action;
+    return FbLabels.facebookOutNodeSummary(cfg, findFacebookPage(cfg && cfg.pageId));
   }
 
   function facebookNodeSummary(cfg) {
-    if (!cfg) return 'écoute';
-    var parts = [];
-    parts.push(facebookPageShortLabel(cfg));
-    var modes = cfg.ingestModes || [];
-    if (modes.indexOf('push') !== -1) {
-      parts.push('wh:' + facebookWebhookLabels(cfg.webhookEvents));
-    }
-    if (modes.indexOf('poll') !== -1) {
-      var res = Array.isArray(cfg.resources) && cfg.resources.length ? cfg.resources : ['posts'];
-      var short = res.map(function(r) {
-        if (r === 'posts') return 'P';
-        if (r === 'comments') return 'C';
-        if (r === 'messages') return 'MP';
-        return r;
-      }).join('+');
-      parts.push('poll ' + short + '/' + formatLookbackLabel(cfg.lookbackHours));
-    }
-    return parts.length ? parts.join(' · ') : 'écoute';
+    return FbLabels.facebookNodeSummary(cfg, findFacebookPage(cfg && cfg.pageId));
   }
 
   function setCardFieldsEnabled(cardId, enabled) {
@@ -14542,6 +26023,9 @@
   }
 
   function atelierFieldInputHtml(field, value) {
+    if (window.CollectionFieldTypes && typeof CollectionFieldTypes.formGroupHtml === 'function') {
+      return CollectionFieldTypes.formGroupHtml(field, value);
+    }
     var key = field.key;
     var type = String(field.type || 'text');
     var val = value == null ? (field.default != null ? field.default : '') : value;
@@ -14565,10 +26049,14 @@
   }
 
   function readAtelierFormValues(host) {
+    var fields = (state._atelierPack && state._atelierPack.fields) || [];
+    if (host && window.CollectionFieldTypes && typeof CollectionFieldTypes.collect === 'function') {
+      return CollectionFieldTypes.collect(host, fields);
+    }
     var values = {};
     if (!host) return values;
-    host.querySelectorAll('[data-atelier-field]').forEach(function(el) {
-      var key = el.getAttribute('data-atelier-field');
+    host.querySelectorAll('[data-atelier-field], [data-setting]').forEach(function(el) {
+      var key = el.getAttribute('data-atelier-field') || el.getAttribute('data-setting');
       if (!key) return;
       if (el.type === 'checkbox') values[key] = !!el.checked;
       else values[key] = el.value;
@@ -14579,47 +26067,92 @@
   function renderDesignTab() {
     var host = document.getElementById('vizDesignTabHost');
     if (!host) return;
-    var node = state.nodes.find(isVizNode);
+    var tabNodes = nodesOnEditorSurface('tab');
+    var insertable = tabNodes.filter(function(n) {
+      return isInsertableHookNode(n) || isInsertableAction(n);
+    })[0] || null;
+    var vizPage = tabNodes.filter(function(n) { return n && n.brickId === 'visualization'; })[0] || null;
+    var innerViz = insertable ? packedChooseViz(insertablePackedFlow(insertable)) : null;
+    if (insertable && !vizPage && innerViz) vizPage = innerViz;
+    var titleEl = document.getElementById('hookTabTitle');
+    var leadEl = document.getElementById('hookTabLead');
+    var titleNode = insertable || vizPage || tabNodes[0];
+    if (titleEl) titleEl.textContent = (titleNode && (
+      String((titleNode.config && titleNode.config.label) || '').trim()
+      || titleNode.name
+    )) || hookSurfaceLabel('tab');
+    if (leadEl) {
+      if (insertable && vizPage && vizHasProgrammedPage(vizPage)) {
+        leadEl.textContent = 'Page programmée du bloc « ' + (insertable.name || 'Hook') + ' », accrochée dans cet onglet.';
+      } else if (insertable) {
+        leadEl.textContent = 'Quoi afficher pour « ' + (insertable.name || 'Hook') + ' » : ce flux (zones, données). Onglet et menu = où régler.';
+      } else {
+        leadEl.textContent = 'Page accrochée dans l’éditeur. Chaque champ s’affiche selon son type (comme dans l’app).';
+      }
+    }
+    if (insertable && !vizPage) {
+      var fid = String((insertable.config && insertable.config.subFlowId) || '').trim();
+      if (fid && !insertablePackedFlow(insertable)) {
+        loadSubAgentPreview(fid).then(function() {
+          updateConfigTabs();
+          renderDesignTab();
+        });
+        host.innerHTML = '<p class="empty">Chargement du sous-agent…</p>';
+        return;
+      }
+      host.innerHTML = hookedChoosePickerHtml(insertable);
+      bindHookedChoosePicker(host);
+      return;
+    }
+    if (insertable && vizPage && !vizHasProgrammedPage(vizPage) && !(vizPage.config && vizPage.config.fields && vizPage.config.fields.length)) {
+      host.innerHTML = hookedChoosePickerHtml(insertable);
+      bindHookedChoosePicker(host);
+      return;
+    }
+    var node = vizPage || vizChooseNodesOn('tab')[0] || state.nodes.find(isVizNode);
+    if (node && node.brickId === 'visualization' && (node.config.fields || []).length && !vizHasProgrammedPage(node)) {
+      if (titleEl) titleEl.textContent = node.name || hookSurfaceLabel('tab');
+      if (leadEl) leadEl.textContent = 'Champs de « ' + (node.name || 'Visualisation') + ' » accrochés dans cet onglet.';
+      host.innerHTML = vizFieldsFormHtml(node, 'tab');
+      bindVizChooseControls(host);
+      return;
+    }
     var pack = state._atelierPack || {};
     var fields = Array.isArray(pack.fields) ? pack.fields : [];
     var record = pack.record || {};
+    if (titleEl) titleEl.textContent = 'Configuration générale';
+    if (leadEl) leadEl.textContent = 'Charte du site : palette, typo, boutons et champs. Partagée par toute l’app.';
     var mode = state._atelierMode === 'guide' ? 'guide' : 'expert';
-    var html = '<div class="agent-viz-design" style="margin:0 0 12px;padding:10px;border:1px solid #1f2937;border-radius:8px;background:#0f172a;">';
+    var html = '<div class="agent-viz-design agent-hook-fields" style="margin:0 0 12px;padding:10px;border:1px solid #1f2937;border-radius:8px;background:#0f172a;">';
     html += '<div style="display:flex;gap:8px;margin-bottom:12px;">';
     html += '<button type="button" class="btn-agent' + (mode === 'guide' ? '' : '-ghost') + '" id="btnAtelierModeGuide">Guide</button>';
     html += '<button type="button" class="btn-agent' + (mode === 'expert' ? '' : '-ghost') + '" id="btnAtelierModeExpert">Expert</button>';
     html += '</div>';
     if (!fields.length) {
-      html += '<p class="empty">Chargement du schéma Collection design…</p>';
+      html += '<p class="empty">Choisissez un schéma de champs sur le bloc Visualisation (hook onglet).</p>';
     } else if (mode === 'guide') {
       var idx = Math.max(0, Math.min(state._atelierGuideIndex || 0, fields.length - 1));
       state._atelierGuideIndex = idx;
       var field = fields[idx];
       html += '<p class="empty" style="margin:0 0 8px;">Question ' + (idx + 1) + ' / ' + fields.length + '</p>';
-      html += '<label style="display:block;color:#cbd5e1;font-size:0.85rem;margin-bottom:12px;">'
-        + escapeHtml(field.label || field.key)
-        + (field.description ? '<small style="display:block;color:#64748b;margin:4px 0;">' + escapeHtml(field.description) + '</small>' : '')
-        + atelierFieldInputHtml(field, record[field.key])
-        + '</label>';
+      html += atelierFieldInputHtml(field, record[field.key]);
       html += '<div style="display:flex;gap:8px;">';
       if (idx > 0) html += '<button type="button" class="btn-agent-ghost" id="btnAtelierGuidePrev">Précédent</button>';
       if (idx < fields.length - 1) html += '<button type="button" class="btn-agent" id="btnAtelierGuideNext">Suivant</button>';
       else html += '<button type="button" class="btn-agent" id="btnAtelierSave">Valider</button>';
       html += '</div>';
     } else {
-      fields.forEach(function(field) {
-        html += '<label style="display:block;color:#cbd5e1;font-size:0.8rem;margin-bottom:10px;">'
-          + escapeHtml(field.label || field.key)
-          + atelierFieldInputHtml(field, record[field.key])
-          + '</label>';
-      });
+      html += (window.AgentFlowVizTheme && AgentFlowVizTheme.fieldsHtml(fields, record, atelierFieldInputHtml))
+        || fields.map(function(field) { return atelierFieldInputHtml(field, record[field.key]); }).join('');
       html += '<button type="button" class="btn-agent" id="btnAtelierSave">Valider</button>';
     }
     html += '<p id="atelierDesignStatus" class="empty" style="margin:8px 0 0;color:#64748b;"></p>';
     html += '</div>';
     host.innerHTML = html;
     bindAtelierDesignEvents(node);
-    if (!fields.length && node) {
+    if (window.AgentFlowVizTheme) AgentFlowVizTheme.bindPreview(host);
+    if (!fields.length && node && state._atelierEnsureFor !== (node.id || 'viz')) {
+      state._atelierEnsureFor = node.id || 'viz';
       ensureAtelierCollectionForNode(node).then(function() { renderDesignTab(); });
     }
   }
@@ -14681,6 +26214,9 @@
           .then(function(data) {
             if (!data || !data.success) throw new Error((data && data.message) || 'Échec');
             if (data.collectionId) pack.collectionId = data.collectionId;
+            if (window.AgentFlowVizTheme) {
+              state.vizDesign = AgentFlowVizTheme.mergeIntoDesign(currentVizDesign(), pack.record || {});
+            }
             if (statusEl) statusEl.textContent = 'Design enregistré.';
             return saveFlow({ silent: true });
           })
@@ -15202,6 +26738,9 @@
   }
 
   function saveFlow(opts) {
+    if (document.body && document.body.classList.contains('agent-embed-canvas')) {
+      return Promise.resolve({ success: true });
+    }
     opts = opts || {};
     persistActiveChannelPanel();
     readIdentityFromDom();
@@ -15225,11 +26764,24 @@
         var extras = [];
         if (analyse) extras.push(putBrickConfig('analyse-intention', analyse));
         if (route) extras.push(putBrickConfig('route-intention', route));
+        state.nodes.forEach(function(env) {
+          if (!isInsertableAction(env)) return;
+          var fid = String((env.config && env.config.subFlowId) || '').trim();
+          if (!fid) return;
+          var borrowed = innerNodesOf(env.id).filter(function(n) { return n && n.innerBorrowed; });
+          if (!borrowed.length) return;
+          extras.push(fetch(API + '/flows/' + encodeURIComponent(fid), {
+            method: 'PUT',
+            headers: headers(),
+            body: JSON.stringify({ canvas: { nodes: publishedCanvasFromBorrowed(env) } })
+          }).then(parseJson));
+        });
         return Promise.all(extras).then(function(results) {
           results.forEach(function(d) {
             if (d && d.routeConfig) state.routeConfig = d.routeConfig;
           });
           markFlowSaved();
+          if (window.AgentDeskBridge) window.AgentDeskBridge.saved(state.flowId, state.name);
           var syncMsg = '';
           if (data.facebookSync && data.facebookSync.matched > 0) {
             syncMsg = ' Facebook synchronisé sur le connecteur ('
@@ -15262,7 +26814,8 @@
   function previewTablesForNode(preview, node) {
     var tables = preview && Array.isArray(preview.tables) ? preview.tables.slice() : [];
     if (!tables.length) return tables;
-    if (!node || node.brickId === 'data' || node.brickId === 'trigger' || node.kind === 'trigger') {
+    if (!node || node.brickId === 'data' || node.brickId === 'trigger' || node.kind === 'trigger'
+        || isCollectionOutput(node)) {
       return tables.filter(function(t) { return t.role === 'out'; });
     }
     var allowed = ancestorCanvasSlugs(node.id);
@@ -15278,7 +26831,10 @@
     var dbg = state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[nodeId] : null;
     if (!dbg || !dbg.status) return '';
     if (dbg.status === 'running') {
-      return ' <span class="agent-node-run-badge"><span class="agent-busy-spin" aria-hidden="true"></span>en cours</span>';
+      var runningNode = state.nodes.find(function (n) { return n && n.id === nodeId; });
+      var runningLabel = runningNode && runningNode.brickId === 'ia' ? 'appel du modèle' : 'en cours';
+      return ' <span class="agent-node-run-badge"><span class="agent-busy-spin" aria-hidden="true"></span>'
+        + escapeHtml(runningLabel) + '</span>';
     }
     var node = state.nodes.find(function(n) { return n.id === nodeId; });
     var label = runPreviewLabel(dbg.preview, dbg.status, dbg.error, node);
@@ -15299,9 +26855,14 @@
       return String(err || 'erreur').slice(0, 32);
     }
     if (status === 'running') return 'en cours';
+    if (status === 'cancelled') return 'annulé';
     if (status === 'waiting_human') return 'validation';
     if (status === 'skipped' || status === 'pending') return '';
     if (!preview) return status === 'completed' ? 'ok' : '';
+    if (preview.writeMode === 'delete') return 'supprimé';
+    if (preview.writeMode === 'insert') return 'créé';
+    if (preview.writeMode === 'update') return 'modifié';
+    if (preview.writeMode === 'upsert') return 'enregistré';
     var tables = previewTablesForNode(preview, node);
     if (tables.length > 1) {
       return tables.map(function(t) {
@@ -15309,8 +26870,10 @@
         return (Number.isFinite(n) ? n : 0);
       }).join(' + ');
     }
-    if (preview.body && (preview.empty || preview.itemsCount === 0)) return 'texte';
-    if (preview.empty || preview.itemsCount === 0) return '0 ligne';
+    if (preview.body && node && node.brickId === 'ia' && (preview.empty || preview.itemsCount === 0)) return 'texte';
+    if (preview.empty || preview.itemsCount === 0) {
+      return node && node.brickId === 'data' ? '0 ligne' : '';
+    }
     if (preview.itemsCount != null && preview.itemsCount !== '') {
       var n = Number(preview.itemsCount);
       if (Number.isFinite(n) && n > 0) return n + (n > 1 ? ' lignes' : ' ligne');
@@ -15332,9 +26895,16 @@
     body: 'Corps',
     name: 'Nom',
     id: 'Id',
+    __vizOp: 'Action',
     label: 'Libellé',
     definition: 'Définition',
-    to: 'Destinataire',
+    liste_mail: 'Mail',
+    mail: 'Mail',
+      to: 'Adresse',
+      destinataire: 'Destinataire',
+      mail: 'Mail',
+      intention: 'Intention',
+      intentions: 'Liste d’intentions',
     condition: 'Résultat',
     field: 'Champ',
     op: 'Opérateur',
@@ -15344,19 +26914,27 @@
     rendered: 'Rendu'
   };
 
+  function ioCellText(val) {
+    if (val == null || val === '') return val;
+    if (typeof val !== 'object') return val;
+    if (Array.isArray(val)) return val;
+    return val.to || val.liste_mail || val.destinataire || val.mail || val.email
+      || val.text || val.body || val.value || '';
+  }
+
   function previewItemCells(row) {
     if (row && row.cells && typeof row.cells === 'object') return row.cells;
     var cells = {};
     if (!row || typeof row !== 'object') return cells;
     Object.keys(IO_COL_LABELS).forEach(function(k) {
-      if (row[k] != null && row[k] !== '') cells[k] = row[k];
+      if (row[k] != null && row[k] !== '') cells[k] = ioCellText(row[k]);
     });
     return cells;
   }
 
   function ioTableColumns(items) {
-    var order = ['from', 'subject', 'intention', 'confiance', 'resume', 'text', 'name', 'id', 'label', 'definition', 'to', 'condition', 'field', 'op', 'value', 'actual', 'success', 'rendered'];
-    var skip = { intention_principale: 'intention', confidence: 'confiance', body: 'text' };
+    var order = ['from', 'subject', 'intention', 'confiance', 'resume', 'liste_mail', 'mail', 'text', 'name', 'id', '__vizOp', 'label', 'definition', 'to', 'condition', 'field', 'op', 'value', 'actual', 'success', 'rendered'];
+    var skip = { intention_principale: 'intention', confidence: 'confiance', body: 'text', mail: 'liste_mail', to: 'liste_mail', text: 'liste_mail', value: 'liste_mail' };
     var present = {};
     (items || []).forEach(function(row) {
       var cells = previewItemCells(row);
@@ -15366,9 +26944,10 @@
       });
     });
     var cols = order.filter(function(k) { return present[k]; });
-    if (!cols.length) {
-      Object.keys(present).slice(0, 8).forEach(function(k) { cols.push(k); });
-    }
+    Object.keys(present).forEach(function(k) {
+      if (cols.indexOf(k) < 0) cols.push(k);
+    });
+    if (cols.length > 8) cols = cols.slice(0, 8);
     return cols.map(function(k) { return { key: k, label: IO_COL_LABELS[k] || k }; });
   }
 
@@ -15409,7 +26988,10 @@
       html += '<tr><td>' + (i + 1) + '</td>';
       cols.forEach(function(c) {
         var val = cells[c.key];
-        html += '<td>' + escapeHtml(val == null || val === '' ? '—' : String(val)) + '</td>';
+        var nested = Array.isArray(val) && !isAttachmentList(val);
+        html += '<td' + (nested ? ' class="is-nested-cell"' : '') + '>'
+          + (nested ? nestedValueTableHtml(val, c.label) : escapeHtml(val == null || val === '' ? '—' : String(val)))
+          + '</td>';
       });
       html += '</tr>';
     });
@@ -15436,10 +27018,19 @@
   function runPreviewDetailHtml(preview, error, node, side) {
     var err = error || (preview && preview.error) || '';
     if (!preview && !err) return '';
+    var producedText = preview && preview.debug && preview.debug.response
+      ? preview.debug.response.rendered
+      : '';
     var html = '<div class="agent-run-preview' + (err ? ' is-err' : '') + '">';
     html += '<h4>' + (side === 'in' ? 'Entrée du dernier run' : (side === 'out' ? 'Sortie du dernier run' : 'Entrée / sortie du dernier run')) + '</h4>';
     if (err) html += '<p class="agent-run-preview-error">' + escapeHtml(err) + '</p>';
+    var promptShown = (preview && preview.sent) || (producedText != null ? String(producedText) : '');
+    if (window.AgentIaSent && promptShown) {
+      var gap = window.AgentIaSent.unresolvedNote(promptShown);
+      if (gap) html += '<p class="agent-run-preview-error">' + escapeHtml(gap) + '</p>';
+    }
     if (preview && preview.note) html += '<p class="empty">' + escapeHtml(preview.note) + '</p>';
+    if (preview) html += filledIoTableHtml(preview);
     var tables = previewTablesForNode(preview, node).filter(function(t) {
       if (side === 'in') return t.role === 'in';
       if (side === 'out') return t.role === 'out';
@@ -15460,16 +27051,30 @@
     }
     if (preview && preview.debug) {
       if (side !== 'out') {
+        var reqObj = preview.debug.request || {};
+        var templateRequest = !!(reqObj && reqObj.templates);
+        var reqTitle = 'Entrée — requête envoyée';
+        var reqShown = preview.debug.requestText || JSON.stringify(reqObj, null, 2) || '—';
+        if (templateRequest && producedText != null && String(producedText).trim()) {
+          reqTitle = 'Sortie — texte produit';
+          reqShown = String(producedText);
+        } else if (node && node.brickId === 'ia' && preview.sent) {
+          reqTitle = 'Prompt envoyé au modèle';
+          reqShown = String(preview.sent);
+        }
         html += '<details class="agent-run-io">';
-        html += '<summary>Entrée — requête envoyée</summary>';
-        html += '<pre class="agent-run-preview-body">' + escapeHtml(preview.debug.requestText || JSON.stringify(preview.debug.request || {}, null, 2) || '—') + '</pre>';
+        html += '<summary>' + escapeHtml(reqTitle) + '</summary>';
+        html += '<pre class="agent-run-preview-body">' + escapeHtml(reqShown) + '</pre>';
         html += '</details>';
       }
-      if (side !== 'in') {
-        html += '<details class="agent-run-io">';
-        html += '<summary>Sortie — réponse reçue</summary>';
-        html += '<pre class="agent-run-preview-body">' + escapeHtml(preview.debug.responseText || JSON.stringify(preview.debug.response || {}, null, 2) || '—') + '</pre>';
-        html += '</details>';
+      if (side !== 'in' && node && node.brickId === 'ia') {
+        var rawReply = preview.debug.response && preview.debug.response.raw;
+        if (rawReply != null && String(rawReply).trim()) {
+          html += '<details class="agent-run-io">';
+          html += '<summary>Sortie — réponse reçue</summary>';
+          html += '<pre class="agent-run-preview-body">' + escapeHtml(String(rawReply)) + '</pre>';
+          html += '</details>';
+        }
       }
     }
     if (preview && preview.to && side !== 'in') html += '<p>Destinataire : ' + escapeHtml(preview.to) + '</p>';
@@ -15498,6 +27103,52 @@
     btn.textContent = busy ? '⏳ Run…' : '▶ Lancer';
   }
 
+  function setStopRunVisible(visible) {
+    var btn = document.getElementById('btnStopRun');
+    if (!btn) return;
+    btn.hidden = false;
+    btn.disabled = !visible;
+    if (visible) btn.classList.add('is-armed');
+    else btn.classList.remove('is-armed');
+  }
+
+  function bindInlineStop(bar) {
+    if (!bar) return;
+    var inline = bar.querySelector('#btnStopRunInline');
+    if (!inline || inline.getAttribute('data-bound') === '1') return;
+    inline.setAttribute('data-bound', '1');
+    inline.addEventListener('click', function(e) {
+      e.preventDefault();
+      e.stopPropagation();
+      inline.disabled = true;
+      stopCanvasRun();
+    });
+  }
+
+  function stopCanvasRun() {
+    var runId = state.runDebug && state.runDebug.runId;
+    if (!runId) return Promise.resolve();
+    var btn = document.getElementById('btnStopRun');
+    if (btn) btn.disabled = true;
+    var inline = document.getElementById('btnStopRunInline');
+    if (inline) inline.disabled = true;
+    return fetch(API + '/runs/' + encodeURIComponent(runId) + '/cancel', {
+      method: 'POST',
+      headers: headers(),
+      body: '{}'
+    })
+      .then(parseJson)
+      .then(function(data) {
+        if (!data.success) throw new Error(data.message || 'Échec de l’arrêt');
+        applyRunProgress(data.run, data.progress || { items: [] });
+        stopRunPoll();
+      })
+      .catch(function(err) {
+        alert(err.message || 'Impossible d’arrêter le run');
+        setStopRunVisible(!!(state.runDebug && state.runDebug.status === 'running' && state.runDebug.runId));
+      });
+  }
+
   function hasCanvasRunOverlay() {
     if (state.runDebug) return true;
     var bar = document.getElementById('agentRunStatus');
@@ -15512,8 +27163,10 @@
 
   function clearCanvasRun() {
     stopRunPoll();
+    if (window.AgentIaStream) window.AgentIaStream.reset();
     state.runDebug = null;
     setRunButtonBusy(false);
+    setStopRunVisible(false);
     var bar = document.getElementById('agentRunStatus');
     if (bar) {
       bar.hidden = true;
@@ -15547,41 +27200,101 @@
       byNode[it.id] = it;
     });
     var prevStatus = state.runDebug && state.runDebug.status;
+    var selId = state.selectedNodeId;
+    var prevIt = selId && state.runDebug && state.runDebug.byNode ? state.runDebug.byNode[selId] : null;
+    var prevP = prevIt && prevIt.preview;
+    var prevSig = String((prevIt && prevIt.status) || '') + '|'
+      + String((prevP && prevP.writeMode) || '') + '|'
+      + String((prevP && prevP.elementId) || '') + '|'
+      + String((prevP && prevP.body) || '');
     state.runDebug = {
       runId: run && run._id ? String(run._id) : (state.runDebug && state.runDebug.runId) || null,
       status: (run && run.status) || (state.runDebug && state.runDebug.status) || 'running',
       error: (run && run.error) || null,
       items: items,
-      byNode: byNode
+      byNode: byNode,
+      resumeToken: (run && run.resumeToken) || (state.runDebug && state.runDebug.resumeToken) || null,
+      iaStream: (run && run.iaStream) || (state.runDebug && state.runDebug.iaStream) || null
     };
+    if (state.runDebug.runId) state.livePreviewRunId = state.runDebug.runId;
+    if (state.runDebug.resumeToken) state.livePreviewResumeToken = state.runDebug.resumeToken;
+    var previewOwned = !!state.livePreviewOwnedRun;
     var bar = ensureRunStatusBar();
     if (bar) {
       var st = state.runDebug.status;
       var failed = items.find(function(it) { return it && (it.status === 'failed' || it.error); });
       var firstErr = state.runDebug.error || (failed && failed.error) || '';
-      if (failed && st === 'completed') st = 'failed';
+      if (failed && (st === 'completed' || st === 'running')) st = 'failed';
+      var failedName = failed && (failed.name || '') || '';
+      var runningIa = items.find(function(it) { return it && it.brickId === 'ia' && it.status === 'running'; });
       var done = items.filter(function(it) { return it.status === 'completed'; }).length;
-      var label = st === 'running' ? ('Run… ' + done + '/' + items.length)
+      var label = st === 'running' ? ('Run… ' + done + '/' + items.length
+          + (runningIa ? ' · ' + (runningIa.name || 'IA') + ' — appel du modèle' : ''))
         : st === 'completed' ? ('Terminé · ' + done + ' bloc(s)')
-        : st === 'failed' ? ('Échec' + (firstErr ? ' — ' + firstErr : ''))
+        : st === 'failed' ? ('Échec' + (failedName ? ' · ' + failedName : '') + (firstErr ? ' — ' + firstErr : ''))
+        : st === 'cancelled' ? ('Annulé' + (firstErr ? ' — ' + firstErr : ''))
         : st === 'waiting_human' ? 'En attente de validation'
+        : st === 'waiting_app' ? 'App ouverte'
         : st;
-      bar.hidden = false;
-      bar.className = 'agent-run-status is-' + st;
-      if (st === 'running') {
-        bar.innerHTML = '<span class="agent-busy-spin" aria-hidden="true"></span>' + escapeHtml(label);
+      if (previewOwned && !failed && !runningIa && (st === 'running' || st === 'waiting_app')) {
+        bar.hidden = true;
       } else {
-        bar.textContent = label;
+        bar.hidden = false;
+        bar.className = 'agent-run-status is-' + st;
+        if (st === 'running') {
+          var labelEl = bar.querySelector('[data-run-label]');
+          var inline = bar.querySelector('#btnStopRunInline');
+          if (labelEl && inline) {
+            labelEl.textContent = label;
+          } else {
+            bar.innerHTML = '<span class="agent-busy-spin" aria-hidden="true"></span>'
+              + '<span data-run-label>' + escapeHtml(label) + '</span>'
+              + '<button type="button" class="agent-run-stop-inline" id="btnStopRunInline">Arrêter</button>';
+            bindInlineStop(bar);
+          }
+        } else {
+          bar.textContent = label;
+        }
+        if (firstErr) bar.title = firstErr;
       }
-      if (firstErr) bar.title = firstErr;
     }
-    setRunButtonBusy(state.runDebug.status === 'running');
+    setRunButtonBusy(!previewOwned && state.runDebug.status === 'running');
+    setStopRunVisible(state.runDebug.status === 'running' && state.runDebug.runId);
     syncClearRunButton();
     renderCanvas();
-    if (state.runDebug.status !== 'running' && prevStatus === 'running') {
-      refreshCurrentFlowExports();
+    paintLivePreviewFromProgress(progress, run);
+    if (window.AgentIaStream) {
+      window.AgentIaStream.paint(run, progress, {
+        hasIa: (state.nodes || []).some(function (n) { return n && n.brickId === 'ia'; })
+      });
+    }
+    var nextIt = selId ? byNode[selId] : null;
+    var nextP = nextIt && nextIt.preview;
+    var nextSig = String((nextIt && nextIt.status) || '') + '|'
+      + String((nextP && nextP.writeMode) || '') + '|'
+      + String((nextP && nextP.elementId) || '') + '|'
+      + String((nextP && nextP.body) || '');
+    var leftRunning = state.runDebug.status !== 'running' && prevStatus === 'running';
+    var vizOpRefresh = (state.runDebug.status === 'waiting_app' || state.runDebug.status === 'completed')
+      && nextSig !== prevSig;
+    if (state.dataTestNodeId) {
+      var watch = state.nodes.find(function (n) { return n && n.id === state.dataTestNodeId; });
+      var watchIt = byNode[state.dataTestNodeId];
+      var watchSent = (watchIt && watchIt.preview && watchIt.preview.sent) || '';
+      var streamSent = (state.runDebug.iaStream && state.runDebug.iaStream.sent) || '';
+      var watchSig = String((watchIt && watchIt.status) || '') + '|'
+        + String((watchIt && watchIt.error) || '') + '|'
+        + String(watchSent).length + '|'
+        + String(streamSent).length;
+      if (watch && watchSig !== state.dataTestSig) {
+        state.dataTestSig = watchSig;
+        openNodeIoModal(watch);
+      }
+    }
+    if (leftRunning || vizOpRefresh) {
+      if (leftRunning) refreshCurrentFlowExports();
       var errNode = items.find(function(it) { return it && (it.status === 'failed' || it.error); });
-      if (errNode) {
+      if (leftRunning && errNode) {
         state.selectedNodeId = errNode.id;
         state.selectedLink = null;
       }
@@ -15596,6 +27309,7 @@
         .then(parseJson)
         .then(function(data) {
           if (!data.success) throw new Error(data.message || 'Run introuvable');
+          if (data.run && data.iaStream) data.run.iaStream = data.iaStream;
           applyRunProgress(data.run, data.progress);
           var st = data.run && data.run.status;
           if (st && st !== 'running') stopRunPoll();
@@ -15603,6 +27317,7 @@
         .catch(function(err) {
           stopRunPoll();
           setRunButtonBusy(false);
+          setStopRunVisible(false);
           var bar = ensureRunStatusBar();
           if (bar) {
             bar.hidden = false;
@@ -15613,22 +27328,56 @@
         });
     }
     tick();
-    state.runPollTimer = setInterval(tick, 1500);
+    state.runPollTimer = setInterval(tick, 200);
   }
 
-  function startCanvasRun() {
+  function startCanvasRun(opts) {
+    opts = opts || {};
     if (!state.flowId) throw new Error('Enregistrez l\'agent avant de le lancer.');
-    setRunButtonBusy(true);
-    var bar = ensureRunStatusBar();
-    if (bar) {
-      bar.hidden = false;
-      bar.className = 'agent-run-status is-running';
-      bar.innerHTML = '<span class="agent-busy-spin" aria-hidden="true"></span>Démarrage…';
+    var previewOwned = !!opts.preview;
+    state.livePreviewOwnedRun = previewOwned;
+    if (!previewOwned) {
+      setRunButtonBusy(true);
+      var bar = ensureRunStatusBar();
+      if (bar) {
+        bar.hidden = false;
+        bar.className = 'agent-run-status is-running';
+        bar.innerHTML = '<span class="agent-busy-spin" aria-hidden="true"></span>Démarrage…';
+      }
+      syncClearRunButton();
     }
-    syncClearRunButton();
     var body = { async: true };
     var triggerNodeId = canvasRunTriggerNodeId();
+    if (opts.preferOpen) {
+      var openNode = firstOpenTriggerNode();
+      if (openNode) triggerNodeId = openNode.id;
+    }
     if (triggerNodeId) body.triggerNodeId = triggerNodeId;
+    var startTrig = triggerNodeId
+      ? state.nodes.find(function(n) { return n.id === triggerNodeId; })
+      : null;
+    if (startTrig && triggerModeOf(startTrig) === 'open') {
+      body.triggerMode = 'open';
+      body.openScope = String((startTrig.config && startTrig.config.openScope) || 'app');
+      var openTarget = String((startTrig.config && startTrig.config.openTarget) || '').trim();
+      if (openTarget) body.openTarget = openTarget;
+    } else if (!startTrig) {
+      var openOnly = (state.nodes || []).filter(function(n) {
+        return isTriggerNode(n) && triggerModeOf(n) === 'open';
+      });
+      var hasButton = (state.nodes || []).some(function(n) {
+        return isTriggerNode(n) && triggerModeOf(n) === 'button'
+          && !String((n.config && n.config.buttonTarget) || '').trim();
+      });
+      if (openOnly.length && !hasButton) {
+        startTrig = openOnly[0];
+        body.triggerNodeId = startTrig.id;
+        body.triggerMode = 'open';
+        body.openScope = String((startTrig.config && startTrig.config.openScope) || 'app');
+        var onlyTarget = String((startTrig.config && startTrig.config.openTarget) || '').trim();
+        if (onlyTarget) body.openTarget = onlyTarget;
+      }
+    }
     return fetch(API + '/flows/' + encodeURIComponent(state.flowId) + '/run', {
       method: 'POST',
       headers: headers(),
@@ -15640,11 +27389,18 @@
         var run = data.run || {};
         var runId = run._id ? String(run._id) : null;
         if (!runId) throw new Error('Run créé sans identifiant');
+        state.livePreviewRunId = runId;
+        if (run.resumeToken) state.livePreviewResumeToken = run.resumeToken;
         applyRunProgress(run, data.progress || { items: [] });
         pollCanvasRun(runId);
       })
       .catch(function(err) {
+        if (previewOwned) {
+          setLivePreviewStatus('failed', err.message || 'Échec du lancement');
+          throw err;
+        }
         setRunButtonBusy(false);
+        setStopRunVisible(false);
         var bar = ensureRunStatusBar();
         if (bar) {
           bar.hidden = false;
@@ -15658,7 +27414,11 @@
 
   function runFlow() {
     function go() {
-      return startCanvasRun();
+      var previewId = state.livePreviewOwnedRun && state.livePreviewRunId;
+      var p = previewId ? cancelPreviewOwnedRun() : Promise.resolve();
+      return p.then(function() {
+        return startCanvasRun();
+      });
     }
     if (!state.flowId || isFlowDirty()) {
       return saveFlow({ silent: !!state.flowId }).then(go);
@@ -15676,6 +27436,7 @@
     canvas.addEventListener('drop', function(e) {
       e.preventDefault();
       e.stopPropagation();
+      if (document.body && document.body.classList.contains('agent-embed-canvas')) return;
       cancelLinkDrag();
       state.suppressAutoConnectUntil = Date.now() + 400;
 
@@ -15685,12 +27446,12 @@
         var plain = e.dataTransfer.getData('text/plain') || '';
         if (plain.indexOf('shortcut:') === 0) shortcutId = plain.slice('shortcut:'.length);
       }
-      var rect = canvas.getBoundingClientRect();
-      var x = e.clientX - rect.left - 100;
-      var y = e.clientY - rect.top - 36;
+      var dropAt = canvasPoint(canvas, e);
+      var x = dropAt.x - 100;
+      var y = dropAt.y - 36;
       if (shortcutId) {
         var parent = getBrick(brickId);
-        var child = paletteChildrenOf(parent).filter(function(c) { return c.id === shortcutId; })[0];
+        var child = findPaletteShortcut(parent, shortcutId);
         if (child) {
           placePaletteShortcut(child, x, y);
           return;
@@ -15700,34 +27461,181 @@
       if (!brick) return;
       addNodeFromBrick(brick, x, y);
     });
-    canvas.addEventListener('click', function() {
-      state.selectedNodeId = null;
+    canvas.addEventListener('click', function(e) {
+      var delBtn = e.target.closest('[data-delete-node]');
+      if (delBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        deleteNodeById(delBtn.getAttribute('data-delete-node'));
+        return;
+      }
+      if (e.target.closest('.agent-node') || e.target.closest('.connection-hit')) return;
+      if (state._marqueeMoved) {
+        state._marqueeMoved = false;
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+      clearNodeSelection();
       state.selectedLink = null;
       renderConfig();
       renderCanvas();
     });
+    initCanvasMarquee(canvas);
+  }
+
+  function initCanvasMarquee(canvas) {
+    if (!canvas || canvas._marqueeBound) return;
+    canvas._marqueeBound = true;
+    canvas.addEventListener('pointerdown', function(e) {
+      if (e.button !== 0) return;
+      if (state.linking || state.paletteDragActive) return;
+      if (e.target.closest('.agent-node, .agent-node-port, .connection-hit, [data-delete-node]')) return;
+      var start = canvasPoint(canvas, e);
+      var box = document.createElement('div');
+      box.className = 'agent-marquee';
+      canvas.appendChild(box);
+      state._marqueeMoved = false;
+      var additive = e.ctrlKey || e.metaKey || e.shiftKey;
+      function update(ev) {
+        var now = canvasPoint(canvas, ev);
+        var x = Math.min(start.x, now.x);
+        var y = Math.min(start.y, now.y);
+        var w = Math.abs(now.x - start.x);
+        var h = Math.abs(now.y - start.y);
+        if (w > 4 || h > 4) state._marqueeMoved = true;
+        box.style.left = x + 'px';
+        box.style.top = y + 'px';
+        box.style.width = w + 'px';
+        box.style.height = h + 'px';
+      }
+      function finish(ev) {
+        canvas.removeEventListener('pointermove', update);
+        canvas.removeEventListener('pointerup', finish);
+        if (box.parentNode) box.parentNode.removeChild(box);
+        if (!state._marqueeMoved) return;
+        var now = canvasPoint(canvas, ev);
+        var rect = {
+          x: Math.min(start.x, now.x),
+          y: Math.min(start.y, now.y),
+          w: Math.abs(now.x - start.x),
+          h: Math.abs(now.y - start.y)
+        };
+        var hits = visibleCanvasNodes().filter(function(n) {
+          var box = nodeBox(n);
+          return rectsIntersect(rect, { x: box.x, y: box.y, w: box.w, h: box.h });
+        }).map(function(n) { return n.id; });
+        if (additive) {
+          var ids = selectedIdList();
+          hits.forEach(function(id) {
+            if (!ids.some(function(x) { return sameNodeId(x, id); })) ids.push(id);
+          });
+          setNodeSelection(ids, hits[0] || state.selectedNodeId);
+        } else {
+          setNodeSelection(hits, hits[0]);
+        }
+        state.selectedLink = null;
+        render();
+      }
+      canvas.addEventListener('pointermove', update);
+      canvas.addEventListener('pointerup', finish);
+    });
+  }
+
+  function canvasPoint(canvas, e) {
+    if (window.AgentFlowZoom && window.AgentFlowZoom.clientToLocal) {
+      return window.AgentFlowZoom.clientToLocal(canvas, e.clientX, e.clientY);
+    }
+    var rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left + canvas.scrollLeft, y: e.clientY - rect.top + canvas.scrollTop };
+  }
+
+  function rectsIntersect(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
   }
 
   function initCanvasKeyboard() {
-    document.addEventListener('keydown', function(e) {
-      var isDelete = e.key === 'Delete' || e.key === 'Del' || e.key === 'Backspace'
-        || e.code === 'Delete' || e.code === 'Backspace';
-      if (!isDelete) return;
+    document.addEventListener('paste', function(e) {
+      if (document.body && document.body.classList.contains('agent-embed-canvas')) return;
+      var text = '';
+      try {
+        text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+      } catch (err) { text = ''; }
+      var pack = readClipboardPack(text);
+      if (!pack && state.nodeClipboard && state.nodeClipboard.nodes && state.nodeClipboard.nodes.length) {
+        if (isEditableKeyboardTarget(e.target)) return;
+        pack = state.nodeClipboard;
+      }
+      if (!pack) return;
+      e.preventDefault();
       if (isEditableKeyboardTarget(e.target)) return;
-      if (state.selectedLink) {
+      if (state.activeTab && state.activeTab !== 'canvas') return;
+      state.nodeClipboard = pack;
+      pasteClipboardNodes(pack);
+    });
+    document.addEventListener('keydown', function(e) {
+      if (document.body && document.body.classList.contains('agent-embed-canvas')) return;
+      if (isEditableKeyboardTarget(e.target)) return;
+      var key = String(e.key || '');
+      var code = String(e.code || '');
+      var ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && !e.altKey && (key === 'z' || key === 'Z') && e.shiftKey) {
+        e.preventDefault();
+        redoCanvas();
+        return;
+      }
+      if (ctrl && !e.altKey && (key === 'y' || key === 'Y')) {
+        e.preventDefault();
+        redoCanvas();
+        return;
+      }
+      if (ctrl && !e.altKey && (key === 'z' || key === 'Z')) {
+        e.preventDefault();
+        undoCanvas();
+        return;
+      }
+      if (ctrl && (key === 'a' || key === 'A')) {
+        e.preventDefault();
+        setNodeSelection(visibleCanvasNodes().map(function(n) { return n.id; }), state.selectedNodeId);
+        state.selectedLink = null;
+        render();
+        return;
+      }
+      if (ctrl && (key === 'c' || key === 'C')) {
+        if (!selectedIdList().length) return;
+        e.preventDefault();
+        copySelectedNodes();
+        return;
+      }
+      if (ctrl && (key === 'x' || key === 'X')) {
+        if (!selectedIdList().length) return;
+        e.preventDefault();
+        cutSelectedNodes();
+        return;
+      }
+      var isDelete = key === 'Delete' || key === 'Del' || key === 'Suppr' || key === 'Backspace'
+        || code === 'Delete' || code === 'Backspace' || code === 'NumpadDecimal';
+      if (!isDelete) return;
+      if (state.selectedLink && !selectedIdList().length) {
         e.preventDefault();
         deleteSelectedLink();
         return;
       }
-      if (state.activeTab !== 'canvas') return;
-      if (!state.selectedNodeId) return;
-      if (e.key === 'Backspace' || e.code === 'Backspace') return;
+      if (!selectedIdList().length && !state.selectedNodeId) return;
       e.preventDefault();
       deleteSelectedNode();
     });
   }
 
   function boot() {
+    if (window.AgentProgramBlueprintMode) window.AgentProgramBlueprintMode.bind();
+    if (window.AgentProgramBlueprint && window.AgentProgramBlueprint.shouldTakeOver()) {
+      window.AgentProgramBlueprint.boot();
+      return;
+    }
+    if (!Html || !FieldLabels || !GraphNext || !ConditionCases || !LinkPath
+        || !ChannelKind || !Connectors || !MailQuery || !FbLabels || !window.AgentFlowZoom) {
+      throw new Error('Modules canvas manquants (html / labels / graph / cases / links / channel / connectors / mail / facebook / zoom).');
+    }
     fetch(API + '/bricks', { headers: headers() })
       .then(parseJson)
       .then(function(data) {
@@ -15758,6 +27666,8 @@
               applyWebhookPresetToData();
               render();
               markFlowSaved();
+              restoreLivePreviewPref();
+              if (window.AgentCanvasRunWatch) window.AgentCanvasRunWatch.follow(pollCanvasRun);
             });
         }
 
@@ -15766,12 +27676,23 @@
           render();
           fillFacebookPageSelects();
           markFlowSaved();
+          restoreLivePreviewPref();
         });
       })
       .catch(function(e) {
         alert('Erreur initialisation : ' + e.message);
       });
 
+    var configHost = document.getElementById('agentConfig');
+    if (configHost) {
+      configHost.addEventListener('click', function(e) {
+        if (!e.target.closest('[data-delete-selected-node], #btnDeleteNode')) return;
+        e.preventDefault();
+        deleteSelectedNode();
+      });
+      configHost.addEventListener('input', function() { scheduleLivePreview(); });
+      configHost.addEventListener('change', function() { scheduleLivePreview(); });
+    }
     document.getElementById('btnSaveAgent').addEventListener('click', function() {
       saveFlow().catch(function(e) { alert(e.message); });
     });
@@ -15784,6 +27705,39 @@
     document.getElementById('btnRunAgent').addEventListener('click', function() {
       runFlow().catch(function(e) { alert(e.message); });
     });
+    var btnLivePreview = document.getElementById('btnLivePreview');
+    if (btnLivePreview) {
+      btnLivePreview.addEventListener('click', function() {
+        setLivePreviewOpen(!state.livePreviewOpen);
+        if (state.livePreviewOpen) refreshLivePreview(true).catch(function(e) { alert(e.message); });
+      });
+    }
+    var btnLivePreviewClose = document.getElementById('btnLivePreviewClose');
+    if (btnLivePreviewClose) {
+      btnLivePreviewClose.addEventListener('click', function() { setLivePreviewOpen(false); });
+    }
+    var btnLivePreviewRefresh = document.getElementById('btnLivePreviewRefresh');
+    if (btnLivePreviewRefresh) {
+      btnLivePreviewRefresh.addEventListener('click', function() {
+        refreshLivePreview(true).catch(function(e) { alert(e.message); });
+      });
+    }
+    var btnLivePreviewTab = document.getElementById('btnLivePreviewTab');
+    if (btnLivePreviewTab) {
+      btnLivePreviewTab.addEventListener('click', function() { openLivePreviewInTab(); });
+    }
+    var btnPaletteLaunchApp = document.getElementById('btnPaletteLaunchApp');
+    if (btnPaletteLaunchApp) {
+      btnPaletteLaunchApp.addEventListener('click', function() {
+        launchAppFromEditor().catch(function(e) { alert(e.message); });
+      });
+    }
+    var btnStopRun = document.getElementById('btnStopRun');
+    if (btnStopRun) {
+      btnStopRun.addEventListener('click', function() {
+        stopCanvasRun();
+      });
+    }
     var btnClearRun = document.getElementById('btnClearRun');
     if (btnClearRun) {
       btnClearRun.addEventListener('click', function() {
@@ -15845,12 +27799,30 @@
         updateAppPreview();
       });
     });
-    var pubEl = document.getElementById('appPublish');
-    if (pubEl) {
-      pubEl.addEventListener('change', function() {
-        if (!state.app) state.app = { publish: 'auto', buttonLabel: 'Lancer' };
-        state.app.publish = pubEl.value || 'auto';
-        updateAppPreview();
+    var btnPublishApp = document.getElementById('btnPublishApp');
+    if (btnPublishApp) {
+      btnPublishApp.addEventListener('click', function() {
+        if (!stateHasOpenTrigger()) {
+          alert('Ajoutez d’abord un déclencheur Ouverture (app) sur le canvas.');
+          return;
+        }
+        btnPublishApp.disabled = true;
+        setAppPublish('yes').catch(function(e) {
+          alert(e.message);
+        }).then(function() {
+          btnPublishApp.disabled = !stateHasOpenTrigger();
+        });
+      });
+    }
+    var btnUnpublishApp = document.getElementById('btnUnpublishApp');
+    if (btnUnpublishApp) {
+      btnUnpublishApp.addEventListener('click', function() {
+        btnUnpublishApp.disabled = true;
+        setAppPublish('auto').catch(function(e) {
+          alert(e.message);
+        }).then(function() {
+          btnUnpublishApp.disabled = false;
+        });
       });
     }
     ['paletteIconEmoji', 'paletteFamily', 'paletteHookSurface'].forEach(function(id) {
@@ -15868,10 +27840,7 @@
         }
         var hint = document.getElementById('paletteHookHint');
         if (hint) {
-          hint.textContent = pal.hookSurface === 'palette'
-            ? 'Tu ne le vois pas dans ce flux : nom + image deviennent le bouton palette, puis le bloc dans l’autre canvas.'
-            : 'Tu ne le vois pas dans ce flux : le hook « ' + hookSurfaceLabel(pal.hookSurface)
-              + ' » s’applique au bloc une fois l’agent posé ailleurs.';
+          hint.textContent = 'Où de publication : quand cet agent est sous-agent, il s’accroche ici chez le parent.';
         }
       }
       el.addEventListener('input', onPaletteField);
@@ -16133,6 +28102,8 @@
       });
     });
     initViewModeToggle();
+    initCanvasLaneSwitch();
+    initCanvasTabs();
     initCanvasDnD();
     initCanvasKeyboard();
     initDataContractModal();

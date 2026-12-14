@@ -16,12 +16,58 @@ function slugify(raw, fallback) {
   return s || fallback || 'bloc';
 }
 
-/** `action -to`, `{{action.to}}`, `action . to` → `action.to` */
+/**
+ * Découpe un chemin, en gardant les noms entre guillemets.
+ * `hook."Choix du hook".value` → ['hook', 'Choix du hook', 'value']
+ */
+function splitPathSegments(raw) {
+  const s = String(raw || '')
+    .replace(/^\{\{\s*/, '')
+    .replace(/\s*\}\}$/, '')
+    .trim();
+  const parts = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && (s[i] === '.' || s[i] === ' ' || s[i] === '\t')) i += 1;
+    if (i >= s.length) break;
+    if (s[i] === '"' || s[i] === "'") {
+      const q = s[i];
+      i += 1;
+      let buf = '';
+      while (i < s.length && s[i] !== q) {
+        if (s[i] === '\\' && i + 1 < s.length) {
+          buf += s[i + 1];
+          i += 2;
+          continue;
+        }
+        buf += s[i];
+        i += 1;
+      }
+      if (s[i] === q) i += 1;
+      parts.push(buf);
+      continue;
+    }
+    let j = i;
+    while (j < s.length && s[j] !== '.') j += 1;
+    const piece = s.slice(i, j).trim();
+    if (piece) parts.push(piece);
+    i = j + 1;
+  }
+  return parts;
+}
+
+/** `action -to`, `{{action.to}}`, `action . to` → `action.to` — les "noms" restent intacts. */
 function normalizeNsPath(raw) {
   let s = String(raw || '').trim();
   s = s.replace(/^\{\{\s*/, '').replace(/\s*\}\}$/, '').trim();
+  const held = [];
+  s = s.replace(/(["'])((?:\\.|(?!\1).)*)\1/g, (m) => {
+    held.push(m);
+    return `__Q${held.length - 1}__`;
+  });
   s = s.replace(/\s*[-–—]\s*/g, '.').replace(/\s*\.\s*/g, '.').replace(/\s+/g, '.');
   s = s.replace(/\.+/g, '.').replace(/^\.|\.$/g, '');
+  s = s.replace(/__Q(\d+)__/g, (_, i) => held[Number(i)]);
   return s;
 }
 
@@ -99,7 +145,38 @@ function scopePreviousToSlugs(previous, slugs) {
   const base = last && typeof last === 'object' ? { ...last } : {};
   delete base.__ns;
   delete base.__nsOrder;
-  return { ...base, __ns: nextNs, __nsOrder: order };
+  const keep = vizOpKeep(prev);
+  return { ...base, ...keep, __ns: nextNs, __nsOrder: order };
+}
+
+function vizOpKeep(prev) {
+  if (!prev || typeof prev !== 'object') return {};
+  const op = String(prev.__vizOp || '').trim();
+  const values = prev.values && typeof prev.values === 'object' && !Array.isArray(prev.values)
+    ? prev.values
+    : null;
+  const item = prev.item && typeof prev.item === 'object' && !Array.isArray(prev.item)
+    ? prev.item
+    : null;
+  if (!op && !values && !item) return {};
+  const keep = {};
+  if (op) keep.__vizOp = op;
+  if (values) {
+    Object.keys(values).forEach((k) => {
+      if (values[k] !== undefined && values[k] !== '') keep[k] = values[k];
+    });
+    keep.values = values;
+  }
+  if (item) {
+    Object.keys(item).forEach((k) => {
+      if (keep[k] === undefined && item[k] !== undefined && item[k] !== '') keep[k] = item[k];
+    });
+    keep.item = item;
+  }
+  if (prev.id != null && prev.id !== '') keep.id = prev.id;
+  if (prev._id != null && prev._id !== '') keep._id = prev._id;
+  if (prev.collectionId) keep.collectionId = prev.collectionId;
+  return keep;
 }
 
 const FIELD_ALIASES = {
@@ -132,7 +209,7 @@ function readFromBag(bag, pathStr) {
   if (!raw) return bag;
   if (raw === '__ns' || raw === '__nsOrder') return undefined;
   if (Object.prototype.hasOwnProperty.call(bag, raw)) return bag[raw];
-  const parts = raw.split('.');
+  const parts = splitPathSegments(raw);
   let cur = bag;
   for (let i = 0; i < parts.length; i += 1) {
     if (cur == null || typeof cur !== 'object') return undefined;
@@ -204,6 +281,11 @@ function readKeyInOrder(ns, order, key, skipEmpty) {
 function readFromNamespaces(previous, pathStr) {
   const raw = normalizeNsPath(pathStr);
   if (!raw) return undefined;
+  if (/^hook(\.|$|["'])/i.test(raw)) {
+    const { readHookValuePath } = require('./hookValue');
+    const hookHit = readHookValuePath(previous, raw);
+    if (hookHit !== undefined) return hookHit;
+  }
   const ns = namespaceBag(previous);
   const order = nsOrder(previous);
   const split = splitNsPath(raw, ns);
@@ -234,9 +316,11 @@ module.exports = {
   namespaceBag,
   nsOrder,
   scopePreviousToSlugs,
+  vizOpKeep,
   splitNsPath,
   readFromBag,
   readFromNamespaces,
   normalizeNsPath,
+  splitPathSegments,
   FIELD_ALIASES
 };

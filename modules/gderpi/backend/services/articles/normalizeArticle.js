@@ -16,6 +16,8 @@ const normalizeArticleRefsClient = require('./normalizeArticleRefsClient');
 const normalizeArticleFournisseurs = require('./normalizeArticleFournisseurs');
 const getArticleFournisseurPrincipal = require('./getArticleFournisseurPrincipal');
 const resolveArticleSupplierIds = require('./resolveArticleSupplierIds');
+const { normalizeArticlePlans } = require('./normalizeArticlePlan');
+const { normalizeMargePct, prixVenteFromMarge, margePctFromPrix } = require('./prixVenteFromMarge');
 
 const ARTICLE_TYPES = new Set(['produit', 'service', 'developpement']);
 
@@ -31,6 +33,10 @@ function normalizePrixSurDevis(value) {
 function normalizeGestionStock(value, type) {
   if (type !== 'produit') return false;
   return value === true || value === 1 || String(value).toLowerCase() === 'true';
+}
+
+function roundArticleMoney(value) {
+  return Math.round(Number(value) * 100) / 100;
 }
 
 function normalizeGererCommande(value, type) {
@@ -51,6 +57,22 @@ function normalizeArticle(raw) {
   const principalIds = resolveArticleSupplierIds(principalFrs);
   const legacyFournisseurId = a.fournisseurId != null ? String(a.fournisseurId).trim() || null : null;
   const legacyRefFournisseur = String(a.referenceFournisseur || '').trim();
+  const prixSurDevis = normalizePrixSurDevis(a.prixSurDevis);
+  const depuisPrix = String(a.prixCalculeDepuis || '').trim() === 'prix';
+  let margePct = normalizeMargePct(a.margePct);
+  let prix = Number.isFinite(prixHt) ? prixHt : 0;
+  const achatPrincipal = principalFrs && principalFrs.actif !== false ? principalFrs.prixAchatHt : null;
+  if (!prixSurDevis && Number(achatPrincipal) > 0) {
+    if (depuisPrix) {
+      prix = roundArticleMoney(Math.max(0, prix));
+      const fromPrix = margePctFromPrix(achatPrincipal, prix);
+      if (fromPrix != null) margePct = fromPrix;
+    } else if (margePct != null) {
+      const prixMarge = prixVenteFromMarge(achatPrincipal, margePct);
+      if (prixMarge != null) prix = prixMarge;
+    }
+  }
+  if (prixSurDevis) prix = 0;
   return {
     id: String(a.id || a.articleId || '').trim() || crypto.randomUUID(),
     nodeId: String(a.nodeId || '').trim(),
@@ -60,8 +82,9 @@ function normalizeArticle(raw) {
     description: String(a.description || '').trim(),
     commentaire: String(a.commentaire || '').trim(),
     unite: String(a.unite || defaultUnite).trim(),
-    prixHt: Number.isFinite(prixHt) ? prixHt : 0,
-    prixSurDevis: normalizePrixSurDevis(a.prixSurDevis),
+    prixHt: prix,
+    margePct,
+    prixSurDevis,
     tauxTva: Number.isFinite(tauxTva) ? tauxTva : 20,
     fournisseursArticle,
     fournisseurId: principalIds.fournisseurId || legacyFournisseurId,
@@ -71,6 +94,7 @@ function normalizeArticle(raw) {
     referenceFournisseur: principalFrs?.referenceFournisseur || legacyRefFournisseur,
     refsClient: normalizeArticleRefsClient(a.refsClient),
     imageUrl: String(a.imageUrl || '').trim(),
+    plans: normalizeArticlePlans(a.plans),
     actif: a.actif !== false,
     createdAt: a.createdAt || null,
     updatedAt: a.updatedAt || null

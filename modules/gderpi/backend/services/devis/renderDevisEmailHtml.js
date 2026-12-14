@@ -6,7 +6,9 @@
 
 
 
-const { applyTemplate, buildDevisTemplateVars } = require('./applyDevisMailTemplate');
+const { applyTemplate, buildDevisTemplateVars, formatMoney } = require('./applyDevisMailTemplate');
+const calculateDevisTotals = require('./calculateDevisTotals');
+const { normalizeLivraison } = require('./normalizeDevisLivraison');
 
 const renderDocumentEmailLinks = require('../mail/renderDocumentEmailLinks');
 const renderCustomMessageBlock = require('../mail/renderCustomMessageBlock');
@@ -36,6 +38,26 @@ function esc(value) {
 
 
 
+function formatTaux(taux) {
+  const n = Number(taux);
+  if (!Number.isFinite(n)) return '0';
+  return String(Math.round(n * 100) / 100).replace('.', ',');
+}
+
+function totalsShownToClient(devis) {
+  const liv = normalizeLivraison(devis || {});
+  return calculateDevisTotals(devis?.lignes || [], {
+    fraisPortHt: liv.fraisPortAfficheHt,
+    fraisPortTauxTva: liv.fraisPortAfficheHt > 0 ? (Number(devis?.fraisPortTauxTva) || 20) : 0
+  });
+}
+
+function tvaBuckets(totaux) {
+  return Object.values(totaux?.tvaParTaux || {})
+    .filter((bucket) => (Number(bucket.baseHt) || 0) > 0)
+    .sort((a, b) => Number(b.tauxTva) - Number(a.tauxTva));
+}
+
 function renderDevisEmailHtml({
   devis,
   boutique,
@@ -48,13 +70,19 @@ function renderDevisEmailHtml({
   economyDownloadUrl,
   acceptUrl,
   cgvViewUrl,
-  cgvDownloadUrl
+  cgvDownloadUrl,
+  pieceJointe
 }) {
   const template = mailTemplate || {
     subjectTemplate: settings?.subjectTemplate,
     introHtml: settings?.introHtml
   };
   const vars = buildDevisTemplateVars({ devis, boutique, client });
+  const totaux = totalsShownToClient(devis);
+  const buckets = tvaBuckets(totaux);
+  const montantHt = formatMoney(totaux.totalHt);
+  const montantTtc = formatMoney(totaux.totalTtc);
+  vars.montantTtc = montantTtc;
   const subject = applyTemplate(template.subjectTemplate, vars);
   const intro = applyTemplate(template.introHtml, vars);
   const customBlock = renderCustomMessageBlock(customMessage);
@@ -67,7 +95,9 @@ function renderDevisEmailHtml({
     economyDownloadUrl,
     docLabel: 'devis',
     cgvViewUrl,
-    cgvDownloadUrl
+    cgvDownloadUrl,
+    hideDocumentLinks: pieceJointe === true,
+    attachmentNote: pieceJointe ? 'Le devis est joint à ce message au format PDF.' : ''
   });
 
 
@@ -89,11 +119,22 @@ ${renderDocumentEmailHead()}
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f1f5f9;padding:32px 16px;">
     <tr><td align="center">
       <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background:#ffffff;border-radius:12px;overflow:hidden;box-shadow:0 4px 24px rgba(15,23,42,.08);">
-        ${renderDocumentEmailHeader({ type: 'devis', numero: vars.numero, boutique: vars.boutique })}
+        ${renderDocumentEmailHeader({
+          type: 'devis',
+          numero: vars.numero,
+          boutique: vars.boutique,
+          clientNumero: String(devis?.documentClient || devis?.referenceClient || '').trim(),
+          commandeNumero: String(devis?.commandeClientNumero || '').trim()
+        })}
         ${renderDocumentEmailIntroRow(intro)}
         ${customBlock.html}
         ${renderDocumentEmailMetaRow('Objet', vars.objet)}
-        ${renderDocumentEmailMetaRow('Montant TTC', vars.montantTtc)}
+        ${renderDocumentEmailMetaRow('Montant HT', montantHt)}
+        ${buckets.map((bucket) => renderDocumentEmailMetaRow(
+          `TVA ${formatTaux(bucket.tauxTva)} %`,
+          `${formatMoney(bucket.montantTva)} sur ${formatMoney(bucket.baseHt)} HT`
+        )).join('')}
+        ${renderDocumentEmailMetaRow('Montant TTC', montantTtc)}
         ${renderDocumentEmailMetaRow("Valable jusqu'au", vars.dateValidite)}
         ${linksHtml}
         ${acceptBlock}
@@ -110,8 +151,11 @@ ${renderDocumentEmailHead()}
     applyTemplate(template.introHtml.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), vars),
     ...customBlock.bodyLines,
     vars.objet ? `Objet : ${vars.objet}` : '',
-
-    vars.montantTtc ? `Montant TTC : ${vars.montantTtc}` : '',
+    montantHt ? `Montant HT : ${montantHt}` : '',
+    ...buckets.map((bucket) =>
+      `TVA ${formatTaux(bucket.tauxTva)} % sur ${formatMoney(bucket.baseHt)} HT : ${formatMoney(bucket.montantTva)}`
+    ),
+    montantTtc ? `Montant TTC : ${montantTtc}` : '',
 
     '',
 

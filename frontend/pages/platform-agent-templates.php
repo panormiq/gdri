@@ -18,7 +18,7 @@ $api_base_url = rtrim(getApiBaseUrl(), '/');
 require_once __DIR__ . '/../includes/header.php';
 renderConsoleLayoutStart(
     'Templates de production',
-    'Mises en page et prompts figés pour les agents. Chaque template a un profil de modèle LLM. Le couple « Création de page web » + « Page web agent » est le gabarit d’application.',
+    'Catalogue complet : pages, visualisation CRUD, hooks, validation et prompts. La mise en page est figée ; l’agent remplit les slots.',
     ['narrow' => false]
 );
 renderConsoleBackLink('Agents IA', url('pages/platform-agents.php'));
@@ -29,11 +29,13 @@ renderConsoleBackLink('Agents IA', url('pages/platform-agents.php'));
         <label for="prodMatchBrief" style="font-weight:600;">Tester une demande</label>
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:6px;">
             <input type="text" id="prodMatchBrief" class="form-control" style="flex:1; min-width:220px;"
-                   placeholder="Ex. Créer la page web de suivi d’un dossier, ou valider une facture">
-            <select id="prodMatchUsage" class="form-control" style="max-width:160px;">
+                   placeholder="Ex. cartes collection CRUD, page layout, ou valider une facture">
+            <select id="prodMatchUsage" class="form-control" style="max-width:180px;">
+                <option value="visualization">Visualisation CRUD</option>
+                <option value="page">Page web</option>
+                <option value="hook">Hook / palette</option>
                 <option value="validation">Validation</option>
                 <option value="ia">Prompt IA</option>
-                <option value="page">Page web</option>
             </select>
             <select id="prodMatchChannel" class="form-control" style="max-width:140px;">
                 <option value="">Canal —</option>
@@ -70,14 +72,23 @@ renderConsoleBackLink('Agents IA', url('pages/platform-agents.php'));
       .then(function(r) { return r.json(); })
       .then(function(data) {
         var all = (data && data.templates) || [];
-        var pages = all.filter(function(t) { return t.usage === 'page'; });
-        var validation = all.filter(function(t) { return t.usage === 'validation'; });
-        var ia = all.filter(function(t) { return t.usage === 'ia'; });
+        var sections = [
+          { usage: 'page', title: 'Pages web' },
+          { usage: 'visualization', title: 'Visualisation CRUD' },
+          { usage: 'hook', title: 'Hooks / palette' },
+          { usage: 'validation', title: 'Validation — mises en page' },
+          { usage: 'ia', title: 'IA — prompts de production' }
+        ];
+        var known = {};
+        sections.forEach(function(s) { known[s.usage] = true; });
+        var html = sections.map(function(s) {
+          return sectionHtml(s.title, all.filter(function(t) { return t.usage === s.usage; }));
+        }).join('');
+        var rest = all.filter(function(t) { return !known[t.usage]; });
+        if (rest.length) html += sectionHtml('Autres', rest);
         status.textContent = all.length + ' modèles de production.';
         var host = document.getElementById('prodTplList');
-        host.innerHTML = sectionHtml('Pages web — cœur du système', pages, 'page')
-          + sectionHtml('Validation — mises en page', validation, 'validation')
-          + sectionHtml('IA — prompts de production', ia, 'ia');
+        host.innerHTML = html;
         host.querySelectorAll('[data-preview-id]').forEach(function(btn) {
           btn.addEventListener('click', function() { preview(btn.getAttribute('data-preview-id')); });
         });
@@ -96,7 +107,17 @@ renderConsoleBackLink('Agents IA', url('pages/platform-agents.php'));
       + (prefer ? '<span class="text-muted small" style="margin-left:6px;">' + esc(prefer) + '</span>' : '');
   }
 
-  function sectionHtml(title, list, usage) {
+  function slotLine(t) {
+    var bits = [];
+    if (t.hooks && t.hooks.length) bits.push('Hooks : ' + t.hooks.join(', '));
+    var maps = (t.map || []).map(function(s) { return s.label || s.key; }).filter(Boolean);
+    if (maps.length) bits.push('Slots : ' + maps.join(', '));
+    else if (t.fields && t.fields.length) bits.push('Champs : ' + t.fields.join(', '));
+    if (!bits.length) return '';
+    return '<p class="small" style="margin:0 0 8px;color:#475569;">' + esc(bits.join(' · ')) + '</p>';
+  }
+
+  function sectionHtml(title, list) {
     var html = '<h2 style="font-size:1.05rem;margin:1.25rem 0 10px;">' + esc(title) + '</h2>';
     if (!list.length) {
       html += '<p class="text-muted small">Aucun modèle.</p>';
@@ -111,6 +132,7 @@ renderConsoleBackLink('Agents IA', url('pages/platform-agents.php'));
       html += '<p class="small" style="margin:0 0 8px;"><code>' + esc(t.id) + '</code>';
       if (t.channels && t.channels.length) html += ' · ' + esc(t.channels.join(', '));
       html += '</p>';
+      html += slotLine(t);
       if (t.pairTitle) {
         html += '<p class="small" style="margin:0 0 8px;">Couple : <strong>' + esc(t.pairTitle) + '</strong></p>';
       }
@@ -130,10 +152,16 @@ renderConsoleBackLink('Agents IA', url('pages/platform-agents.php'));
         if (!data.success) throw new Error(data.message || 'Introuvable');
         var wrap = document.createElement('div');
         wrap.style.cssText = 'position:fixed;inset:0;z-index:90;background:rgba(15,23,42,.45);display:flex;align-items:center;justify-content:center;padding:16px;';
-        var wide = id === 'page-web' ? '1080px' : '780px';
-        wrap.innerHTML = '<div style="background:#fff;border-radius:12px;max-width:' + wide + ';width:100%;max-height:90vh;overflow:auto;padding:20px;position:relative;">'
-          + '<button type="button" class="btn btn-outline btn-sm" style="position:absolute;top:12px;right:12px;z-index:2;">Fermer</button>'
-          + (data.html || '<p>Pas de HTML (prompt IA).</p>')
+        var usage = (data.template && data.template.usage) || '';
+        var dark = usage === 'visualization' || usage === 'hook' || id === 'page-layout';
+        var wide = (id === 'page-web' || usage === 'visualization' || id === 'page-layout') ? '1080px' : '780px';
+        var body = data.previewHtml || data.html || '<p>Pas de HTML (prompt IA).</p>';
+        wrap.innerHTML = '<div style="background:' + (dark ? '#0f172a' : '#fff') + ';border-radius:12px;max-width:'
+          + wide + ';width:100%;max-height:90vh;overflow:auto;padding:' + (dark ? '0' : '20px')
+          + ';position:relative;">'
+          + '<button type="button" class="btn btn-outline btn-sm" style="position:absolute;top:12px;right:12px;z-index:2;'
+          + (dark ? 'color:#e2e8f0;border-color:#475569;background:#1e293b;' : '') + '">Fermer</button>'
+          + body
           + '</div>';
         wrap.querySelector('button').onclick = function() { wrap.remove(); };
         wrap.onclick = function(e) { if (e.target === wrap) wrap.remove(); };

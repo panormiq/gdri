@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#10233A</color>
+    <color name="ink_soft">#334E68</color>
+    <color name="muted">#627D98</color>
+    <color name="sea">#0F6E76</color>
+    <color name="sea_dark">#0B555B</color>
+    <color name="foam">#F3F6F8</color>
+    <color name="card">#FFFFFF</color>
+    <color name="line">#D9E2EC</color>
+    <color name="white">#FFFFFF</color>
+    <color name="amber">#B45309</color>
+    <color name="green">#047857</color>
+    <color name="selected">#E5F4F5</color>
+</resources>

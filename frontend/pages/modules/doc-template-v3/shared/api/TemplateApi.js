@@ -131,6 +131,70 @@ export const templateApi = {
     }
   },
 
+  async ensureAgents() {
+    try {
+      const res = await fetch(`${getBaseApiUrl()}/templates/ensure-agents`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include'
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      return { success: raw.success ?? false, data: raw.data ?? [], error: raw.error ?? null };
+    } catch (error) {
+      console.error('❌ Erreur templateApi.ensureAgents:', error);
+      return { success: false, data: [], error: error.message };
+    }
+  },
+
+  async ensureProspect() {
+    try {
+      const res = await fetch(`${getBaseApiUrl()}/templates/ensure-prospect`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include'
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      return { success: raw.success ?? false, data: raw.data ?? null, error: raw.error ?? null };
+    } catch (error) {
+      console.error('❌ Erreur templateApi.ensureProspect:', error);
+      return { success: false, data: null, error: error.message };
+    }
+  },
+
+  async ensureRelation() {
+    try {
+      const res = await fetch(`${getBaseApiUrl()}/templates/ensure-relation`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include'
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      return { success: raw.success ?? false, data: raw.data ?? null, error: raw.error ?? null };
+    } catch (error) {
+      console.error('❌ Erreur templateApi.ensureRelation:', error);
+      return { success: false, data: null, error: error.message };
+    }
+  },
+
+  async ensureViz() {
+    try {
+      const res = await fetch(`${getBaseApiUrl()}/templates/ensure-viz`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include'
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      return { success: raw.success ?? false, data: raw.data ?? [], error: raw.error ?? null };
+    } catch (error) {
+      console.error('❌ Erreur templateApi.ensureViz:', error);
+      return { success: false, data: [], error: error.message };
+    }
+  },
+
   async getById(id) {
     try {
       log('📤 templateApi.getById request started for id:', id);

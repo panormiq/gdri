@@ -152,8 +152,20 @@
   overflow: auto;
 }
 
-.gderpi-status-inline {
+.gderpi-status-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
   margin-bottom: 0.75rem;
+}
+
+.gderpi-status-inline {
+  flex: 1;
+  margin-bottom: 0;
+}
+
+#gderpi-back-relation[hidden] {
+  display: none;
 }
 
 .gderpi-status-action {
@@ -207,6 +219,7 @@
   vertical-align: middle;
 }
 .gderpi-badge--soon { background: #fef3c7; color: #92400e; }
+.gderpi-badge--unsourced { background: #ffedd5; color: #c2410c; margin-left: 0.35rem; }
 .gderpi-badge--annuaire { background: #e0e7ff; color: #3730a3; margin-left: 0.35rem; font-size: 0.72rem; }
 .gderpi-annuaire-notice { margin: 0.75rem 0 1rem; font-size: 0.875rem; }
 
@@ -1123,10 +1136,83 @@ body.gderpi-modal-open { overflow: hidden; }
   white-space: nowrap;
 }
 
+.gderpi-sort-btn {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.gderpi-sort-btn.is-active {
+  color: #1e40af;
+}
+
+.gderpi-sort-btn.is-active::after {
+  content: ' \2191';
+}
+
 .gderpi-vue-lc__table td {
   padding: 10px 12px;
   border-bottom: 1px solid #f1f5f9;
   vertical-align: middle;
+}
+
+.gderpi-suivi-contact {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 16rem;
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.gderpi-suivi-contact__name {
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.gderpi-contact-detail-btn {
+  padding: 0.05rem 0.45rem;
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.gderpi-devis-contact-picker ~ .gderpi-suivi-contact {
+  margin-top: 0.35rem;
+}
+
+.gderpi-contact-detail-pop {
+  position: fixed;
+  z-index: 13000;
+  min-width: 220px;
+  max-width: 320px;
+  padding: 0.7rem 0.85rem;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.gderpi-contact-detail-pop__name,
+.gderpi-contact-detail-pop__role {
+  display: block;
+}
+
+.gderpi-contact-detail-pop__role {
+  color: #64748b;
+  margin-bottom: 0.25rem;
+}
+
+.gderpi-contact-detail-pop a {
+  color: #0d47a1;
+  word-break: break-word;
 }
 
 .gderpi-vue-lc__table tbody tr:hover { background: #fafbfc; }
@@ -1599,7 +1685,27 @@ body.gderpi-modal-open { overflow: hidden; }
 .gderpi-devis-lines-table .gderpi-devis-line-qty { width: 72px; }
 .gderpi-devis-lines-table .gderpi-devis-line-prix,
 .gderpi-devis-lines-table .gderpi-devis-line-rem,
-.gderpi-devis-lines-table .gderpi-devis-line-tva { width: 76px; }
+.gderpi-devis-lines-table .gderpi-devis-line-tva,
+.gderpi-devis-lines-table .gderpi-devis-line-achat,
+.gderpi-devis-lines-table .gderpi-devis-line-marge-pct { width: 76px; }
+.gderpi-devis-line-marge {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+.gderpi-devis-line-marge-eur,
+.gderpi-devis-line-marge-base {
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.gderpi-devis-line-marge-eur {
+  min-width: 4.5rem;
+  text-align: right;
+}
+.gderpi-devis-line-marge-base {
+  color: #64748b;
+}
 
 .gderpi-devis-line--draft { background: #f8fafc; }
 .gderpi-devis-line--draft .gderpi-devis-line-libelle--draft {
@@ -1676,6 +1782,32 @@ body.gderpi-modal-open { overflow: hidden; }
   font-size: 0.75rem;
   color: #64748b;
   white-space: nowrap;
+}
+.gderpi-devis-frais-port-note {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #b45309;
+}
+
+.gderpi-devis-marge-card {
+  margin-bottom: 1rem;
+  border: 1px dashed #cbd5e1;
+  background: #f8fafc;
+}
+.gderpi-devis-marge-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  align-items: flex-end;
+  margin-bottom: 0.35rem;
+}
+.gderpi-devis-marge-controls .gderpi-devis-livraison-frs-ht { max-width: 140px; }
+.gderpi-marge--neg { color: #b91c1c; font-weight: 600; }
+.gderpi-marge--pos { color: #047857; font-weight: 600; }
+@media print {
+  .gderpi-devis-marge-card { display: none !important; }
 }
 
 /* ——— Devis : en-tête (aligné sur lignes) ——— */
@@ -2145,6 +2277,8 @@ body.gderpi-modal-open { overflow: hidden; }
 .gderpi-badge--soldee-avoir { background: #e0f2fe; color: #0369a1; }
 .gderpi-badge--remb-attente { background: #ffedd5; color: #c2410c; }
 .gderpi-badge--partiel-credit { background: #fef3c7; color: #92400e; }
+.gderpi-badge--partiel-paye,
+.gderpi-badge--plan { background: #e0e7ff; color: #3730a3; }
 .gderpi-fact-position-label {
   display: block;
   font-size: 0.78rem;
@@ -2929,7 +3063,12 @@ tr[data-gderpi-fact-row] + .gderpi-fact-row--avoir td {
   font-size: 0.85rem;
 }
 
-.gderpi-mailbox__actions { margin-top: 0.75rem; }
+.gderpi-mailbox__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.75rem;
+}
 
 .gderpi-mailbox__body {
   flex: 1;

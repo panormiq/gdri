@@ -232,6 +232,19 @@ async function createBonLivraison(db, entrepriseId, commandeClientId, payload = 
         bonLivraisonNumero: numero,
         lignes: updatedLignes,
         updatedAt: now
+      },
+      $push: {
+        historique: {
+          action: 'bon_livraison',
+          date: now,
+          statut: commande.statut,
+          bonLivraisonNumero: numero,
+          bonLivraisonId,
+          quantites: lignes.map((l) => ({
+            libelle: l.libelle || l.reference || '',
+            quantite: l.quantite
+          }))
+        }
       }
     }
   );

@@ -56,7 +56,9 @@
       const res = await fetch(url, {
         ...fetchOptions,
         headers: {
-          'Content-Type': 'application/json',
+          ...(typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData
+            ? {}
+            : { 'Content-Type': 'application/json' }),
           Authorization: 'Bearer ' + jwt,
           ...(fetchOptions.headers ? fetchOptions.headers : {})
         }

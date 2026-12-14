@@ -7,7 +7,7 @@
 
 const express = require('express');
 const router = express.Router();
-const { verifyToken } = require('../config/jwt');
+const { verifyToken, signToken } = require('../config/jwt');
 const database = require('../config/database');
 const { ObjectId } = require('mongodb');
 const bcrypt = require('bcrypt');
@@ -86,6 +86,20 @@ router.post('/login-gdri', async (req, res) => {
       { $set: { last_login: new Date() } }
     );
 
+    let entrepriseName = '';
+    if (currentEntrepriseId && /^[a-f0-9]{24}$/i.test(currentEntrepriseId)) {
+      const entity = await db.collection('entities').findOne({ _id: new ObjectId(currentEntrepriseId) });
+      entrepriseName = String((entity && (entity.name || entity.nom)) || '').trim();
+    }
+
+    const token = signToken({
+      user_id: String(user._id),
+      currentEntrepriseId: currentEntrepriseId || '',
+      entrepriseId: currentEntrepriseId || '',
+      role: user.role || 'USER_ENTITY',
+      email: user.email || ''
+    });
+
     return res.json({
       success: true,
       message: 'Connexion réussie',
@@ -93,7 +107,9 @@ router.post('/login-gdri', async (req, res) => {
         user_id: String(user._id),
         email: user.email || '',
         role: user.role || 'USER_ENTITY',
-        currentEntrepriseId: currentEntrepriseId || null
+        currentEntrepriseId: currentEntrepriseId || null,
+        entrepriseName: entrepriseName,
+        token: token
       }
     });
   } catch (error) {

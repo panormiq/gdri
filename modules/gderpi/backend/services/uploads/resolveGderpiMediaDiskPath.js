@@ -11,7 +11,8 @@ const ALLOWED_SCOPES = new Set([
   'article-image',
   'misc',
   'client-document',
-  'fournisseur-document'
+  'fournisseur-document',
+  'article-plan'
 ]);
 
 function safeSegment(value, label) {

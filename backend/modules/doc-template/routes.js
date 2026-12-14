@@ -117,6 +117,10 @@ router.get('/collections/:id/images/:imageId', authenticateJWT, useCurrentEntrep
 // ========================================
 
 router.get('/templates', authenticateJWT, useCurrentEntrepriseDb, templateController.getAll);
+router.post('/templates/ensure-viz', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureViz);
+router.post('/templates/ensure-agents', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureAgents);
+router.post('/templates/ensure-prospect', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureProspect);
+router.post('/templates/ensure-relation', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureRelation);
 router.get('/templates/:id', authenticateJWT, useCurrentEntrepriseDb, checkEntrepriseAccess, templateController.getById);
 router.post('/templates', authenticateJWT, useCurrentEntrepriseDb, templateController.create);
 router.put('/templates/:id', authenticateJWT, useCurrentEntrepriseDb, checkEntrepriseAccess, templateController.update);

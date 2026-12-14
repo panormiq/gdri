@@ -547,7 +547,7 @@
     if (statut === 'envoyee') {
       const modalResult = await global.GderpiSendEmail?.prompt?.({
         title: 'Valider et envoyer au fournisseur',
-        description: 'Un e-mail avec lien de consultation sera envoyé au contact principal du fournisseur.',
+        description: 'Un e-mail avec lien de consultation sera envoyé au contact principal du fournisseur. Les plans PDF et DWG des articles sont joints.',
         recipientContext: { type: 'commande_fournisseur', id }
       });
       if (!modalResult) return;

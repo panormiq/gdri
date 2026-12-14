@@ -13,6 +13,7 @@
 
 const { ObjectId } = require('mongodb');
 const { normalizeFields } = require('../collection-contract/collectionFields');
+const { FIELDS: SITE_THEME_FIELDS } = require('./siteTheme');
 
 const SLUG_PREFIX = 'atelier-';
 const SCHEMA_CATALOG_SLUG = 'atelier-schemas';
@@ -23,26 +24,10 @@ const PRESETS = {
     id: 'design-page-web',
     schemaSlug: 'design',
     name: 'Collection design',
-    description: 'Champs nécessaires pour créer un design (couleurs, logo, zones). Aucun champ métier.',
+    description: 'Configuration générale du site : identité, palette, typo, boutons, champs. Aucun champ métier.',
     tags: ['agent', 'atelier', 'design', 'schema'],
     kind: 'schema',
-    fields: [
-      { key: 'brand', label: 'Marque / titre', type: 'text', required: true, placeholder: 'Nom affiché dans l’en-tête' },
-      { key: 'logoUrl', label: 'Logo (URL)', type: 'url', placeholder: 'https://…' },
-      { key: 'primary', label: 'Couleur principale', type: 'color', default: '#1d4ed8' },
-      { key: 'background', label: 'Fond', type: 'color', default: '#f1f5f9' },
-      { key: 'surface', label: 'Cartes / surfaces', type: 'color', default: '#ffffff' },
-      { key: 'text', label: 'Texte', type: 'color', default: '#0f172a' },
-      { key: 'muted', label: 'Texte secondaire', type: 'color', default: '#64748b' },
-      {
-        key: 'zones',
-        label: 'Zones',
-        type: 'array',
-        default: ['header', 'nav', 'main', 'footer'],
-        description: 'Trous du squelette, sans lien avec les données métier.'
-      },
-      { key: 'tone', label: 'Ton / style', type: 'textarea', placeholder: 'Admin SaaS clair, compact…' }
-    ]
+    fields: SITE_THEME_FIELDS
   },
   palette: {
     id: 'palette',
@@ -82,7 +67,7 @@ const PRESETS = {
     id: 'hook',
     schemaSlug: 'hook',
     name: 'Hook',
-    description: 'Lignes sélectionnables (surface, libellé, description). Le bloc Visualisation en fait une liste déroulante, sans IA.',
+    description: 'Types d’accroche (hook). Le bloc Visualisation choisit d’abord le hook : c’est lui qui décide de la suite.',
     tags: ['agent', 'atelier', 'hook', 'surface'],
     kind: 'list',
     fields: [
@@ -95,18 +80,60 @@ const PRESETS = {
         description: 'Identifiant écrit dans le flux (tab, modal, app…).'
       },
       { key: 'label', label: 'Libellé', type: 'text', required: true, placeholder: 'Onglet (éditeur)' },
+      {
+        key: 'scope',
+        label: 'Famille',
+        type: 'enum',
+        enum: ['editor', 'app'],
+        placeholder: 'editor',
+        description: 'editor = configuration de l’agent. app = page user + zones (nav, data…).'
+      },
+      {
+        key: 'kind',
+        label: 'Suite',
+        type: 'enum',
+        enum: ['list', 'checkbox', 'page', 'button'],
+        placeholder: 'page',
+        description: 'list = liste de choix, checkbox = cases à cocher, page = champs (onglet / modal / zone), button = palette.'
+      },
       { key: 'description', label: 'Description', type: 'textarea', placeholder: 'Où la page s’affiche.' }
     ]
   }
 };
 
+const HOOK_EDITOR_SURFACES = new Set(['panel', 'config', 'configuration', 'tab', 'menu', 'modal', 'palette']);
+
 const HOOK_DEFAULT_ROWS = [
-  { surface: 'tab', label: 'Onglet (éditeur)', description: 'Page dans un onglet de l’éditeur agent.' },
-  { surface: 'modal', label: 'Modal (run)', description: 'Page dans la fenêtre de run.' },
-  { surface: 'app', label: 'App (page user)', description: 'Page dans l’application utilisateur.' },
-  { surface: 'panel', label: 'Panneau droit', description: 'Liste déroulante dans le panneau de config du bloc.' },
-  { surface: 'config', label: 'Onglet Configuration', description: 'Liste déroulante dans l’onglet Configuration.' }
+  { surface: 'panel', label: 'Panneau droit', kind: 'list', scope: 'editor', description: 'Liste de choix dans le panneau du bloc.' },
+  { surface: 'configuration', label: 'Onglet Configuration', kind: 'page', scope: 'editor', description: 'Champs préparés par Action, typés par Validation. À l’exécution on lit les valeurs déjà choisies.' },
+  { surface: 'config', label: 'Onglet Configuration (liste)', kind: 'list', scope: 'editor', description: 'Liste de choix dans l’onglet Configuration (héritage).' },
+  { surface: 'tab', label: 'Onglet (éditeur)', kind: 'page', scope: 'editor', description: 'Page : champs, types, requêtes IA, boutons.' },
+  { surface: 'menu', label: 'Barre de menu', kind: 'list', scope: 'editor', description: 'Paramétrage dans la barre d’actions de l’éditeur.' },
+  { surface: 'modal', label: 'Modal (run)', kind: 'page', scope: 'editor', description: 'Page dans la fenêtre de run.' },
+  { surface: 'app', label: 'App (page layout)', kind: 'page', scope: 'app', description: 'Page user. Défaut s’il n’existe pas encore d’autre hook. Ensuite on choisit le template à afficher (page ou CRUD).' }
 ];
+
+function hookScopeOf(surface, row) {
+  const explicit = String((row && row.scope) || '').trim().toLowerCase();
+  if (explicit === 'editor' || explicit === 'app') return explicit;
+  const s = String(surface || '').trim();
+  if (HOOK_EDITOR_SURFACES.has(s)) return 'editor';
+  return 'app';
+}
+
+function hookKindOf(surface, config) {
+  const s = String(surface || '').trim();
+  const widget = String((config && (config.vizWidget || config.hookKind)) || '').trim();
+  if ((widget === 'checkbox' || widget === 'list') && (!s || s === 'panel' || s === 'config' || s === 'menu')) {
+    return widget;
+  }
+  if (s === 'configuration') return 'page';
+  if (s === 'panel' || s === 'config' || s === 'menu') return 'list';
+  if (s === 'tab' || s === 'modal' || s === 'app') return 'page';
+  if (s === 'palette') return 'button';
+  if (s) return 'page';
+  return '';
+}
 
 const SCHEMA_ALIASES = {
   design: 'design-page-web',
@@ -117,17 +144,25 @@ const SCHEMA_ALIASES = {
   palette: 'palette'
 };
 
-const PALETTE_DEFAULT_ROWS = [
-  {
-    name: 'Hook',
-    iconEmoji: '🪝',
-    parentFamily: 'action',
-    templateId: 'agent-hook',
-    description: 'Sous-action : collection Hook puis ajouter / changer la surface.',
-    color: '#7c3aed',
-    hookSurface: 'palette'
-  }
-];
+const PALETTE_DEFAULT_ROWS = [];
+
+function liveFlowIdSet(liveFlowIds) {
+  if (liveFlowIds instanceof Set) return liveFlowIds;
+  return new Set((liveFlowIds || []).map((id) => String(id)));
+}
+
+function paletteRowFlowId(row) {
+  if (!row || typeof row !== 'object') return '';
+  const nested = row.values && typeof row.values === 'object' ? row.values : null;
+  return String((row.flowId || (nested && nested.flowId) || '')).trim();
+}
+
+/** Un bouton palette n’existe que s’il pointe vers un flux encore là. */
+function isLivePaletteShortcut(row, liveFlowIds) {
+  const fid = paletteRowFlowId(row);
+  if (!fid) return false;
+  return liveFlowIdSet(liveFlowIds).has(fid);
+}
 
 function listAtelierPresets() {
   return Object.values(PRESETS).map((p) => ({
@@ -223,6 +258,8 @@ function nameTypeFields(fields) {
     if (f.placeholder) row.placeholder = f.placeholder;
     if (f.description) row.description = f.description;
     if (f.enum) row.enum = f.enum;
+    if (f.enumLabels) row.enumLabels = f.enumLabels;
+    if (f.group) row.group = f.group;
     return row;
   });
 }
@@ -261,7 +298,9 @@ function fieldsFromNameTypeList(list) {
     default: f.default !== undefined ? f.default : f.defaultValue,
     placeholder: f.placeholder,
     description: f.description,
-    enum: f.enum
+    enum: f.enum,
+    enumLabels: f.enumLabels,
+    group: f.group
   })));
 }
 
@@ -346,8 +385,32 @@ async function seedSchemaElements(db, catalog) {
   for (const preset of Object.values(PRESETS)) {
     const slug = preset.schemaSlug || preset.id;
     const existing = await dataCol.findOne({ slug });
-    if (existing) continue;
-    let fields = nameTypeFields(preset.fields);
+    const seeded = nameTypeFields(preset.fields);
+    if (existing) {
+      const extras = parseFieldList(existing.fields).filter((f) => {
+        const k = String((f && (f.name || f.key)) || '').trim();
+        return k && !seeded.some((s) => s.name === k);
+      });
+      const next = seeded.concat(extras);
+      const same = JSON.stringify(parseFieldList(existing.fields)) === JSON.stringify(next)
+        && String(existing.name || '') === String(preset.name || '')
+        && String(existing.description || '') === String(preset.description || '');
+      if (!same) {
+        await dataCol.updateOne(
+          { _id: existing._id },
+          {
+            $set: {
+              fields: next,
+              name: preset.name,
+              description: preset.description || existing.description || '',
+              updatedAt: now
+            }
+          }
+        );
+      }
+      continue;
+    }
+    let fields = seeded;
     if (preset.kind !== 'list') {
       const legacy = await db.collection('collections').findOne({ slug: SLUG_PREFIX + preset.id })
         || await db.collection('collections').findOne({ name: 'Design page web' });
@@ -538,6 +601,8 @@ async function seedHookRowsIfNeeded(db, collectionId, presetId) {
       surface: row.surface,
       label: row.label,
       description: row.description,
+      kind: row.kind || hookKindOf(row.surface),
+      scope: row.scope || hookScopeOf(row.surface, row),
       createdAt: now,
       updatedAt: now
     })));
@@ -547,11 +612,27 @@ async function seedHookRowsIfNeeded(db, collectionId, presetId) {
     const exists = await dataCol.findOne({
       $or: [{ surface: row.surface }, { 'values.surface': row.surface }]
     });
-    if (exists) continue;
+    if (exists) {
+      const kind = row.kind || hookKindOf(row.surface);
+      const scope = row.scope || hookScopeOf(row.surface, row);
+      const patch = { updatedAt: now };
+      if (kind && !exists.kind && !(exists.values && exists.values.kind)) patch.kind = kind;
+      if (scope && !exists.scope && !(exists.values && exists.values.scope)) patch.scope = scope;
+      if (row.surface === 'app' && String(exists.label || (exists.values && exists.values.label) || '') === 'App (page user)') {
+        patch.label = row.label;
+        patch.description = row.description;
+      }
+      if (Object.keys(patch).length > 1) {
+        await dataCol.updateOne({ _id: exists._id }, { $set: patch });
+      }
+      continue;
+    }
     await dataCol.insertOne({
       surface: row.surface,
       label: row.label,
       description: row.description,
+      kind: row.kind || hookKindOf(row.surface),
+      scope: row.scope || hookScopeOf(row.surface, row),
       createdAt: now,
       updatedAt: now
     });
@@ -560,6 +641,7 @@ async function seedHookRowsIfNeeded(db, collectionId, presetId) {
 
 async function seedPaletteRowsIfNeeded(db, collectionId, presetId) {
   if (String(presetId || '') !== 'palette' || !collectionId) return;
+  if (!PALETTE_DEFAULT_ROWS.length) return;
   const dataCol = db.collection(`collection_data_${String(collectionId)}`);
   const n = await dataCol.countDocuments();
   if (n > 0) return;
@@ -569,6 +651,48 @@ async function seedPaletteRowsIfNeeded(db, collectionId, presetId) {
     createdAt: now,
     updatedAt: now
   })));
+}
+
+async function findPalettePack(entrepriseId) {
+  if (!entrepriseId) return null;
+  const db = await getEntrepriseDb(entrepriseId);
+  if (!db) return null;
+  const existing = await findAtelierCollection(db, { presetId: 'palette' });
+  return existing ? packCollection(existing) : null;
+}
+
+async function pruneDeadPaletteRows(entrepriseId, liveFlowIds) {
+  const pack = await findPalettePack(entrepriseId);
+  if (!pack || !pack.collectionId) return [];
+  const db = await getEntrepriseDb(entrepriseId);
+  if (!db) return [];
+  const oid = asObjectId(pack.collectionId);
+  if (!oid) return [];
+  const dataCol = db.collection(`collection_data_${String(oid)}`);
+  const docs = await dataCol.find({}).toArray();
+  const drop = docs.filter((doc) => !isLivePaletteShortcut(flattenAtelierRow(doc) || doc, liveFlowIds))
+    .map((doc) => doc._id)
+    .filter(Boolean);
+  if (drop.length) {
+    await dataCol.deleteMany({ _id: { $in: drop } });
+  }
+  return listAtelierRows(entrepriseId, pack.collectionId);
+}
+
+async function removePaletteRowsForFlow(entrepriseId, flowId) {
+  const fid = String(flowId || '').trim();
+  if (!entrepriseId || !fid) return [];
+  const pack = await findPalettePack(entrepriseId);
+  if (!pack || !pack.collectionId) return [];
+  const db = await getEntrepriseDb(entrepriseId);
+  if (!db) return [];
+  const oid = asObjectId(pack.collectionId);
+  if (!oid) return [];
+  const dataCol = db.collection(`collection_data_${String(oid)}`);
+  await dataCol.deleteMany({
+    $or: [{ flowId: fid }, { 'values.flowId': fid }]
+  });
+  return listAtelierRows(entrepriseId, pack.collectionId);
 }
 
 async function writeAtelierListRow(entrepriseId, collectionId, values, meta = {}) {
@@ -625,6 +749,8 @@ function flattenAtelierRow(row) {
   }
   if (src.description != null) out.description = String(src.description || '').trim();
   if (src.name != null) out.name = String(src.name || '').trim();
+  out.kind = String(src.kind || hookKindOf(out.surface || src.surface) || '').trim();
+  out.scope = hookScopeOf(out.surface || src.surface, src);
   if (!out.surface && !out.name && !out.flowId && !out.templateId) return null;
   return out;
 }
@@ -722,11 +848,10 @@ function defaultsFromFields(fields) {
 }
 
 function composeTypeFromSchema(type) {
-  const t = String(type || 'text').toLowerCase();
-  if (t === 'textarea') return 'textarea';
-  if (t === 'number') return 'number';
-  if (t === 'array' || t === 'file') return t;
-  return 'text';
+  const { normalizeType } = require('../collection-contract/collectionFields');
+  const t = normalizeType(type || 'text');
+  if (t === 'connection' || t === 'secret') return 'text';
+  return t;
 }
 
 function variablesFromFieldContract(rows) {
@@ -894,6 +1019,12 @@ module.exports = {
   PRESETS,
   HOOK_DEFAULT_ROWS,
   PALETTE_DEFAULT_ROWS,
+  isLivePaletteShortcut,
+  paletteRowFlowId,
+  pruneDeadPaletteRows,
+  removePaletteRowsForFlow,
+  hookKindOf,
+  hookScopeOf,
   listAtelierPresets,
   getAtelierPreset,
   schemaSlugFromPreset,

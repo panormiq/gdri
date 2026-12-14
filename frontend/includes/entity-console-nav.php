@@ -3,6 +3,22 @@
  * Navigation partagée — Console entité (sidebar, même modèle que la console plateforme).
  */
 
+function projectNavItem() {
+    return [
+        'label' => 'Projets',
+        'url' => url('pages/user-projects.php'),
+        'path' => '/pages/user-projects.php',
+        'icon' => '📁',
+        'children' => [
+            [
+                'label' => 'Agent',
+                'url' => url('pages/user-agent.php'),
+                'path' => '/pages/user-agent.php',
+            ],
+        ],
+    ];
+}
+
 function getEntityConsoleNavItems() {
     return [
         [
@@ -18,6 +34,7 @@ function getEntityConsoleNavItems() {
             'alt_paths' => ['/pages/agent-run.php'],
             'icon' => '🤖',
         ],
+        projectNavItem(),
         [
             'label' => 'Utilisateurs',
             'url' => url('pages/users.php'),
@@ -89,6 +106,7 @@ function getUserWorkspaceNavSections($includeLegacy = null) {
                     ],
                     'icon' => '⚡',
                 ],
+                projectNavItem(),
                 [
                     'label' => 'À traiter',
                     'url' => url('pages/agent-human-review.php'),
@@ -289,6 +307,19 @@ function renderAdminSidebarNav($sectionLabel, array $items, $ariaLabel) {
                         <span class="admin-sidebar__link-icon"><?= $item['icon'] ?></span>
                         <span class="admin-sidebar__link-text"><?= htmlspecialchars($item['label']) ?></span>
                     </a>
+                    <?php if (!empty($item['children'])): ?>
+                    <ul class="admin-sidebar__sub">
+                        <?php foreach ($item['children'] as $child): ?>
+                        <li>
+                            <a href="<?= htmlspecialchars($child['url']) ?>"
+                               class="admin-sidebar__link admin-sidebar__link--sub<?= gdriSidebarNavIsActive($child) ? ' is-active' : '' ?>"
+                               title="<?= htmlspecialchars($child['label']) ?>">
+                                <span class="admin-sidebar__link-text"><?= htmlspecialchars($child['label']) ?></span>
+                            </a>
+                        </li>
+                        <?php endforeach; ?>
+                    </ul>
+                    <?php endif; ?>
                 </li>
                 <?php endforeach; ?>
             </ul>
@@ -594,11 +625,11 @@ function renderEntityConsoleCardScript() {
         });
 
         var searchEl = document.getElementById('entityConsoleSearch');
-        var cards = document.querySelectorAll('.entity-console-card[data-search]');
         var noResult = document.getElementById('entityConsoleNoResult');
-        if (!searchEl || !cards.length) return;
+        if (!searchEl) return;
 
         function filter() {
+            var cards = document.querySelectorAll('.entity-console-card[data-search]');
             var q = (searchEl.value || '').trim().toLowerCase();
             var visible = 0;
             cards.forEach(function(card) {
@@ -607,7 +638,7 @@ function renderEntityConsoleCardScript() {
                 card.style.display = show ? '' : 'none';
                 if (show) visible++;
             });
-            if (noResult) noResult.style.display = visible === 0 ? 'block' : 'none';
+            if (noResult) noResult.style.display = (cards.length && visible === 0) ? 'block' : 'none';
         }
 
         searchEl.addEventListener('input', filter);

@@ -21,6 +21,8 @@ const resolveDevisConditions = require('./resolveDevisConditions');
 const resolveCgvProfil = require('./resolveCgvProfil');
 const buildCgvPublicUrl = require('./buildCgvPublicUrl');
 const { labelCgvProfil } = require('../devis/devisConditionsPaiementOptions');
+const { normalizeLivraison } = require('../devis/normalizeDevisLivraison');
+const calculateDevisTotals = require('../devis/calculateDevisTotals');
 const renderBonPourAccordSection = require('./renderBonPourAccordSection');
 const renderDevisPaymentSection = require('./renderDevisPaymentSection');
 const renderDevisPageFooter = require('./renderDevisPageFooter');
@@ -141,20 +143,29 @@ function renderLineRows(lignes) {
       `<td>${esc(line.unite || '')}</td>` +
       `<td class="num">${money(line.prixHt)}</td>` +
       `<td class="num">${Number(line.remisePct) ? esc(line.remisePct) + ' %' : '—'}</td>` +
+      `<td class="num">${formatTaux(line.tauxTva)} %</td>` +
       `<td class="num">${money(line.montantHt)}</td>` +
       '</tr>';
     if (desc) {
-      html += '<tr class="gderpi-devis-doc__line-desc"><td></td><td colspan="7"><div class="gderpi-devis-doc__desc">' + esc(desc).replace(/\n/g, '<br>') + '</div></td></tr>';
+      html += '<tr class="gderpi-devis-doc__line-desc"><td></td><td colspan="8"><div class="gderpi-devis-doc__desc">' + esc(desc).replace(/\n/g, '<br>') + '</div></td></tr>';
     }
   });
   return html;
 }
 
+function formatTaux(taux) {
+  const n = Number(taux);
+  if (!Number.isFinite(n)) return '0';
+  return String(Math.round(n * 100) / 100).replace('.', ',');
+}
+
 function renderTvaBreakdown(tvaParTaux) {
-  const buckets = Object.values(tvaParTaux || {}).filter((b) => (Number(b.baseHt) || 0) > 0);
+  const buckets = Object.values(tvaParTaux || {})
+    .filter((b) => (Number(b.baseHt) || 0) > 0)
+    .sort((a, b) => Number(b.tauxTva) - Number(a.tauxTva));
   if (!buckets.length) return '';
   return buckets.map((b) =>
-    `<tr><td>TVA ${esc(b.tauxTva)} % sur ${money(b.baseHt)}</td><td class="num">${money(b.montantTva)}</td></tr>`
+    `<tr><td>TVA ${esc(formatTaux(b.tauxTva))} % sur ${money(b.baseHt)} HT</td><td class="num">${money(b.montantTva)}</td></tr>`
   ).join('');
 }
 
@@ -162,9 +173,12 @@ function renderDevisHtml(context) {
   const { devis, boutique, client, logoUrl, entrepriseId, req, economy: economyMode } = context || {};
   const economy = economyMode === true;
   const d = devis || {};
-  const totaux = d.totaux || {};
-  const fraisPortHt = Number(d.fraisPortHt) || 0;
-  const fraisPortTva = Number(d.fraisPortTauxTva) || 0;
+  const port = normalizeLivraison(d);
+  const fraisPortHt = port.fraisPortAfficheHt;
+  const fraisPortTva = fraisPortHt > 0 ? (Number(d.fraisPortTauxTva) || 0) : 0;
+  const totaux = port.ventilerLivraisonClient
+    ? calculateDevisTotals(d.lignes || [], { fraisPortHt: 0, fraisPortTauxTva: 0 })
+    : (d.totaux || {});
   const lignesHt = Math.round((Array.isArray(d.lignes) ? d.lignes : [])
     .reduce((sum, line) => sum + (Number(line.montantHt) || 0), 0) * 100) / 100;
 
@@ -471,6 +485,7 @@ function renderDevisHtml(context) {
           <th>Unité</th>
           <th class="num">P.U. HT</th>
           <th class="num">Rem.</th>
+          <th class="num">TVA</th>
           <th class="num">Montant HT</th>
         </tr>
       </thead>

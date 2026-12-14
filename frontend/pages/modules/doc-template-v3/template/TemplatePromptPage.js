@@ -18,7 +18,9 @@ import {
   sourceSlugOf,
   rowFieldsOfSource,
   usedItemGroupsFromConfig,
-} from './promptPresets.js?v=tpl-loop-4';
+} from './promptPresets.js?v=variable-1';
+import { loadPromptTargets } from './promptFlowTargets.js?v=flow-targets-7';
+import { buildVariablePanel } from './promptVariableTab.js?v=variable-1';
 
 const MAIL_FIELDS = [
   { key: 'subject', label: 'Sujet' },
@@ -54,6 +56,11 @@ export default class TemplatePromptPage extends Page {
       { id: 'mail', label: 'Mail', provider: 'mail', fields: MAIL_FIELDS },
       { id: 'facebook', label: 'Facebook', provider: 'facebook', fields: FACEBOOK_FIELDS }
     ];
+    this.flowTargets = [];
+    this.flowInputs = [];
+    this.reasoningActive = false;
+    this.objectEdit = null;
+    this.insertMark = null;
   }
 
   async render(container) {
@@ -93,9 +100,18 @@ export default class TemplatePromptPage extends Page {
       const res = await fetch(agentApi('/data-contracts'), { credentials: 'include' });
       const raw = await res.json();
       const contracts = raw && raw.contracts;
-      if (!contracts) return;
-      this.catalogs = this.catalogsFromDataContracts(contracts);
+      if (contracts) this.catalogs = this.catalogsFromDataContracts(contracts);
     } catch (_) { /* fallback local */ }
+    try {
+      const loaded = await loadPromptTargets();
+      this.flowTargets = (loaded && loaded.targets) || [];
+      this.flowInputs = (loaded && loaded.inputs) || [];
+      this.reasoningActive = !!(loaded && loaded.reasoning);
+    } catch (_) {
+      this.flowTargets = [];
+      this.flowInputs = [];
+      this.reasoningActive = false;
+    }
   }
 
   normalizeSources() {
@@ -176,6 +192,17 @@ export default class TemplatePromptPage extends Page {
 
   attachedSources() {
     return Array.isArray(this.template.inputSources) ? this.template.inputSources : [];
+  }
+
+  visibleSources() {
+    const saved = this.attachedSources();
+    const taken = {};
+    saved.forEach((src) => {
+      taken[src.id] = true;
+      if (src.slug) taken[src.slug] = true;
+    });
+    const flow = (this.flowInputs || []).filter((src) => !taken[src.id] && !taken[src.slug]);
+    return flow.concat(saved);
   }
 
   usedItems() {
@@ -265,6 +292,8 @@ export default class TemplatePromptPage extends Page {
       body.appendChild(this.buildMain());
     } else if (this.tab === 'output') {
       body.appendChild(this.buildOutput());
+    } else if (this.tab === 'variables') {
+      body.appendChild(buildVariablePanel(this));
     } else {
       body.appendChild(this.buildInputs());
     }
@@ -304,6 +333,7 @@ export default class TemplatePromptPage extends Page {
     [
       ['main', 'Principal'],
       ['output', 'Sortie'],
+      ['variables', 'Variable'],
       ['inputs', 'Données d’entrée']
     ].forEach(([id, label]) => {
       const btn = document.createElement('button');
@@ -386,6 +416,7 @@ export default class TemplatePromptPage extends Page {
     area.oninput = () => {
       if (!this.config.values) this.config.values = {};
       this.config.values[key] = area.value;
+      if (!this._writing) this.insertMark = null;
       this.syncContent();
       this.refreshPreview();
     };
@@ -398,44 +429,27 @@ export default class TemplatePromptPage extends Page {
     const side = document.createElement('aside');
     side.className = 'prompt-editor-side';
     const title = document.createElement('h3');
-    title.textContent = 'Insérer depuis les items';
+    title.textContent = 'Insérer depuis le flux';
     side.appendChild(title);
     const hint = document.createElement('p');
     hint.className = 'prompt-editor-hint';
-    const sources = this.attachedSources();
+    const sources = this.visibleSources();
     const custom = this.customSidebarFields();
     hint.textContent = sources.length
-      ? 'Cliquez un groupe : {{#donnees[i]}}. Changez i (0, 1, 2…). Dedans : {{ia.item[i].intention}}.'
-      : 'Ajoutez Mail, Facebook ou une collection. Cliquez ensuite le groupe Données pour insérer la boucle.';
+      ? 'Cliquez un objet pour l’insérer. Ensuite : boucle, recherche, ou un champ.'
+      : 'Les blocs branchés avant cette IA apparaissent ici, sous leur nom.';
     side.appendChild(hint);
-
-    const actions = document.createElement('div');
-    actions.className = 'prompt-editor-side-actions';
-    const addItems = document.createElement('button');
-    addItems.type = 'button';
-    addItems.textContent = 'Ajouter items';
-    addItems.onclick = () => this.openItemsModal();
-    const addField = document.createElement('button');
-    addField.type = 'button';
-    addField.textContent = 'Ajouter champ';
-    addField.onclick = () => this.openAddField();
-    actions.appendChild(addItems);
-    actions.appendChild(addField);
-    side.appendChild(actions);
 
     const list = document.createElement('div');
     list.className = 'prompt-editor-side-list';
     if (!sources.length && !custom.length) {
       const empty = document.createElement('p');
       empty.className = 'prompt-editor-hint';
-      empty.textContent = 'Aucun item. Ajoutez Mail, Facebook, une collection, ou un champ libre.';
+      empty.textContent = 'Aucun objet branché avant cette IA.';
       list.appendChild(empty);
     }
-    if (sources.length) {
-      const hasDonnees = sources.some((src) => sourceSlugOf(src, src.id) === 'donnees');
-      if (!hasDonnees) list.appendChild(this.buildGlobalDonneesPicker(sources));
-    }
-    sources.forEach((src) => list.appendChild(this.buildSourcePicker(src)));
+    const openSingle = sources.length === 1;
+    sources.forEach((src) => list.appendChild(this.buildObjectSource(src, openSingle)));
     if (custom.length) {
       const group = document.createElement('div');
       group.className = 'prompt-compose-source is-open';
@@ -450,247 +464,295 @@ export default class TemplatePromptPage extends Page {
       list.appendChild(group);
     }
     side.appendChild(list);
+    const actions = document.createElement('div');
+    actions.className = 'prompt-editor-side-actions';
+    const addItems = document.createElement('button');
+    addItems.type = 'button';
+    addItems.textContent = 'Ajouter un objet';
+    addItems.onclick = () => this.openItemsModal();
+    const addField = document.createElement('button');
+    addField.type = 'button';
+    addField.textContent = 'Ajouter un champ';
+    addField.onclick = () => this.openAddField();
+    actions.appendChild(addItems);
+    actions.appendChild(addField);
+    side.appendChild(actions);
     return side;
   }
 
-  buildGlobalDonneesPicker(sources) {
+  buildObjectSource(src, startOpen) {
+    const slug = sourceSlugOf(src, src.id);
+    const label = src.label || slug;
+    const fields = src.simple ? (src.fields || []) : rowFieldsOfSource(src);
     const wrap = document.createElement('div');
-    wrap.className = 'prompt-compose-source is-open prompt-compose-source--table';
-    wrap.dataset.itemPicker = '1';
-
-    wrap.appendChild(this.buildLoopHead('donnees', 'Données', { global: true }));
-
-    wrap.appendChild(this.fieldInsertButton(
-      'Boucle globale',
-      '#donnees',
-      '{{#donnees}}\n\n{{/donnees}}',
-      'Insère {{#donnees}} … {{/donnees}}. Alias global du tableau (mails, commentaires…).',
-      'Données',
-      { loop: true }
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Item (ligne courante / même index)',
-      'item',
-      '{{item}}',
-      'Insère l’item en cours. Dans {{#donnees}}, {{analyse.item}} est la 2e intention si on est au 2e mail.',
-      'Données',
-      { defaut: true }
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Tableau (toutes les lignes)',
-      'donnees',
-      '{{donnees}}',
-      'Insère tout le tableau. Pour une liste (intentions), pas pour un seul message.',
-      'Données'
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Nombre de lignes',
-      'donnees.length',
-      '{{donnees.length}}',
-      'Nombre de lignes du tableau.',
-      'Données'
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Index de parcours (0…)',
-      'itemIndex',
-      '{{itemIndex}}',
-      'Variable de parcours dans la boucle : 0 pour le 1er mail, 1 pour le 2e…',
-      'Données'
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'N° de ligne (1…)',
-      'itemNumber',
-      '{{itemNumber}}',
-      'Numéro lisible de la ligne (1, 2, 3…).',
-      'Données'
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Item à l’index de parcours',
-      'donnees.items.$i',
-      '{{donnees.items.$i}}',
-      'Cherche items[itemIndex]. Ex. {{analyse.items.$i.intention}} dans {{#donnees}}.',
-      'Données'
-    ));
-
-    const seen = {};
-    const fields = [];
-    (sources || []).forEach((src) => {
-      rowFieldsOfSource(src).forEach((f) => {
-        const local = f.insertKey || f.key;
-        if (!local || seen[local]) return;
-        seen[local] = true;
-        fields.push(f);
-      });
-    });
-    wrap.appendChild(this.buildLoopBody('donnees', 'Données', fields));
-    return wrap;
-  }
-
-  buildLoopHead(slug, label, opts) {
+    wrap.className = 'prompt-compose-source' + (startOpen ? ' is-open' : '');
     const head = document.createElement('div');
-    head.className = 'prompt-compose-source-head';
+    head.className = 'prompt-compose-source-toggle';
     const insertBtn = document.createElement('button');
     insertBtn.type = 'button';
-    insertBtn.className = 'prompt-compose-source-toggle prompt-compose-source-toggle--insert';
-    insertBtn.title = 'Cliquez pour insérer {{#' + slug + '[i]}} … {{/' + slug + '}}';
-    insertBtn.innerHTML = '<span class="prompt-compose-source-badge">' + (opts && opts.global ? 'global' : 'item') + '</span>'
-      + '<span class="prompt-compose-source-name">' + this.escape(label) + '</span>'
-      + '<code class="prompt-compose-source-loop">{{#' + this.escape(slug) + '[i]}} … {{/' + this.escape(slug) + '}}</code>';
+    insertBtn.className = 'prompt-compose-source-insert';
+    insertBtn.title = 'Insère l’objet « ' + label + ' ».';
+    insertBtn.innerHTML = '<span class="prompt-compose-insert-kind">objet</span>'
+      + '<span class="prompt-compose-source-name">' + this.escape(label) + '</span>';
     insertBtn.onmousedown = (ev) => { ev.preventDefault(); };
-    insertBtn.onclick = () => this.insertLoop(slug, 'pair');
+    const selected = !src.simple && this.objectEdit && this.objectEdit.id === src.id;
+    if (selected) {
+      insertBtn.classList.add('is-selected');
+      wrap.classList.add('is-open');
+    }
+    insertBtn.onclick = () => {
+      if (src.simple) {
+        const key = (fields[0] && (fields[0].insertKey || fields[0].key)) || 'text';
+        this.insertSnippet('{{' + key + '}}');
+        return;
+      }
+      this.beginObject(src, fields, '', 'object');
+    };
     head.appendChild(insertBtn);
     const fold = document.createElement('button');
     fold.type = 'button';
     fold.className = 'prompt-compose-source-btn';
-    fold.textContent = 'Replier';
+    fold.textContent = startOpen ? 'Replier' : 'Ouvrir';
     fold.onclick = (ev) => {
       ev.stopPropagation();
-      const wrap = head.closest('.prompt-compose-source');
-      if (!wrap) return;
       wrap.classList.toggle('is-open');
-      fold.textContent = wrap.classList.contains('is-open') ? 'Replier' : 'Déplier';
+      fold.textContent = wrap.classList.contains('is-open') ? 'Replier' : 'Ouvrir';
     };
     head.appendChild(fold);
-    if (opts && opts.onRemove) {
+    if (!src.fromFlow) {
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.className = 'prompt-compose-source-btn';
       remove.textContent = '×';
-      remove.title = 'Retirer cet item';
+      remove.title = 'Retirer cet objet';
       remove.onclick = (ev) => {
         ev.stopPropagation();
-        opts.onRemove();
+        this.detachSource(src.id);
       };
       head.appendChild(remove);
     }
-    return head;
-  }
-
-  buildLoopBody(slug, label, fields) {
-    const loop = document.createElement('div');
-    loop.className = 'prompt-compose-loop';
-    const openBtn = document.createElement('button');
-    openBtn.type = 'button';
-    openBtn.className = 'prompt-compose-loop-tag';
-    openBtn.innerHTML = '<code>{{#' + this.escape(slug) + '[i]}}</code>';
-    openBtn.onmousedown = (ev) => { ev.preventDefault(); };
-    openBtn.onclick = () => this.insertLoop(slug, 'pair');
-    loop.appendChild(openBtn);
-
+    wrap.appendChild(head);
     const body = document.createElement('div');
-    body.className = 'prompt-compose-loop-body';
-    const groupLabel = document.createElement('div');
-    groupLabel.className = 'prompt-compose-loop-group';
-    groupLabel.textContent = 'Champs de « ' + label + ' »';
-    body.appendChild(groupLabel);
-    const groups = this.groupedSourceFields(fields);
-    if (!groups.length) {
-      const empty = document.createElement('p');
-      empty.className = 'prompt-editor-hint';
-      empty.textContent = 'Aucun champ sur cet item.';
-      body.appendChild(empty);
-    }
-    groups.forEach((g) => {
-      const cat = document.createElement('div');
-      cat.className = 'prompt-compose-loop-cat';
-      cat.textContent = g.label;
-      body.appendChild(cat);
-      g.fields.forEach((f) => {
-        const token = slug + '.item[i].' + (f.insertKey || f.key);
-        body.appendChild(this.fieldInsertButton(
-          f.label,
+    body.className = 'prompt-compose-ns-fields';
+    if (selected) {
+      body.appendChild(this.buildObjectInspect(this.objectEdit));
+    } else {
+      fields.forEach((field) => {
+        const key = field.insertKey || field.key;
+        const token = src.simple ? key : (slug + '.' + key);
+        const btn = this.fieldInsertButton(
+          field.label || key,
           token,
           '{{' + token + '}}',
-          label + ' — ' + (f.label || token) + '. Dans {{#' + slug + '[i]}}.',
-          label
-        ));
+          label + ' — ' + (field.label || key),
+          '',
+          { plain: true }
+        );
+        if (!src.simple) {
+          btn.onclick = () => this.beginObject(src, fields, key, 'object');
+        }
+        body.appendChild(btn);
       });
-    });
-    loop.appendChild(body);
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'prompt-compose-loop-tag';
-    closeBtn.innerHTML = '<code>{{/' + this.escape(slug) + '}}</code>';
-    closeBtn.onmousedown = (ev) => { ev.preventDefault(); };
-    closeBtn.onclick = () => this.insertLoop(slug, 'close');
-    loop.appendChild(closeBtn);
-    return loop;
-  }
-
-  buildSourcePicker(src) {
-    const slug = sourceSlugOf(src, src.id);
-    const label = src.label || slug;
-    const fields = rowFieldsOfSource(src);
-    const wrap = document.createElement('div');
-    wrap.className = 'prompt-compose-source is-open prompt-compose-source--item';
-    wrap.dataset.itemPicker = '1';
-
-    wrap.appendChild(this.buildLoopHead(slug, label, { onRemove: () => this.detachSource(src.id) }));
-
-    wrap.appendChild(this.fieldInsertButton(
-      'Boucle sur les lignes',
-      '#' + slug,
-      '{{#' + slug + '[i]}}\n\n{{/' + slug + '}}',
-      'Insère {{#' + slug + '[i]}} … {{/' + slug + '}}. Changez i (0, 1, 2…) ou gardez i pour parcourir.',
-      label,
-      { loop: true }
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Boucle globale Données',
-      '#donnees',
-      '{{#donnees[i]}}\n\n{{/donnees}}',
-      'Alias global : {{#donnees[i]}} … {{/donnees}}.',
-      'Données',
-      { loop: true }
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Item (ligne courante / même index)',
-      'item',
-      '{{item}}',
-      'Insère l’item en cours. Dans une autre boucle, {{' + slug + '.item}} est la ligne n° itemIndex de ce tableau.',
-      label,
-      { defaut: true }
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Tableau (toutes les lignes)',
-      slug,
-      '{{' + slug + '}}',
-      'Insère tout le tableau « ' + label + ' ». Pour une liste (intentions), pas pour un seul message.',
-      label
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Nombre de lignes',
-      slug + '.length',
-      '{{' + slug + '.length}}',
-      'Nombre de lignes de « ' + label + ' »',
-      label
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Index de parcours (0…)',
-      'itemIndex',
-      '{{itemIndex}}',
-      'Variable de parcours dans la boucle : 0 pour le 1er item, 1 pour le 2e…',
-      label
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'N° de ligne (1…)',
-      'itemNumber',
-      '{{itemNumber}}',
-      'Numéro lisible de la ligne (1, 2, 3…).',
-      label
-    ));
-    wrap.appendChild(this.fieldInsertButton(
-      'Item à l’index de parcours',
-      slug + '.items.$i',
-      '{{' + slug + '.items.$i}}',
-      'Cherche items[itemIndex]. Ex. {{' + slug + '.items.$i.intention}} dans {{#donnees}}.',
-      label
-    ));
-
-    wrap.appendChild(this.buildLoopBody(slug, label, fields));
+      if (!src.simple) {
+        const count = this.fieldInsertButton(
+          'Nombre de lignes',
+          slug + '.length',
+          '{{' + slug + '.length}}',
+          'Nombre de lignes de « ' + label + ' ».',
+          '',
+          { plain: true }
+        );
+        count.onclick = () => this.beginObject(src, fields, '', 'length');
+        body.appendChild(count);
+      }
+    }
+    wrap.appendChild(body);
     return wrap;
   }
+
+  beginObject(src, fields, field, mode) {
+    const slug = sourceSlugOf(src, src.id);
+    const same = this.objectEdit && this.objectEdit.id === src.id;
+    this.objectEdit = {
+      id: src.id,
+      slug,
+      label: src.label || slug,
+      mode: mode || 'object',
+      field: field || '',
+      wheres: same && this.objectEdit.wheres ? this.objectEdit.wheres : [{ key: '', value: '' }],
+      fields: (fields || []).map((item) => ({
+        key: item.insertKey || item.key,
+        label: item.label || item.key
+      }))
+    };
+    if (!same) this.insertMark = null;
+    this.writeObjectToken(!same);
+    this.rerender();
+  }
+
+  objectWhereSuffix() {
+    const rows = (this.objectEdit && this.objectEdit.wheres) || [];
+    return rows
+      .filter((row) => row && row.key && String(row.value || '').trim())
+      .map((row) => ' where ' + row.key + '=' + String(row.value).trim())
+      .join('');
+  }
+
+  objectTokenText() {
+    const edit = this.objectEdit;
+    if (!edit) return '';
+    const where = this.objectWhereSuffix();
+    const slug = edit.slug;
+    if (edit.mode === 'length') return '{{' + slug + '.length' + where + '}}';
+    if (edit.mode === 'loop') {
+      const inner = edit.field ? ('{{' + edit.field + '}}') : '';
+      return '{{#' + slug + where + '}}\n' + inner + (inner ? '\n' : '') + '{{/' + slug + '}}';
+    }
+    if (edit.field) return '{{' + slug + '.' + edit.field + where + '}}';
+    return '{{' + slug + where + '}}';
+  }
+
+  writeObjectToken(fresh) {
+    if (!this.objectEdit) return;
+    const key = this.lastFocus || 'prompt';
+    if (!this.config.values) this.config.values = {};
+    const current = String(this.config.values[key] || '');
+    const text = this.objectTokenText();
+    let start;
+    let end;
+    if (fresh || !this.insertMark || this.insertMark.key !== key) {
+      const area = this.router.outlet && this.router.outlet.querySelector('[data-contract-field="' + key + '"]');
+      start = area && area.selectionStart != null ? area.selectionStart : current.length;
+      end = area && area.selectionEnd != null ? area.selectionEnd : start;
+    } else {
+      start = this.insertMark.start;
+      end = this.insertMark.end;
+    }
+    this._writing = true;
+    this.config.values[key] = current.slice(0, start) + text + current.slice(end);
+    this.insertMark = { key, start, end: start + text.length };
+    this.syncContent();
+    this.refreshPreview();
+    this._writing = false;
+  }
+
+  patchObject(mutator, rerender) {
+    if (!this.objectEdit) return;
+    mutator(this.objectEdit);
+    this.writeObjectToken(false);
+    if (rerender) this.rerender();
+    else {
+      const key = this.insertMark && this.insertMark.key;
+      const area = key && this.router.outlet && this.router.outlet.querySelector('[data-contract-field="' + key + '"]');
+      if (area) area.value = this.config.values[key] || '';
+    }
+  }
+
+  buildObjectInspect(edit) {
+    const page = this;
+    const box = document.createElement('div');
+    box.className = 'prompt-object-inspect';
+    const title = document.createElement('h4');
+    title.textContent = 'Cet objet';
+    box.appendChild(title);
+    const modes = document.createElement('div');
+    modes.className = 'prompt-object-modes';
+    [
+      ['length', 'Nombre de lignes'],
+      ['loop', 'Boucle sur les lignes']
+    ].forEach(([id, name]) => {
+      const lab = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = edit.mode === id;
+      input.onchange = () => {
+        page.patchObject((cur) => {
+          cur.mode = input.checked ? id : 'object';
+          if (cur.mode === 'length') cur.field = '';
+        }, true);
+      };
+      lab.appendChild(input);
+      lab.appendChild(document.createTextNode(' ' + name));
+      modes.appendChild(lab);
+    });
+    box.appendChild(modes);
+    const whereTitle = document.createElement('h4');
+    whereTitle.textContent = 'Recherche';
+    box.appendChild(whereTitle);
+    (edit.wheres || []).forEach((row, index) => {
+      const line = document.createElement('div');
+      line.className = 'prompt-object-where';
+      const lead = document.createElement('span');
+      lead.textContent = 'where';
+      const select = document.createElement('select');
+      const empty = document.createElement('option');
+      empty.value = '';
+      empty.textContent = 'champ';
+      select.appendChild(empty);
+      (edit.fields || []).forEach((field) => {
+        const opt = document.createElement('option');
+        opt.value = field.key;
+        opt.textContent = field.label || field.key;
+        if (row.key === field.key) opt.selected = true;
+        select.appendChild(opt);
+      });
+      select.onchange = () => {
+        page.patchObject((cur) => { cur.wheres[index].key = select.value; }, false);
+      };
+      const eq = document.createElement('span');
+      eq.textContent = '=';
+      const value = document.createElement('input');
+      value.type = 'text';
+      value.placeholder = 'valeur';
+      value.value = row.value || '';
+      value.oninput = () => {
+        page.patchObject((cur) => { cur.wheres[index].value = value.value; }, false);
+      };
+      line.appendChild(lead);
+      line.appendChild(select);
+      line.appendChild(eq);
+      line.appendChild(value);
+      if ((edit.wheres || []).length > 1) {
+        const drop = document.createElement('button');
+        drop.type = 'button';
+        drop.textContent = '×';
+        drop.onclick = () => {
+          page.patchObject((cur) => { cur.wheres.splice(index, 1); }, true);
+        };
+        line.appendChild(drop);
+      }
+      box.appendChild(line);
+    });
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'prompt-compose-source-btn';
+    add.textContent = '+ Filtre';
+    add.onclick = () => {
+      page.patchObject((cur) => { cur.wheres.push({ key: '', value: '' }); }, true);
+    };
+    box.appendChild(add);
+    const fieldsTitle = document.createElement('h4');
+    fieldsTitle.textContent = 'Champs';
+    box.appendChild(fieldsTitle);
+    (edit.fields || []).forEach((field) => {
+      const lab = document.createElement('label');
+      lab.className = 'prompt-object-field';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = edit.mode !== 'length' && edit.field === field.key;
+      input.onchange = () => {
+        page.patchObject((cur) => {
+          cur.field = input.checked ? field.key : '';
+          if (cur.field && cur.mode === 'length') cur.mode = 'object';
+        }, true);
+      };
+      lab.appendChild(input);
+      lab.appendChild(document.createTextNode(' ' + (field.label || field.key)));
+      box.appendChild(lab);
+    });
+    return box;
+  }
+
 
   fieldInsertButton(label, key, insert, hint, origin, opts) {
     const btn = document.createElement('button');
@@ -701,12 +763,14 @@ export default class TemplatePromptPage extends Page {
     const code = opts && opts.loop
       ? String(insert || '').replace(/\n+/g, ' … ')
       : '{{' + key + '}}';
-    btn.innerHTML = (origin
-      ? '<span class="prompt-editor-side-origin">' + this.escape(origin) + '</span>'
-      : '')
-      + '<span class="prompt-editor-side-item-label">' + this.escape(label) + '</span>'
-      + (opts && opts.defaut ? '<span class="prompt-editor-side-default">défaut</span>' : '')
-      + '<code>' + this.escape(code) + '</code>';
+    btn.innerHTML = (opts && opts.plain)
+      ? '<span class="prompt-editor-side-item-label">' + this.escape(label) + '</span>'
+      : ((origin
+        ? '<span class="prompt-editor-side-origin">' + this.escape(origin) + '</span>'
+        : '')
+        + '<span class="prompt-editor-side-item-label">' + this.escape(label) + '</span>'
+        + (opts && opts.defaut ? '<span class="prompt-editor-side-default">défaut</span>' : '')
+        + '<code>' + this.escape(code) + '</code>');
     btn.onclick = () => {
       if (opts && opts.loop) {
         const slug = String(key || '').replace(/^#/, '') || 'donnees';
@@ -964,22 +1028,174 @@ export default class TemplatePromptPage extends Page {
     return wrap;
   }
 
+  contractFieldsFlat() {
+    const seen = {};
+    const fields = [];
+    (this.flowTargets || []).forEach((target) => {
+      (target.fields || []).forEach((field) => {
+        const key = String((field && field.key) || '').trim();
+        if (!key || seen[key]) return;
+        seen[key] = true;
+        fields.push({ key, label: field.label || key, target });
+      });
+    });
+    return fields;
+  }
+
+  defaultPut(field, target) {
+    const key = field.key;
+    if (key === 'affichage') {
+      const view = target && target.displayType;
+      const names = ((target && target.dataFields) || []).map((item) => item.label).filter(Boolean);
+      if ((view === 'projet' || view === 'chat' || view === 'crud') && names.length) {
+        const viewLabel = view === 'chat' ? 'chat' : (view === 'crud' ? 'CRUD' : 'projet');
+        return 'ta réponse. Dans la vue ' + viewLabel + ', le texte peut reprendre : ' + names.join(', ');
+      }
+      if (view === 'projet' || view === 'chat' || view === 'crud') {
+        return 'ta réponse, le texte affiché dans la vue ' + view;
+      }
+      return 'ta réponse, le texte à afficher';
+    }
+    const known = {
+      to: 'le destinataire',
+      subject: "l'objet",
+      body: 'le texte du message',
+      attachments: "les pièces jointes, seulement s'il y en a",
+      message: 'le texte à publier',
+      vue: "la vue à ouvrir, seulement si le bloc ne l'a pas déjà",
+      affichageId: "l'id d'affichage s'il a été saisi, sinon vide"
+    };
+    return known[key] || '';
+  }
+
+  ensureAnswerFill() {
+    if (!this.config.answerFill || typeof this.config.answerFill !== 'object') this.config.answerFill = {};
+    this.contractFieldsFlat().forEach((field) => {
+      if (this.config.answerFill[field.key] == null) {
+        this.config.answerFill[field.key] = this.defaultPut(field, field.target);
+      }
+    });
+  }
+
+  instructionFromFills() {
+    const lines = ['Réponds directement en JSON. Mets dans chaque champ uniquement ce qui est indiqué.'];
+    this.contractFieldsFlat().forEach((field) => {
+      const put = String((this.config.answerFill && this.config.answerFill[field.key]) || '').trim();
+      if (!put) return;
+      lines.push('- ' + field.key + ' (' + field.label + ') : ' + put);
+    });
+    if (this.reasoningActive) lines.push('Raisonnement : actif.');
+    return lines.join('\n');
+  }
+
+  hintIsEmptyContract(hint) {
+    const text = String(hint || '').trim();
+    if (!text) return true;
+    if (text.indexOf('Réponds directement en JSON') === 0) return true;
+    try {
+      const parsed = JSON.parse(text);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      const keys = this.contractFieldsFlat().map((field) => field.key);
+      const got = Object.keys(parsed);
+      if (!keys.length || got.length !== keys.length) return false;
+      return keys.every((key) => got.indexOf(key) >= 0 && String(parsed[key] || '').trim() === '');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  writeInstruction() {
+    this.ensureAnswerFill();
+    if (!this.contractFieldsFlat().length) return;
+    this.config.outputFormat = 'json';
+    this.config.outputHint = this.instructionFromFills();
+    this.syncContent();
+  }
+
   buildOutput() {
+    this.ensureAnswerFill();
+    if (this.hintIsEmptyContract(this.config.outputHint)) this.writeInstruction();
     const wrap = document.createElement('div');
     wrap.className = 'prompt-editor-center';
-    const itemsTitle = document.createElement('h3');
-    itemsTitle.className = 'prompt-editor-section-title';
-    itemsTitle.textContent = 'Items demandés';
-    wrap.appendChild(itemsTitle);
+    const page = this;
+    const targets = this.flowTargets || [];
+    const title = document.createElement('h3');
+    title.className = 'prompt-editor-section-title';
+    title.textContent = 'Réponse attendue';
+    wrap.appendChild(title);
     const itemsHint = document.createElement('p');
     itemsHint.className = 'prompt-editor-hint';
-    itemsHint.textContent = 'Tout item inséré dans une zone du contrat apparaît ici. Un seul item → item complet, sauf mapping champ à champ.';
+    itemsHint.textContent = targets.length
+      ? 'Pour chaque champ du bloc branché : ce que l’IA doit y mettre. Elle répond directement avec ces champs.'
+      : 'Aucun bloc à remplir n’est branché après cette IA.';
     wrap.appendChild(itemsHint);
-    wrap.appendChild(this.buildUsedItemsList(false));
+    targets.forEach((target) => {
+      const head = document.createElement('h3');
+      head.className = 'prompt-editor-section-title';
+      const view = target.displayType ? (' · vue ' + target.displayType) : '';
+      head.textContent = target.label + view;
+      wrap.appendChild(head);
+      (target.fields || []).forEach((field) => {
+        const block = document.createElement('div');
+        block.className = 'prompt-editor-field';
+        const lab = document.createElement('label');
+        lab.textContent = (field.label || field.key) + ' · ' + field.key;
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.value = String((page.config.answerFill && page.config.answerFill[field.key]) || '');
+        input.placeholder = 'Quoi mettre dans ce champ';
+        input.oninput = () => {
+          if (!page.config.answerFill) page.config.answerFill = {};
+          page.config.answerFill[field.key] = input.value;
+          page.writeInstruction();
+          const area = wrap.querySelector('[data-output-hint]');
+          if (area) area.value = page.config.outputHint || '';
+          page.refreshPreview();
+        };
+        block.appendChild(lab);
+        block.appendChild(input);
+        wrap.appendChild(block);
+      });
+      const proposable = target.brickId === 'visualization'
+        && (target.displayType === 'projet' || target.displayType === 'chat' || target.displayType === 'crud')
+        && (target.dataFields || []).length;
+      if (proposable) {
+        const propose = document.createElement('p');
+        propose.className = 'prompt-editor-hint';
+        propose.textContent = 'Champs que le texte de cette vue peut reprendre :';
+        wrap.appendChild(propose);
+        const chips = document.createElement('div');
+        chips.className = 'prompt-editor-side-actions';
+        target.dataFields.forEach((item) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = item.label;
+          btn.onclick = () => {
+            const cur = String((page.config.answerFill && page.config.answerFill.affichage) || '');
+            const bit = item.label;
+            if (cur.indexOf(bit) >= 0) return;
+            if (!page.config.answerFill) page.config.answerFill = {};
+            page.config.answerFill.affichage = cur
+              ? (cur.replace(/\.\s*$/, '') + ', ' + bit)
+              : ('ta réponse. Le texte reprend : ' + bit);
+            page.writeInstruction();
+            page.rerender();
+          };
+          chips.appendChild(btn);
+        });
+        wrap.appendChild(chips);
+      }
+    });
 
+    if (this.reasoningActive) {
+      const stream = document.createElement('p');
+      stream.className = 'prompt-editor-hint';
+      stream.textContent = 'Réflexion branchée : le raisonnement est actif.';
+      wrap.appendChild(stream);
+    }
     const hint = document.createElement('p');
     hint.className = 'prompt-editor-hint';
-    hint.textContent = 'Optionnel. Format attendu de la réponse du modèle. N’entre pas dans le contrat d’entrée du bloc.';
+    hint.textContent = 'Consigne ajoutée au prompt : quoi mettre, et dans quel champ.';
     wrap.appendChild(hint);
     const row = document.createElement('div');
     row.className = 'prompt-editor-field';
@@ -999,7 +1215,8 @@ export default class TemplatePromptPage extends Page {
       this.refreshPreview();
     };
     const area = document.createElement('textarea');
-    area.rows = 6;
+    area.dataset.outputHint = '1';
+    area.rows = 8;
     area.placeholder = this.config.outputFormat === 'json'
       ? '[\n  { "intention": "…", "confiance": 0.0, "resume": "…" }\n]'
       : 'Ex. Uniquement le corps du mail.';
@@ -1020,10 +1237,42 @@ export default class TemplatePromptPage extends Page {
   buildInputs() {
     const wrap = document.createElement('div');
     wrap.className = 'prompt-editor-center';
+    const branched = this.flowInputs || [];
+    const title = document.createElement('h3');
+    title.className = 'prompt-editor-section-title';
+    title.textContent = 'Entrées branchées';
+    wrap.appendChild(title);
     const hint = document.createElement('p');
     hint.className = 'prompt-editor-hint';
-    hint.textContent = 'Items et champs {{}} déjà intégrés dans prompt / contexte / RAG. C’est ce que l’agent devra brancher.';
+    hint.textContent = branched.length
+      ? 'Champs des blocs Entrées placés avant cette IA. Ils sont aussi dans la colonne de droite, pour les insérer.'
+      : 'Aucun bloc Entrées n’est branché avant cette IA.';
     wrap.appendChild(hint);
+    branched.forEach((src) => {
+      const head = document.createElement('h3');
+      head.className = 'prompt-editor-section-title';
+      head.textContent = src.label || src.slug;
+      wrap.appendChild(head);
+      const list = document.createElement('div');
+      list.className = 'prompt-editor-fields';
+      (src.fields || []).forEach((field) => {
+        const row = document.createElement('div');
+        row.className = 'prompt-editor-field-row';
+        row.innerHTML = '<span>' + this.escape(field.label || field.key) + '</span>'
+          + '<em>' + this.escape(src.label || '') + '</em>'
+          + '<code>' + this.escape(field.key) + '</code>';
+        list.appendChild(row);
+      });
+      wrap.appendChild(list);
+    });
+    const usedTitle = document.createElement('h3');
+    usedTitle.className = 'prompt-editor-section-title';
+    usedTitle.textContent = 'Déjà écrits dans le prompt';
+    wrap.appendChild(usedTitle);
+    const usedHint = document.createElement('p');
+    usedHint.className = 'prompt-editor-hint';
+    usedHint.textContent = 'Champs {{}} déjà présents dans prompt, contexte ou RAG.';
+    wrap.appendChild(usedHint);
     wrap.appendChild(this.buildUsedItemsList(true));
     return wrap;
   }
@@ -1082,13 +1331,13 @@ export default class TemplatePromptPage extends Page {
   loadStyles() {
     if (document.getElementById('template-prompt-styles')) {
       document.getElementById('template-prompt-styles').href =
-        (window.BASE_URL || '/') + 'pages/modules/doc-template-v3/template/TemplatePromptPage.css?v=tpl-loop-4';
+        (window.BASE_URL || '/') + 'pages/modules/doc-template-v3/template/TemplatePromptPage.css?v=variable-1';
       return;
     }
     const link = document.createElement('link');
     link.id = 'template-prompt-styles';
     link.rel = 'stylesheet';
-    link.href = (window.BASE_URL || '/') + 'pages/modules/doc-template-v3/template/TemplatePromptPage.css?v=tpl-loop-4';
+    link.href = (window.BASE_URL || '/') + 'pages/modules/doc-template-v3/template/TemplatePromptPage.css?v=variable-1';
     document.head.appendChild(link);
   }
 }

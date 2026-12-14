@@ -5,6 +5,7 @@
 
 const PollingService = require('./PollingService');
 const WebhookService = require('./WebhookService');
+const { FacebookAgentConfigService, shouldSendEmptyReport } = require('./FacebookAgentConfigService');
 
 const SYNC_CHECK_MS = 60 * 1000;
 
@@ -13,6 +14,7 @@ class DailyFacebookSyncService {
     this.database = database;
     this.pollingService = new PollingService(database);
     this.webhookService = new WebhookService(database);
+    this.agentConfigService = new FacebookAgentConfigService(database);
     this.timer = null;
     this._running = false;
   }
@@ -99,7 +101,11 @@ class DailyFacebookSyncService {
 
         if (pullResult && pullResult.success) {
           for (const run of dueToRun) {
-            const sendIfNoMessages = this.shouldSendEmptyReport(schedule, run.frequency);
+            const sendIfNoMessages = await this.agentConfigService.allowsEmptyReport(
+              entrepriseId,
+              pageId,
+              run.frequency
+            );
             await this.webhookService.sendDeferredReportsForFrequency(
               entrepriseId,
               pageId,
@@ -117,17 +123,25 @@ class DailyFacebookSyncService {
   }
 
   async getScheduleForPage(agentColl, entrepriseId, pageId) {
-    let doc = await agentColl.findOne({ entrepriseId: String(entrepriseId), pageId: String(pageId) });
-    if (!doc) {
-      doc = await agentColl.findOne({
-        entrepriseId: String(entrepriseId),
-        $or: [{ pageId: null }, { pageId: '' }, { pageId: { $exists: false } }]
-      });
+    let config = null;
+    if (this.agentConfigService) {
+      config = await this.agentConfigService.loadConfig(entrepriseId, pageId);
     }
-    const rf = doc && doc.config && doc.config.reportFrequency ? doc.config.reportFrequency : {};
+    if (!config && agentColl) {
+      let doc = await agentColl.findOne({ entrepriseId: String(entrepriseId), pageId: String(pageId) });
+      if (!doc) {
+        doc = await agentColl.findOne({
+          entrepriseId: String(entrepriseId),
+          $or: [{ pageId: null }, { pageId: '' }, { pageId: { $exists: false } }]
+        });
+      }
+      config = doc && doc.config ? doc.config : null;
+    }
+    const rf = config && config.reportFrequency ? config.reportFrequency : {};
     const sanitizeHm = (value, fallback) => (/^\d{2}:\d{2}$/.test(String(value || '')) ? String(value) : fallback);
     const weekDay = rf.replyWeekDay != null ? Number(rf.replyWeekDay) : 1;
     return {
+      reportFrequency: rf,
       dailyHour: sanitizeHm(rf.replyDailyHour, '09:00'),
       dailyEnabled: rf.replyDailyEnabled !== false,
       weekDay: Number.isFinite(weekDay) ? weekDay : 1,
@@ -136,9 +150,9 @@ class DailyFacebookSyncService {
       monthlyAnchor: rf.replyMonthlyAnchor === 'last' ? 'last' : 'first',
       monthlyHour: sanitizeHm(rf.replyMonthlyHour, '09:00'),
       monthlyEnabled: rf.replyMonthlyEnabled !== false,
-      dailySendIfEmpty: rf.replyDailySendIfNoMessages === true,
-      weeklySendIfEmpty: rf.replyWeeklySendIfNoMessages === true,
-      monthlySendIfEmpty: rf.replyMonthlySendIfNoMessages === true
+      dailySendIfEmpty: shouldSendEmptyReport(rf, 'daily'),
+      weeklySendIfEmpty: shouldSendEmptyReport(rf, 'weekly'),
+      monthlySendIfEmpty: shouldSendEmptyReport(rf, 'monthly')
     };
   }
 
@@ -170,13 +184,6 @@ class DailyFacebookSyncService {
     d.setUTCDate(d.getUTCDate() + 4 - dayNum);
     const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
     return Math.ceil((((d - yearStart) / 86400000) + 1) / 7);
-  }
-
-  shouldSendEmptyReport(schedule, frequency) {
-    if (frequency === 'daily') return schedule.dailySendIfEmpty === true;
-    if (frequency === 'weekly') return schedule.weeklySendIfEmpty === true;
-    if (frequency === 'monthly') return schedule.monthlySendIfEmpty === true;
-    return false;
   }
 
   resolveSinceDate(fb) {

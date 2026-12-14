@@ -4,6 +4,23 @@
   "maxUploadSizeMb": 25,
   "maxFilesPerRequest": 50,
   "defaultGroupLinkAsZip": true,
+  "audiences": [
+    { "code": "technique", "label": "Dossier technique" },
+    { "code": "acheteur", "label": "Acheteur" },
+    { "code": "notaire", "label": "Notaire" },
+    { "code": "visiteur", "label": "Visiteur" },
+    { "code": "investisseur", "label": "Investisseur" }
+  ],
+  "slotAudiences": {
+    "photos": ["technique", "acheteur", "investisseur"],
+    "dpe": ["technique", "acheteur", "investisseur"],
+    "plans": ["technique"],
+    "acte": ["technique", "notaire"],
+    "identite": ["technique"],
+    "eaux-usees": ["technique"],
+    "bon-visite": ["visiteur"],
+    "autre": ["technique"]
+  },
   "defaultTags": [
     { "code": "pre-visite", "label": "Pré-visite", "color": "#0d6efd", "sortOrder": 1 },
     { "code": "investisseur", "label": "Investisseur", "color": "#198754", "sortOrder": 2 },
@@ -32,6 +49,38 @@
       "multiple": true,
       "required": false,
       "sortOrder": 3,
+      "allowedMimeTypes": ["application/pdf", "image/jpeg", "image/png"]
+    },
+    {
+      "code": "acte",
+      "label": "Acte de propriété",
+      "multiple": false,
+      "required": false,
+      "sortOrder": 4,
+      "allowedMimeTypes": ["application/pdf", "image/jpeg", "image/png"]
+    },
+    {
+      "code": "identite",
+      "label": "Pièce d'identité",
+      "multiple": false,
+      "required": false,
+      "sortOrder": 5,
+      "allowedMimeTypes": ["application/pdf", "image/jpeg", "image/png"]
+    },
+    {
+      "code": "eaux-usees",
+      "label": "Eaux usées",
+      "multiple": false,
+      "required": false,
+      "sortOrder": 6,
+      "allowedMimeTypes": ["application/pdf", "image/jpeg", "image/png"]
+    },
+    {
+      "code": "bon-visite",
+      "label": "Bon de visite",
+      "multiple": true,
+      "required": false,
+      "sortOrder": 7,
       "allowedMimeTypes": ["application/pdf", "image/jpeg", "image/png"]
     },
     {

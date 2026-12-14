@@ -131,15 +131,83 @@ function Get-EnvValue {
     return $value
 }
 
+function Test-InteractivePrompt {
+    try {
+        return -not [Console]::IsInputRedirected
+    } catch {
+        return $true
+    }
+}
+
 function Test-PortAvailable {
-    param([int]$Port)
-    $inUse = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
-    if ($inUse) {
-        $pids = ($inUse | Select-Object -ExpandProperty OwningProcess -Unique) -join ', '
+    param(
+        [int]$Port,
+        [string]$RunMode = 'Prod'
+    )
+    $inUse = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+    if ($inUse.Count -eq 0) {
+        Write-Msg "Port $Port libre" -Type Success
+        return
+    }
+
+    $procIds = @($inUse | Select-Object -ExpandProperty OwningProcess -Unique)
+    Write-Msg "Port $Port deja utilise." -Type Warning
+    foreach ($procId in $procIds) {
+        $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
+        $name = if ($proc) { $proc.ProcessName } else { '?' }
+        Write-Msg "  PID $procId ($name)" -Type Warning
+    }
+
+    # Seul le demarrage prod (01-backend-prod) propose le choix.
+    # Les autres modes gardent l'arret, pour ne pas tuer un process par surprise.
+    if ($RunMode -ne 'Prod' -or -not (Test-InteractivePrompt)) {
+        $pids = $procIds -join ', '
         Write-Msg "Port $Port deja utilise (PID: $pids)" -Type Error
         throw "Liberer le port $Port ou arreter le processus existant."
     }
-    Write-Msg "Port $Port libre" -Type Success
+
+    Write-Host ''
+    Write-Msg 'Un backend PROD tourne deja sur ce port.' -Type Warning
+    Write-Msg '  [K] Arreter ce processus, puis demarrer'
+    Write-Msg '  [L] Laisser tourner et quitter'
+    Write-Host ''
+
+    $choice = ''
+    while ($choice -notin @('K', 'L')) {
+        $raw = (Read-Host 'Choix (K = kill, L = laisser)').Trim()
+        if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+        $choice = $raw.Substring(0, 1).ToUpperInvariant()
+    }
+
+    if ($choice -eq 'L') {
+        Write-Msg "Processus conserve (port $Port). Ce script s'arrete." -Type Success
+        exit 0
+    }
+
+    foreach ($procId in $procIds) {
+        if ($procId -le 4) {
+            throw "PID systeme $procId : arret refuse. Liberer le port $Port a la main."
+        }
+        try {
+            $proc = Get-Process -Id $procId -ErrorAction Stop
+            Write-Msg "Arret PID $procId ($($proc.ProcessName))..." -Type Warning
+            Stop-Process -Id $procId -Force -ErrorAction Stop
+        } catch {
+            throw "Impossible d'arreter le PID ${procId} : $($_.Exception.Message)"
+        }
+    }
+
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 400
+        $still = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
+        if ($still.Count -eq 0) {
+            Write-Msg "Port $Port libre" -Type Success
+            return
+        }
+    } while ((Get-Date) -lt $deadline)
+
+    throw "Le port $Port est encore occupe apres l'arret du processus."
 }
 
 function Test-ServerFile {
@@ -189,7 +257,7 @@ Write-Host ''
 if (-not $SkipChecks) {
     Test-NodeInstallation
     Test-ServerFile
-    Test-PortAvailable -Port $port
+    Test-PortAvailable -Port $port -RunMode $Mode
 }
 
 if ($Mode -eq 'Test' -and -not $SkipCloneHint) {

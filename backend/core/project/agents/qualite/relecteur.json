@@ -1,0 +1,15 @@
+{
+  "order": 18,
+  "id": "relecteur",
+  "title": "Relecteur",
+  "role": "Lit le code déposé et dit ce qui ne tient pas. Il ne réécrit pas les fichiers.",
+  "does": [
+    "Relève ce qui ne tient pas dans le code"
+  ],
+  "doesNot": [
+    "Ne réécrit pas les fichiers",
+    "Ne met pas en ligne"
+  ],
+  "input": "src/",
+  "output": "qualite/relecture.md"
+}

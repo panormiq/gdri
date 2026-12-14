@@ -1,5 +1,5 @@
 /**
- * Corps HTML de l'e-mail de commande fournisseur (liens publics, sans pièce jointe).
+ * Corps HTML de l'e-mail de commande fournisseur (liens publics et plans des articles en pièces jointes).
  */
 
 const { applyTemplate, formatMoney, formatDateFr } = require('../devis/applyDevisMailTemplate');
@@ -38,7 +38,8 @@ function renderCommandeFournisseurEmailHtml({
   mailTemplate,
   customMessage,
   viewUrl,
-  downloadUrl
+  downloadUrl,
+  planLabels
 }) {
   const template = mailTemplate || DEFAULTS.commande_fournisseur;
   const vars = buildTemplateVars({ commande, boutique, fournisseur });
@@ -51,6 +52,12 @@ function renderCommandeFournisseurEmailHtml({
     downloadUrl,
     docLabel: 'commande fournisseur'
   });
+
+  const plans = Array.isArray(planLabels) ? planLabels.filter(Boolean) : [];
+  const plansValue = plans.length ? plans.join(', ') : '';
+  const plansRow = plansValue
+    ? renderDocumentEmailMetaRow('Plans joints', plansValue)
+    : '';
 
   const html = `<!DOCTYPE html>
 <html lang="fr">
@@ -65,6 +72,7 @@ ${renderDocumentEmailHead()}
         ${renderDocumentEmailMetaRow('Objet', vars.objet)}
         ${renderDocumentEmailMetaRow('Total HT', vars.montantHt)}
         ${renderDocumentEmailMetaRow('Date', vars.dateCommande)}
+        ${plansRow}
         ${linksHtml}
         ${renderDocumentEmailFooterRow()}
       </table>
@@ -79,6 +87,7 @@ ${renderDocumentEmailHead()}
     ...customBlock.bodyLines,
     vars.objet ? `Objet : ${vars.objet}` : '',
     vars.montantHt ? `Total HT : ${vars.montantHt}` : '',
+    plansValue ? `Plans joints : ${plansValue}` : '',
     '',
     ...linkBodyLines,
     '',

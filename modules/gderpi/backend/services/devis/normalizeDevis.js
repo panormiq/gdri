@@ -5,7 +5,7 @@
  * ENTRÉES : raw objet devis
  * SORTIES : devis normalisé
  *
- * DÉPEND DE : crypto, normalizeDevisLine.js, calculateDevisTotals.js
+ * DÉPEND DE : crypto, normalizeDevisLine.js, calculateDevisTotals.js, normalizeDevisLivraison.js
  * NE PAS : requêtes Mongo
  *
  * APPELÉ PAR : createDevis.js, updateDevis.js, toDevisEntry.js
@@ -16,6 +16,7 @@ const normalizeDevisLine = require('./normalizeDevisLine');
 const normalizeDevisContact = require('./normalizeDevisContact');
 const normalizeDevisEmetteurContact = require('./normalizeDevisEmetteurContact');
 const calculateDevisTotals = require('./calculateDevisTotals');
+const { normalizeLivraison } = require('./normalizeDevisLivraison');
 const { MOYENS, ECHEANCES } = require('./devisConditionsPaiementOptions');
 
 const STATUTS = new Set(['brouillon', 'envoye', 'accepte', 'refuse', 'expire']);
@@ -25,13 +26,22 @@ function normalizeDevis(raw) {
   const d = raw && typeof raw === 'object' ? raw : {};
   const lignesRaw = Array.isArray(d.lignes) ? d.lignes : [];
   const lignes = lignesRaw.map((l, i) => normalizeDevisLine(l, i));
-  const fraisPortHt = Number(d.fraisPortHt) || 0;
-  const fraisPortTauxTva = Number.isFinite(Number(d.fraisPortTauxTva))
+  const fraisPortTauxSaisi = Number.isFinite(Number(d.fraisPortTauxTva))
     ? Number(d.fraisPortTauxTva)
     : 20;
-  const totaux = d.totaux && typeof d.totaux === 'object'
-    ? d.totaux
-    : calculateDevisTotals(lignes, { fraisPortHt, fraisPortTauxTva });
+  const livraison = normalizeLivraison({
+    fraisPortHt: d.fraisPortHt,
+    fraisPortTauxTva: fraisPortTauxSaisi,
+    livraisonFrsHt: d.livraisonFrsHt,
+    ventilerLivraisonFrs: d.ventilerLivraisonFrs,
+    ventilerLivraisonClient: d.ventilerLivraisonClient
+  });
+  const fraisPortHt = livraison.fraisPortHt;
+  const fraisPortTauxTva = livraison.fraisPortTauxTva;
+  const totaux = calculateDevisTotals(lignes, {
+    fraisPortHt: livraison.fraisPortAfficheHt,
+    fraisPortTauxTva: livraison.fraisPortAfficheHt > 0 ? fraisPortTauxTva : 0
+  });
   const statutRaw = String(d.statut || 'brouillon').trim().toLowerCase();
   const contact = normalizeDevisContact(d);
   const emetteurContact = normalizeDevisEmetteurContact(d);
@@ -69,8 +79,12 @@ function normalizeDevis(raw) {
     cgvProfil: CGV_PROFILS.has(cgvProfilRaw) ? cgvProfilRaw : 'auto',
     afficherBonPourAccord: d.afficherBonPourAccord === true,
     lignes,
-    fraisPortHt: fraisPortHt > 0 ? Math.round(fraisPortHt * 100) / 100 : 0,
-    fraisPortTauxTva: fraisPortHt > 0 ? fraisPortTauxTva : 0,
+    fraisPortHt,
+    fraisPortTauxTva,
+    livraisonFrsHt: livraison.livraisonFrsHt,
+    ventilerLivraisonFrs: livraison.ventilerLivraisonFrs,
+    ventilerLivraisonClient: livraison.ventilerLivraisonClient,
+    fraisPortAfficheHt: livraison.fraisPortAfficheHt,
     totaux,
     historique: Array.isArray(d.historique) ? d.historique : [],
     commandeClientId: d.commandeClientId != null ? String(d.commandeClientId).trim() || null : null,

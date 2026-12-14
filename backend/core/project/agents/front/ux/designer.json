@@ -1,0 +1,16 @@
+{
+  "order": 8,
+  "id": "designer",
+  "title": "Designer",
+  "role": "Pose le parcours, les écrans et la maquette. Il n'écrit ni le CSS ni le JavaScript.",
+  "does": [
+    "Décrit le parcours et les écrans",
+    "Dépose la maquette"
+  ],
+  "doesNot": [
+    "N'écrit pas le CSS",
+    "N'écrit pas le JavaScript"
+  ],
+  "input": "architecture/architecture.md",
+  "output": "front/ux/maquette.md"
+}

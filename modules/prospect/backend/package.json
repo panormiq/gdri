@@ -1,0 +1,27 @@
+{
+  "name": "prospect",
+  "displayName": "Relation",
+  "version": "0.1.0",
+  "description": "Recherche d'entreprises pour la prospection. Source actuelle : Sirene.",
+  "icon": "🎯",
+  "author": "GDR-Innovation",
+  "main": "index.js",
+  "enabled": true,
+  "routes": ["/api/prospect"],
+  "type": "commonjs",
+  "requiredServices": [],
+  "compatibleVersion": ">=1.0.0",
+  "catalog": {
+    "type": "app",
+    "visibility": "public",
+    "entry_url": "pages/modules/prospect.php"
+  },
+  "app": {
+    "id": "prospect",
+    "label": "Prospect",
+    "description": "Rechercher des entreprises françaises (base Sirene).",
+    "category": "operations",
+    "tags": ["prospection", "entreprises", "sirene"],
+    "entryPath": "/modules/prospect"
+  }
+}

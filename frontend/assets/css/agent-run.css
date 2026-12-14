@@ -1,7 +1,250 @@
 /* Page run agent — sablier + progression + modal validation */
 
 .agent-run {
-  max-width: 720px;
+  max-width: 1080px;
+}
+
+.agent-run-viz {
+  margin: 16px 0 24px;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0f172a;
+}
+
+.agent-run-flow {
+  margin: 0 0 24px;
+}
+
+.agent-run-viz .agent-viz-layout {
+  padding-bottom: 28px;
+}
+
+.agent-run-viz .viz-collection,
+.agent-run-viz [data-hook] {
+  padding: 20px 28px 32px;
+}
+
+.viz-nav-state {
+  display: none !important;
+}
+
+.agent-run-viz:not([data-viz-page="focus"]):not([data-viz-page="creer"]) .viz-app-nav [data-viz-crud],
+.agent-run-viz:not([data-viz-page="focus"]):not([data-viz-page="creer"]) .viz-app-nav-kicker-fiche {
+  display: none;
+}
+.agent-run-viz[data-viz-page="creer"] .viz-app-nav [data-viz-crud="save"],
+.agent-run-viz[data-viz-page="creer"] .viz-app-nav [data-viz-crud="delete"] {
+  display: none;
+}
+.agent-run-viz[data-viz-page="focus"] .viz-app-nav [data-viz-crud="create"] {
+  display: none;
+}
+
+.agent-run-viz .viz-crud-msg {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #14532d;
+  color: #bbf7d0;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.agent-run-viz .viz-crud-msg.is-err {
+  background: #7f1d1d;
+  color: #fecaca;
+}
+
+.agent-run-viz .viz-form-sheet {
+  max-width: 640px;
+  background: #111827;
+  border: 1px solid #293548;
+  border-radius: 16px;
+  padding: 20px 22px 18px;
+}
+
+.agent-run-viz .viz-form-kicker {
+  margin: 0 0 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #a78bfa;
+}
+
+.agent-run-viz .viz-form-sheet .viz-item-title {
+  margin: 0 0 14px;
+  color: #f8fafc;
+}
+
+.agent-run-viz .atelier-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  background: #0b1220;
+  border: 1px solid #1e293b;
+  border-radius: 12px;
+  color: #e2e8f0;
+}
+
+.agent-run-viz .atelier-field > span {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.agent-run-viz .atelier-field input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+.agent-run-viz .atelier-field select,
+.agent-run-viz .atelier-field textarea {
+  width: 100%;
+  min-height: 40px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  background: #020617;
+  color: #e2e8f0;
+  font: inherit;
+}
+
+.agent-run-viz .atelier-field textarea {
+  min-height: 88px;
+}
+
+.agent-run-viz .viz-field-thumb {
+  width: 48px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.agent-run-viz .viz-btn.is-busy,
+.agent-run-viz .viz-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.agent-run-viz button.viz-btn {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: auto;
+  min-width: 88px;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: #7c3aed;
+  color: #fff;
+  font-family: Inter, Segoe UI, system-ui, sans-serif;
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  box-shadow: none;
+  text-shadow: none;
+  cursor: pointer;
+}
+
+.agent-run-viz button.viz-btn-ghost {
+  background: #1e293b;
+  color: #e2e8f0;
+  border-color: #475569;
+}
+
+.agent-run-viz button.viz-btn-danger {
+  background: #b91c1c;
+  color: #fff;
+  border-color: #b91c1c;
+}
+
+.agent-run-viz .viz-crud-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0 0 16px;
+}
+
+.agent-run-viz .viz-crud-bar--form {
+  margin: 18px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid #1e293b;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+}
+
+.agent-run-viz .viz-crud-start,
+.agent-run-viz .viz-crud-end {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.agent-run-viz button.viz-card-hit {
+  -webkit-appearance: none;
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 16px 12px;
+  border: 1px solid #1f2937;
+  border-radius: 14px;
+  background: #111827;
+  color: #e2e8f0;
+  font: inherit;
+  box-shadow: none;
+  width: auto;
+  cursor: pointer;
+  text-align: center;
+}
+
+.agent-run-viz button.viz-tab {
+  -webkit-appearance: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: auto;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 8px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-family: Inter, Segoe UI, system-ui, sans-serif;
+  font-size: 0.9rem;
+  font-weight: 600;
+  line-height: 1.2;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.agent-run-viz button.viz-tab.is-active {
+  color: #a78bfa;
+  border-bottom-color: #7c3aed;
+  background: transparent;
+}
+
+.agent-run-viz .viz-tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0 0 16px;
+  border-bottom: 1px solid #1e293b;
 }
 
 .agent-run-head {
@@ -9,6 +252,11 @@
   align-items: center;
   gap: 14px;
   margin-bottom: 1.25rem;
+}
+
+.agent-run-head #runBtnStop:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .agent-run-thumb {
@@ -242,4 +490,45 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 14px;
+}
+
+.agent-run-viz-frame {
+  position: relative;
+}
+
+.agent-run-viz-frame .agent-zoom-ctrl {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: #0f172a;
+  border: 1px solid #1f2937;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+}
+
+.agent-run-viz-frame .agent-zoom-ctrl button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.72rem;
+  font-weight: 700;
+  min-width: 28px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.agent-run-viz-frame .agent-zoom-ctrl button:hover {
+  background: #1e293b;
+  color: #f8fafc;
+}
+
+.agent-run-viz {
+  zoom: var(--agent-zone-zoom, 1);
 }

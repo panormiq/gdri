@@ -119,7 +119,7 @@ async function listSent(req, res) {
 
 async function getSent(req, res) {
   try {
-    const data = await getGderpiSentEmailById(req.entrepriseId, req.params.id);
+    const data = await getGderpiSentEmailById(req.entrepriseDb, req.entrepriseId, req.params.id);
     res.json({ success: true, data });
   } catch (error) {
     console.error('GDERPI mail sent get:', error);

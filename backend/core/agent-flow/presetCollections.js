@@ -4,7 +4,7 @@
  */
 
 const { ObjectId } = require('mongodb');
-const { getPreset, listPresets } = require('./intentionPresets');
+const { getPreset, listPresets, collectionNameOf } = require('./intentionPresets');
 
 const SLUG_PREFIX = 'preset-intentions-';
 
@@ -90,7 +90,41 @@ async function findPresetCollection(db, preset) {
   const slug = presetCollectionSlug(preset.id);
   const bySlug = await db.collection('collections').findOne({ slug });
   if (bySlug) return bySlug;
-  return db.collection('collections').findOne({ name: `Intentions — ${preset.label}` });
+  const names = [
+    collectionNameOf(preset),
+    `Intentions — ${preset.label}`,
+    `Intentions ${preset.label}`,
+    'Liste préconstruite intention mail',
+    'Intentions courrier',
+    'Intentions mail',
+    'Intentions — Mail'
+  ].filter(Boolean);
+  for (let i = 0; i < names.length; i++) {
+    const hit = await db.collection('collections').findOne({ name: names[i] });
+    if (hit) return hit;
+  }
+  return null;
+}
+
+async function renamePresetCollection(db, col, preset) {
+  const wanted = collectionNameOf(preset);
+  if (!col || !wanted || String(col.name || '') === wanted) return col;
+  await db.collection('collections').updateOne(
+    { _id: col._id },
+    { $set: { name: wanted, description: preset.description || col.description || '', updatedAt: new Date() } }
+  );
+  return { ...col, name: wanted, description: preset.description || col.description || '' };
+}
+
+async function retitlePresetCollections(db) {
+  if (!db) return;
+  const presets = listPresets();
+  for (let i = 0; i < presets.length; i++) {
+    const preset = getPreset(presets[i].id);
+    if (!preset) continue;
+    const col = await findPresetCollection(db, preset);
+    if (col) await renamePresetCollection(db, col, preset);
+  }
 }
 
 async function loadCollectionBundle(db, col) {
@@ -111,10 +145,11 @@ async function ensurePresetCollection(entrepriseId, presetId) {
 
   const existing = await findPresetCollection(db, preset);
   if (existing) {
-    const bundle = await loadCollectionBundle(db, existing);
+    const renamed = await renamePresetCollection(db, existing, preset);
+    const bundle = await loadCollectionBundle(db, renamed);
     if (bundle && bundle.elements && bundle.elements.length) return bundle;
-    await seedPresetElements(db, existing, preset);
-    return loadCollectionBundle(db, existing);
+    await seedPresetElements(db, renamed, preset);
+    return loadCollectionBundle(db, renamed);
   }
 
   const now = new Date();
@@ -129,7 +164,7 @@ async function ensurePresetCollection(entrepriseId, presetId) {
   }
 
   const doc = {
-    name: `Intentions — ${preset.label}`,
+    name: collectionNameOf(preset),
     slug,
     description: preset.description || '',
     fields: intentionFields(),
@@ -168,5 +203,6 @@ module.exports = {
   isPresetCollectionSlug,
   presetIdFromSlug,
   listPresetCollectionMeta,
-  ensurePresetCollection
+  ensurePresetCollection,
+  retitlePresetCollections
 };

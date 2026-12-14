@@ -34,7 +34,7 @@ async function listDevis(db, entrepriseId, { boutiqueId = '', statut = '', searc
       const hay = [
         d.numero, d.objet, d.notes, d.clientId,
         d.documentClient, d.referenceClient, d.commandeClientNumero,
-        d.contactNom, d.contactEmail
+        d.contactNom, d.contactEmail, d.contactTelephone
       ].join(' ').toLowerCase();
       return hay.includes(q);
     });

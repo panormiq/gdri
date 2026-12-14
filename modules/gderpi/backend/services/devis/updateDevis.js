@@ -16,6 +16,7 @@ const normalizeDevisLine = require('./normalizeDevisLine');
 const normalizeDevisContact = require('./normalizeDevisContact');
 const normalizeDevisEmetteurContact = require('./normalizeDevisEmetteurContact');
 const calculateDevisTotals = require('./calculateDevisTotals');
+const { normalizeLivraison } = require('./normalizeDevisLivraison');
 const toDevisEntry = require('./toDevisEntry');
 const normalizeDevis = require('./normalizeDevis');
 
@@ -66,6 +67,12 @@ async function updateDevis(db, entrepriseId, devisId, patch) {
     const tva = Number(p.fraisPortTauxTva);
     update.fraisPortTauxTva = Number.isFinite(tva) ? tva : 20;
   }
+  if (p.livraisonFrsHt !== undefined) {
+    const frs = Number(p.livraisonFrsHt) || 0;
+    update.livraisonFrsHt = frs > 0 ? Math.round(frs * 100) / 100 : 0;
+  }
+  if (p.ventilerLivraisonFrs !== undefined) update.ventilerLivraisonFrs = p.ventilerLivraisonFrs === true;
+  if (p.ventilerLivraisonClient !== undefined) update.ventilerLivraisonClient = p.ventilerLivraisonClient === true;
 
   if (p.conditionsPaiementMoyen !== undefined || p.conditionsPaiementEcheance !== undefined
     || p.conditionsPaiementComplement !== undefined || p.joindreCgvAnnexe !== undefined
@@ -86,10 +93,29 @@ async function updateDevis(db, entrepriseId, devisId, patch) {
   const fraisPortTauxTva = update.fraisPortTauxTva !== undefined
     ? update.fraisPortTauxTva
     : (Number.isFinite(Number(existing.fraisPortTauxTva)) ? Number(existing.fraisPortTauxTva) : 20);
+  const livraison = normalizeLivraison({
+    fraisPortHt,
+    fraisPortTauxTva,
+    livraisonFrsHt: update.livraisonFrsHt !== undefined ? update.livraisonFrsHt : existing.livraisonFrsHt,
+    ventilerLivraisonFrs: update.ventilerLivraisonFrs !== undefined
+      ? update.ventilerLivraisonFrs
+      : existing.ventilerLivraisonFrs,
+    ventilerLivraisonClient: update.ventilerLivraisonClient !== undefined
+      ? update.ventilerLivraisonClient
+      : existing.ventilerLivraisonClient
+  });
 
-  if (Array.isArray(p.lignes) || p.fraisPortHt !== undefined || p.fraisPortTauxTva !== undefined) {
+  if (Array.isArray(p.lignes) || p.fraisPortHt !== undefined || p.fraisPortTauxTva !== undefined
+    || p.livraisonFrsHt !== undefined || p.ventilerLivraisonFrs !== undefined
+    || p.ventilerLivraisonClient !== undefined) {
     update.lignes = lignes;
-    update.totaux = calculateDevisTotals(lignes, { fraisPortHt, fraisPortTauxTva });
+    update.livraisonFrsHt = livraison.livraisonFrsHt;
+    update.ventilerLivraisonFrs = livraison.ventilerLivraisonFrs;
+    update.ventilerLivraisonClient = livraison.ventilerLivraisonClient;
+    update.totaux = calculateDevisTotals(lignes, {
+      fraisPortHt: livraison.fraisPortAfficheHt,
+      fraisPortTauxTva: livraison.fraisPortAfficheHt > 0 ? fraisPortTauxTva : 0
+    });
     if (fraisPortHt <= 0) update.fraisPortTauxTva = 0;
   }
 

@@ -184,6 +184,8 @@ async function writeFlowExport(executor, flow, config, context) {
     const prev = (current && current.exports && typeof current.exports === 'object')
       ? current.exports
       : {};
+    const prevPack = (prev[name] && typeof prev[name] === 'object') ? prev[name] : {};
+    if (prevPack.parametre && payload.parametre == null) payload.parametre = prevPack.parametre;
     const exportsMap = { ...prev, [name]: payload };
     await svc.updateFlow(flow._id, { exports: exportsMap });
     flow.exports = exportsMap;
@@ -205,10 +207,75 @@ async function writeFlowExport(executor, flow, config, context) {
   return result;
 }
 
+function parameterBagFromFields(fields) {
+  const bag = {};
+  Object.keys(fields || {}).forEach((k) => {
+    const key = String(k || '').trim();
+    if (!key || RESERVED_EXPORT_KEYS[key] || key === 'html' || key === 'css') return;
+    const val = fields[key];
+    if (val === undefined) return;
+    bag[key] = val;
+  });
+  return bag;
+}
+
+async function writeParameterExport(executor, flow, config, context) {
+  const name = sanitizeExportName(config && (config.exportName || config.name || 'hook'));
+  const picked = pickSelectedFields(executor, context, config);
+  const prevCtx = (context && context.previous) || {};
+  if (picked.surface == null || picked.surface === '') {
+    if (prevCtx.surface != null && prevCtx.surface !== '') picked.surface = prevCtx.surface;
+  }
+  if (picked.label == null || picked.label === '') {
+    if (prevCtx.label != null && prevCtx.label !== '') picked.label = prevCtx.label;
+  }
+  const incoming = parameterBagFromFields(picked);
+  let merged = { ...incoming, updatedAt: new Date().toISOString() };
+
+  if (flow && flow._id && executor && executor.database) {
+    const { AgentFlowService } = require('../AgentFlowService');
+    const svc = new AgentFlowService(executor.database);
+    const current = await svc.getFlowById(flow._id);
+    const prevExports = (current && current.exports && typeof current.exports === 'object')
+      ? current.exports
+      : {};
+    const prevPack = (prevExports[name] && typeof prevExports[name] === 'object')
+      ? prevExports[name]
+      : {};
+    const prevBag = (prevPack.parametre && typeof prevPack.parametre === 'object')
+      ? prevPack.parametre
+      : {};
+    merged = { ...prevBag, ...incoming, updatedAt: merged.updatedAt };
+    const nextPack = { ...prevPack, parametre: merged };
+    const exportsMap = { ...prevExports, [name]: nextPack };
+    await svc.updateFlow(flow._id, { exports: exportsMap });
+    flow.exports = exportsMap;
+  } else if (flow) {
+    if (!flow.exports || typeof flow.exports !== 'object') flow.exports = {};
+    const prevPack = (flow.exports[name] && typeof flow.exports[name] === 'object')
+      ? flow.exports[name]
+      : {};
+    const prevBag = (prevPack.parametre && typeof prevPack.parametre === 'object')
+      ? prevPack.parametre
+      : {};
+    merged = { ...prevBag, ...incoming, updatedAt: merged.updatedAt };
+    flow.exports = { ...flow.exports, [name]: { ...prevPack, parametre: merged } };
+  }
+
+  return {
+    type: 'output-parameter-result',
+    success: true,
+    provider: 'parametre',
+    exportName: name,
+    parametre: merged
+  };
+}
+
 module.exports = {
   sanitizeExportName,
   listedExportFields,
   pickFlowExportData,
   combinePreview,
-  writeFlowExport
+  writeFlowExport,
+  writeParameterExport
 };

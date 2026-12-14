@@ -74,7 +74,7 @@ function mailAgentTemplate(entrepriseId) {
         id: listId,
         brickId: 'data',
         operation: 'data.read',
-        config: listCollectionConfig('mail', 'Intentions mail')
+        config: listCollectionConfig('mail', 'Intention mail')
       },
       {
         id: analyseId,
@@ -143,7 +143,7 @@ function mailAgentTemplate(entrepriseId) {
           operation: 'data.read',
           name: 'Liste intentions',
           slug: 'liste_intentions',
-          config: listCollectionConfig('mail', 'Intentions mail'),
+          config: listCollectionConfig('mail', 'Intention mail'),
           x: 280,
           y: 200,
           nextId: analyseId
@@ -250,7 +250,7 @@ function facebookAgentTemplate(entrepriseId) {
         id: listId,
         brickId: 'data',
         operation: 'data.read',
-        config: listCollectionConfig('reseaux-sociaux', 'Intentions réseaux')
+        config: listCollectionConfig('reseaux-sociaux', 'Intention réseaux sociaux')
       },
       {
         id: analyseId,
@@ -313,7 +313,7 @@ function facebookAgentTemplate(entrepriseId) {
           operation: 'data.read',
           name: 'Liste intentions',
           slug: 'liste_intentions',
-          config: listCollectionConfig('reseaux-sociaux', 'Intentions réseaux'),
+          config: listCollectionConfig('reseaux-sociaux', 'Intention réseaux sociaux'),
           x: 280,
           y: 200,
           nextId: analyseId
@@ -378,7 +378,7 @@ function assistedDocAgentTemplate(entrepriseId) {
         id: listId,
         brickId: 'data',
         operation: 'data.read',
-        config: listCollectionConfig('mail', 'Intentions mail')
+        config: listCollectionConfig('mail', 'Intention mail')
       },
       {
         id: analyseId,
@@ -429,7 +429,7 @@ function assistedDocAgentTemplate(entrepriseId) {
           operation: 'data.read',
           name: 'Liste intentions',
           slug: 'liste_intentions',
-          config: listCollectionConfig('mail', 'Intentions mail'),
+          config: listCollectionConfig('mail', 'Intention mail'),
           x: 80,
           y: 180,
           nextId: analyseId
@@ -606,20 +606,25 @@ function invoiceMailAgentTemplate(entrepriseId) {
 
 const DESIGN_CHROME_PROMPT = 'Tu produis le CADRE d’une page web (header, nav, main, footer). Pas de contenu métier.\n'
   + 'Marque : {{brand}}\nLogo : {{logoUrl}}\n'
-  + 'Couleurs : principal {{primary}}, fond {{background}}, surface {{surface}}, texte {{text}}, secondaire {{muted}}\n'
+  + 'Palette : principal {{primary}}, secondaire {{secondary}}, accent {{accent}}, fond {{background}}, surface {{surface}}, texte {{text}}, secondaire {{muted}}, bordure {{border}}\n'
+  + 'Typo : texte {{fontFamily}}, titres {{headingFont}}, H1 {{titleSize}}, H2 {{subtitleSize}}, corps {{bodySize}}, interligne {{lineHeight}}\n'
+  + 'Boutons : coins {{buttonRadius}}, taille {{buttonPadding}}. Champs : coins {{fieldRadius}}, fond {{fieldBg}}.\n'
+  + 'Mise en page : cartes {{cardRadius}}, espacement {{spacing}}, largeur {{contentWidth}}, ombre {{shadow}}.\n'
   + 'Zones : {{zones}}\nTon : {{tone}}\n'
-  + 'JSON uniquement : { "html": "...", "css": "..." }. html = structure avec les zones ; css = feuilles de style. Placeholders {{zone}} dans le HTML.';
+  + 'JSON uniquement : { "html": "...", "css": "..." }. html = structure avec les zones ; css = feuilles de style. Placeholders {{zone}} dans le HTML. Utilise des variables CSS --viz-primary, --viz-font, --viz-radius-btn, etc.';
 
 function hookListConfig() {
   return {
     provider: 'json',
     presetId: 'hook',
+    hookScope: 'app',
     collectionId: '',
     collectionNamespace: 'atelier-hook',
-    modelName: 'Hook',
+    modelName: 'Hook app',
     modelFields: [
       { key: 'surface', label: 'Surface', type: 'text', required: true },
       { key: 'label', label: 'Libellé', type: 'text', required: true },
+      { key: 'scope', label: 'Famille', type: 'enum', required: true },
       { key: 'description', label: 'Description', type: 'textarea' }
     ]
   };
@@ -627,7 +632,6 @@ function hookListConfig() {
 
 function hookVizConfig() {
   return {
-    vizType: 'select',
     vizRole: 'choose',
     valueField: 'liste_hooks.surface',
     labelField: 'liste_hooks.label',
@@ -638,7 +642,6 @@ function hookVizConfig() {
 
 function hookApplyConfig() {
   return {
-    vizType: 'select',
     vizRole: 'apply',
     valueField: 'choix_hook.surface',
     labelField: 'choix_hook.label',
@@ -685,12 +688,12 @@ function hookAgentTemplate(entrepriseId) {
   const edChoiceId = 'ed-hook-choice';
   return {
     name: 'Hook',
-    description: 'Un canvas, deux chaînes : éditeur (choix du hook) relié à l’exécution (ajouter le hook au flux).',
+    description: 'Où le flux s’affiche. Les paramètres des blocs se lisent et se surchargent via hook."nom visualisation".value.',
     enabled: true,
     templateId: 'agent-hook',
     official: true,
     importable: true,
-    agentContext: 'Chaîne éditeur : sélection de bloc → liste → choix. Chaîne exécution : flux parent → ajouter le hook → sortie. Le lien transmet l’état choisi.',
+    agentContext: 'Le canvas choisit où le flux s’affiche. Chaque visualisation est un hook : hook."nom visualisation".value lit et surcharge les paramètres des blocs.',
     trigger: { brickId: 'trigger', config: { mode: 'button' } },
     steps: [
       { id: inId, brickId: 'data', operation: 'data.read', config: { provider: 'flow', importName: 'parent' } },
@@ -705,7 +708,8 @@ function hookAgentTemplate(entrepriseId) {
           kind: 'trigger',
           name: 'Sélection de bloc',
           slug: 'declencher_editeur',
-          config: { mode: 'block', blockOnSelect: true, blockOnImport: true },
+          lane: 'execution',
+          config: { mode: 'block', blockOnSelect: true, blockOnImport: false },
           x: 80,
           y: 60,
           nextId: edListId,
@@ -716,8 +720,9 @@ function hookAgentTemplate(entrepriseId) {
           brickId: 'data',
           kind: 'action',
           operation: 'data.read',
-          name: 'Liste hooks',
+          name: 'Liste hooks app',
           slug: 'liste_hooks',
+          lane: 'execution',
           config: hookListConfig(),
           x: 80,
           y: 200,
@@ -729,13 +734,14 @@ function hookAgentTemplate(entrepriseId) {
           brickId: 'visualization',
           kind: 'action',
           operation: 'visualization.run',
-          name: 'Choix du hook',
+          name: 'Choix du hook d’exécution',
           slug: 'choix_hook',
+          lane: 'execution',
           config: hookVizConfig(),
           x: 80,
           y: 340,
-          nextId: applyId,
-          nextIds: [applyId]
+          nextId: null,
+          nextIds: []
         },
         {
           id: runTriggerId,
@@ -743,6 +749,7 @@ function hookAgentTemplate(entrepriseId) {
           kind: 'trigger',
           name: 'Déclencher',
           slug: 'declencher',
+          lane: 'execution',
           config: { mode: 'button' },
           x: 420,
           y: 60,
@@ -756,6 +763,7 @@ function hookAgentTemplate(entrepriseId) {
           operation: 'data.read',
           name: 'Entrées flux',
           slug: 'flux_parent',
+          lane: 'execution',
           config: { provider: 'flow', importName: 'parent' },
           x: 420,
           y: 200,
@@ -767,8 +775,9 @@ function hookAgentTemplate(entrepriseId) {
           brickId: 'visualization',
           kind: 'action',
           operation: 'visualization.run',
-          name: 'Ajouter le hook',
+          name: 'Appliquer le hook app',
           slug: 'hook',
+          lane: 'execution',
           config: hookApplyConfig(),
           x: 420,
           y: 340,
@@ -782,6 +791,7 @@ function hookAgentTemplate(entrepriseId) {
           operation: 'output.emit',
           name: 'Sortie flux',
           slug: 'sortie_hook',
+          lane: 'execution',
           config: hookOutputConfig(),
           x: 420,
           y: 480,
@@ -815,7 +825,7 @@ function designPageWebAgentTemplate(entrepriseId) {
   const outId = 'node-output';
   return {
     name: 'Design page web',
-    description: 'Agent GDRI : couleurs, logo, zones. Importable comme sous-agent. Aucun champ métier.',
+    description: 'Agent GDRI : charte du site (palette, typo, boutons, champs). Importable comme sous-agent. Aucun champ métier.',
     enabled: true,
     templateId: 'agent-design-page-web',
     official: true,
@@ -959,6 +969,8 @@ function designPageWebAgentTemplate(entrepriseId) {
   };
 }
 
+const { appCrudAgentTemplate } = require('./appCrudTemplate');
+
 const { vizConceptionFlow, FLOW_TEMPLATE_ID: VIZ_CONCEPTION_ID } = require('./vizConception');
 
 const TEMPLATES = {
@@ -968,6 +980,7 @@ const TEMPLATES = {
   'agent-mail-invoices': invoiceMailAgentTemplate,
   'agent-hook': hookAgentTemplate,
   'agent-design-page-web': designPageWebAgentTemplate,
+  'agent-app-crud': appCrudAgentTemplate,
   [VIZ_CONCEPTION_ID]: vizConceptionFlow
 };
 
@@ -983,16 +996,21 @@ const TEMPLATE_CATALOG = [
   {
     id: 'agent-hook',
     name: 'Hook',
-    description: 'Sous-action : flux parent → liste hooks → visualisation (liste) → Sortie flux.',
+    description: 'Où le flux s’affiche. Paramètres des blocs : hook."nom visualisation".value.',
     official: true,
     importable: true
   },
   {
     id: 'agent-design-page-web',
     name: 'Design page web',
-    description: 'Agent GDRI : couleurs, logo, zones. Importable comme sous-agent.',
+    description: 'Agent GDRI : charte du site (palette, typo, boutons, champs). Importable comme sous-agent.',
     official: true,
     importable: true
+  },
+  {
+    id: 'agent-app-crud',
+    name: 'CRUD · collection',
+    description: 'Projet CRUD : accueil (onglets), fiche, création. Boutons Créer, Sauver, Supprimer.'
   }
 ];
 
@@ -1008,6 +1026,98 @@ function isSystemAgentFlow(flow) {
   return isSystemTemplateId(flow.templateId);
 }
 
+/** Agents du projet : ils vivent dans Projets → Agent, pas dans Agents IA. */
+function isPoolAgentFlow(flow) {
+  return String((flow && flow.templateId) || '').trim().indexOf('pool:') === 0;
+}
+
+const HOOK_LEGACY_CONFIG_SLUGS = {
+  declencher_config: 1,
+  quoi_afficher: 1,
+  param_onglet: 1,
+  param_menu: 1,
+  viz_onglet: 1,
+  viz_menu: 1,
+  declencher_import: 1,
+  liste_hooks_param: 1,
+  choix_parametre: 1,
+  sortie_parametre: 1
+};
+
+function pruneDroppedHookTargets(nodes, drop) {
+  (nodes || []).forEach((n) => {
+    if (!n) return;
+    n.nextIds = (n.nextIds || []).filter((id) => !drop[id]);
+    if (Array.isArray(n.nextFalseIds)) {
+      n.nextFalseIds = n.nextFalseIds.filter((id) => !drop[id]);
+    }
+    if (n.nextId && drop[n.nextId]) n.nextId = (n.nextIds && n.nextIds[0]) || null;
+  });
+}
+
+function ensureHookParametreCanvas(flow) {
+  if (!flow || String(flow.templateId || '') !== 'agent-hook') return false;
+  if (!flow.canvas || !Array.isArray(flow.canvas.nodes)) return false;
+  const drop = {};
+  flow.canvas.nodes.forEach((n) => {
+    const slug = String((n && n.slug) || '').toLowerCase();
+    const lane = String((n && n.lane) || '').toLowerCase();
+    if (HOOK_LEGACY_CONFIG_SLUGS[slug] || lane === 'parametre' || lane === 'configurator') {
+      drop[n.id] = true;
+    }
+  });
+  if (!Object.keys(drop).length) return false;
+  flow.canvas.nodes = flow.canvas.nodes.filter((n) => n && !drop[n.id]);
+  pruneDroppedHookTargets(flow.canvas.nodes, drop);
+  return true;
+}
+
+function hookOfHookSurfaceFromFlow(flow) {
+  const bag = flow && flow.exports && flow.exports.hook && flow.exports.hook.parametre;
+  const s = bag && typeof bag === 'object' ? String(bag.surface || '').trim() : '';
+  return s && s !== 'palette' ? s : '';
+}
+
+function hookEditorMetaFromFlow(flow) {
+  const self = hookOfHookSurfaceFromFlow(flow);
+  if (self) {
+    return {
+      surface: self,
+      surfaces: [self],
+      name: (flow && flow.name) || 'Hook',
+      vizRole: 'choose',
+      schemaSlug: '',
+      collectionPreset: ''
+    };
+  }
+  const editor = { panel: 1, config: 1, tab: 1, menu: 1, modal: 1 };
+  const nodes = flow && flow.canvas && Array.isArray(flow.canvas.nodes) ? flow.canvas.nodes : [];
+  const configs = nodes.filter((n) => {
+    if (!n || n.brickId !== 'visualization') return false;
+    const lane = String(n.lane || '').toLowerCase();
+    if (lane === 'parametre') return false;
+    const surface = String((n.config && n.config.surface) || '').trim();
+    if (!surface || surface === 'palette' || !editor[surface]) return false;
+    const role = String((n.config && n.config.vizRole) || '').toLowerCase();
+    return role === 'choose' || lane === 'configurator';
+  });
+  if (!configs.length) return null;
+  const first = configs[0];
+  const surfaces = [];
+  configs.forEach((n) => {
+    const s = String((n.config && n.config.surface) || '').trim();
+    if (s && surfaces.indexOf(s) < 0) surfaces.push(s);
+  });
+  return {
+    surface: surfaces[0] || '',
+    surfaces,
+    name: first.name || 'Paramétrage',
+    vizRole: 'choose',
+    schemaSlug: String((first.config && (first.config.schemaSlug || first.config.collectionPreset)) || '').trim(),
+    collectionPreset: String((first.config && first.config.collectionPreset) || '').trim()
+  };
+}
+
 module.exports = {
   mailAgentTemplate,
   facebookAgentTemplate,
@@ -1015,9 +1125,14 @@ module.exports = {
   invoiceMailAgentTemplate,
   hookAgentTemplate,
   designPageWebAgentTemplate,
+  appCrudAgentTemplate,
   vizConceptionFlow,
   TEMPLATES,
   TEMPLATE_CATALOG,
   isSystemTemplateId,
-  isSystemAgentFlow
+  isSystemAgentFlow,
+  isPoolAgentFlow,
+  hookEditorMetaFromFlow,
+  hookOfHookSurfaceFromFlow,
+  ensureHookParametreCanvas
 };

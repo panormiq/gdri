@@ -27,7 +27,16 @@ function renderEmailButton(href, label, { bg = '#2563eb', color = '#ffffff', bor
 const CONTENT_CELL = 'padding:24px 32px 0;background-color:#ffffff;color:#334155;';
 const TEXT_STYLE = 'margin:0 0 12px;font-size:15px;line-height:1.5;color:#334155;';
 
-function renderDocumentEmailLinks({ viewUrl, downloadUrl, economyDownloadUrl, docLabel, cgvViewUrl, cgvDownloadUrl }) {
+function renderDocumentEmailLinks({
+  viewUrl,
+  downloadUrl,
+  economyDownloadUrl,
+  docLabel,
+  cgvViewUrl,
+  cgvDownloadUrl,
+  hideDocumentLinks,
+  attachmentNote
+}) {
   const label = docLabel || 'document';
   const economyBlock = economyDownloadUrl
     ? renderEmailButton(economyDownloadUrl, 'PDF impression économique (N&amp;B)', {
@@ -37,7 +46,17 @@ function renderDocumentEmailLinks({ viewUrl, downloadUrl, economyDownloadUrl, do
     })
     : '';
 
-  const html = `
+  const note = String(attachmentNote || '').trim();
+  const html = hideDocumentLinks
+    ? (note
+      ? `
+        <tr>
+          <td style="${CONTENT_CELL}" bgcolor="#ffffff">
+            <p style="${TEXT_STYLE}">${esc(note)}</p>
+          </td>
+        </tr>`
+      : '')
+    : `
         <tr>
           <td style="${CONTENT_CELL}" bgcolor="#ffffff">
             <p style="${TEXT_STYLE}">Consultez ou téléchargez votre ${esc(label)} :</p>
@@ -63,9 +82,13 @@ function renderDocumentEmailLinks({ viewUrl, downloadUrl, economyDownloadUrl, do
     : '';
 
   const bodyLines = [
-    `Consulter en ligne : ${viewUrl || downloadUrl}`,
-    `Télécharger le PDF : ${downloadUrl}`,
-    economyDownloadUrl ? `PDF impression économique (N&B) : ${economyDownloadUrl}` : '',
+    ...(hideDocumentLinks
+      ? [note]
+      : [
+        `Consulter en ligne : ${viewUrl || downloadUrl}`,
+        `Télécharger le PDF : ${downloadUrl}`,
+        economyDownloadUrl ? `PDF impression économique (N&B) : ${economyDownloadUrl}` : ''
+      ]),
     cgvViewUrl ? `Consulter les CGV : ${cgvViewUrl}` : '',
     cgvDownloadUrl ? `Télécharger les CGV (PDF) : ${cgvDownloadUrl}` : ''
   ].filter(Boolean);

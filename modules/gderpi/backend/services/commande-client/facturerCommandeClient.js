@@ -129,6 +129,8 @@ async function facturerCommandeClient(db, entrepriseId, commandeClientId, payloa
 
     payeeAt: null,
 
+    paiements: [],
+
     referenceClient: String(commande.referenceClient || commande.documentClient || '').trim(),
 
     documentClient: String(commande.documentClient || '').trim(),

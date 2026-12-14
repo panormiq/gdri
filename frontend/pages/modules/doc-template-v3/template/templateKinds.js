@@ -11,7 +11,7 @@ export const TEMPLATE_KINDS = [
   {
     id: 'html',
     label: 'HTML',
-    description: 'Page HTML libre, pour un rendu web, un mail ou un export.',
+    description: 'Page HTML : menus du builder, contrat du bloc, trous {{slots}} remplis à l’exécution.',
   },
   {
     id: 'word',

@@ -60,9 +60,24 @@ restore-*.txt
 restore-*.json
 restore-*.js
 
+# Projets écrits sur disque
+backend/data/projects/**
+!backend/data/projects/.gitkeep
+
 # Uploads locaux (médias générés)
 backend/uploads/media-studio/**
 !backend/uploads/media-studio/.gitkeep
+
+# Pièces des dossiers Affaire (CNI, actes) — jamais versionnées
+modules/affaire/backend/uploads/**
+!modules/affaire/backend/uploads/.gitkeep
+!modules/affaire/backend/uploads/.htaccess
+
+# Audio des mémos et des voix (Notes vocales)
+modules/voice/data/**
+!modules/voice/data/.gitkeep
+!modules/voice/data/.htaccess
+modules/voice/backend/.venv/
 
 # Certificats SSL (à ne pas commiter)
 ssl-certs/*.key

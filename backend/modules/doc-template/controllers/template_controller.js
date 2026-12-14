@@ -36,6 +36,24 @@ function pickContractMeta(body) {
 
 const getAllTemplates = async (req, res) => {
   try {
+    try {
+      const { ensureProspectTemplate } = require('../../../../modules/prospect/backend/services/prospectTemplate');
+      await ensureProspectTemplate(
+        req.entrepriseDb,
+        req.entrepriseId || (req.user && (req.user.currentEntrepriseId || req.user.entrepriseId))
+      );
+    } catch (seedError) {
+      console.error('❌ ensure prospect mail:', seedError);
+    }
+    try {
+      const { ensureRelationTemplate } = require('../../../../modules/affaire/backend/services/demandes/relationTemplate');
+      await ensureRelationTemplate(
+        req.entrepriseDb,
+        req.entrepriseId || (req.user && (req.user.currentEntrepriseId || req.user.entrepriseId))
+      );
+    } catch (seedError) {
+      console.error('❌ ensure relation mail:', seedError);
+    }
     const kinds = String(req.query.kinds || req.query.kind || '')
       .split(',')
       .map((s) => String(s || '').trim().toLowerCase())
@@ -125,6 +143,12 @@ const createTemplate = async (req, res) => {
       updatedAt: now
     };
     Object.assign(templateDoc, pickContractMeta(req.body));
+    const productionTemplateId = String(req.body.productionTemplateId || '').trim();
+    if (productionTemplateId) templateDoc.productionTemplateId = productionTemplateId;
+    const section = String(req.body.section || '').trim();
+    const slug = String(req.body.slug || '').trim();
+    if (section) templateDoc.section = section;
+    if (slug) templateDoc.slug = slug;
     if (requestedKind === 'prompt' && promptConfig && typeof promptConfig === 'object' && !templateDoc.promptConfig) {
       templateDoc.promptConfig = promptConfig;
     }
@@ -188,6 +212,59 @@ const updateTemplate = async (req, res) => {
   }
 };
 
+const ensureAgentTemplates = async (req, res) => {
+  try {
+    const { ensure } = require('../../../core/agent-flow/agentTemplates');
+    const data = await ensure(
+      req.entrepriseDb,
+      req.entrepriseId || req.user.currentEntrepriseId || req.user.entrepriseId
+    );
+    res.json({ success: true, data: data || [], error: null });
+  } catch (error) {
+    console.error('❌ ensureAgentTemplates:', error);
+    res.status(500).json({ success: false, data: [], error: error.message });
+  }
+};
+
+const ensureProspectTemplates = async (req, res) => {
+  try {
+    const { ensureProspectTemplate } = require('../../../../modules/prospect/backend/services/prospectTemplate');
+    const data = await ensureProspectTemplate(
+      req.entrepriseDb,
+      req.entrepriseId || req.user.currentEntrepriseId || req.user.entrepriseId
+    );
+    res.json({ success: true, data: data || null, error: null });
+  } catch (error) {
+    console.error('❌ ensureProspectTemplates:', error);
+    res.status(500).json({ success: false, data: null, error: error.message });
+  }
+};
+
+const ensureVizHtmlTemplates = async (req, res) => {
+  try {
+    const { ensureVizHtmlTemplates: ensure } = require('../../../core/agent-flow/vizHtmlTemplate');
+    const data = await ensure(req.entrepriseDb, req.entrepriseId || req.user.currentEntrepriseId || req.user.entrepriseId);
+    res.json({ success: true, data: data || [], error: null });
+  } catch (error) {
+    console.error('❌ ensureVizHtmlTemplates:', error);
+    res.status(500).json({ success: false, data: [], error: error.message });
+  }
+};
+
+const ensureRelationTemplates = async (req, res) => {
+  try {
+    const { ensureRelationTemplate } = require('../../../../modules/affaire/backend/services/demandes/relationTemplate');
+    const data = await ensureRelationTemplate(
+      req.entrepriseDb,
+      req.entrepriseId || req.user.currentEntrepriseId || req.user.entrepriseId
+    );
+    res.json({ success: true, data: data || null, error: null });
+  } catch (error) {
+    console.error('❌ ensureRelationTemplates:', error);
+    res.status(500).json({ success: false, data: null, error: error.message });
+  }
+};
+
 const deleteTemplate = async (req, res) => {
   try {
     const result = await req.entrepriseDb
@@ -209,5 +286,9 @@ module.exports = {
   getById: getTemplateById,
   create: createTemplate,
   update: updateTemplate,
-  delete: deleteTemplate
+  delete: deleteTemplate,
+  ensureViz: ensureVizHtmlTemplates,
+  ensureAgents: ensureAgentTemplates,
+  ensureProspect: ensureProspectTemplates,
+  ensureRelation: ensureRelationTemplates
 };

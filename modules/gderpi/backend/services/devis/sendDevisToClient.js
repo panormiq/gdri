@@ -1,6 +1,8 @@
 /**
 
- * Envoie un devis par e-mail au client (liens publics, sans pièce jointe).
+ * Envoie un devis par e-mail au client.
+ * Par défaut : liens publics, sans pièce jointe.
+ * Si le client préfère la pièce jointe : PDF joint, sans lien de téléchargement.
 
  */
 
@@ -25,6 +27,7 @@ const { buildGderpiMailContext } = require('../mail/gderpiMailDocumentTypes');
 const createDevisPublicLink = require('./createDevisPublicLink');
 
 const renderDevisEmailHtml = require('./renderDevisEmailHtml');
+const generateDevisPdf = require('./generateDevisPdf');
 
 const resolveCgvEmailUrls = require('../mail/resolveCgvEmailUrls');
 const resolveDevisContact = require('../pdf/resolveDevisContact');
@@ -116,6 +119,8 @@ async function sendDevisToClient(db, entrepriseId, devisId, payload, req) {
   const customMessage = parseCustomMessageFromPayload(payload);
   const mailTemplate = resolveGderpiMailTemplate(settings, 'devis');
 
+  const pieceJointe = client?.devisEnvoiPieceJointe === true;
+
   const { subject, html, bodyText } = renderDevisEmailHtml({
 
     devis,
@@ -140,9 +145,21 @@ async function sendDevisToClient(db, entrepriseId, devisId, payload, req) {
 
     cgvViewUrl,
 
-    cgvDownloadUrl
+    cgvDownloadUrl,
+
+    pieceJointe
 
   });
+
+  const attachments = [];
+  if (pieceJointe) {
+    const pdf = await generateDevisPdf(db, entrepriseId, devisId, req);
+    attachments.push({
+      filename: pdf.filename,
+      content: pdf.buffer,
+      contentType: pdf.contentType || 'application/pdf'
+    });
+  }
 
 
 
@@ -171,6 +188,8 @@ async function sendDevisToClient(db, entrepriseId, devisId, payload, req) {
     body: bodyText,
 
     body_html: html,
+
+    attachments,
 
     profile,
 
@@ -274,7 +293,27 @@ async function sendDevisToClient(db, entrepriseId, devisId, payload, req) {
 
   updatedDevis = await getDevisById(db, entrepriseId, devisId);
 
-
+  try {
+    const { noteClientEvent } = require('../../../../prospect/backend/services/noteClientEvent');
+    const clientNom = (client && (client.displayName || client.raisonSociale || client.nom))
+      || devis.contactNom
+      || '';
+    await noteClientEvent(db, entrepriseId, {
+      clientId: devis.clientId,
+      email: to,
+      contactNom: devis.contactNom || '',
+      clientNom: clientNom,
+      kind: 'devis',
+      titre: 'Devis ' + (devis.numero || devisId) + (devis.objet ? ' — ' + devis.objet : ''),
+      resume: subject || ('Devis ' + (devis.numero || '') + ' envoyé'),
+      source: 'gderpi',
+      sourceId: 'devis-mail:' + String(sendResult.email_id || devisId),
+      statut: 'envoye',
+      mailId: sendResult.email_id || ''
+    });
+  } catch (error) {
+    console.warn('Relation envoi devis:', error.message || error);
+  }
 
   return {
 
