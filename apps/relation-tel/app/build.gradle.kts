@@ -1,9 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
 val installServer = "https://www.gdr-innovation.fr/api"
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties()
+if (!keystorePropertiesFile.isFile) {
+    throw GradleException(
+        "Fichier manquant : apps/relation-tel/keystore.properties (storePassword, keyAlias, keyPassword)."
+    )
+}
+keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 
 android {
     namespace = "fr.gdrinnovation.relation"
@@ -25,9 +35,9 @@ android {
     signingConfigs {
         create("relation") {
             storeFile = file("../keystore/relation.jks")
-            storePassword = "relation-interne"
-            keyAlias = "relation"
-            keyPassword = "relation-interne"
+            storePassword = keystoreProperties.getProperty("storePassword")
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
         }
     }
 

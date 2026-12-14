@@ -4,3 +4,4 @@ app/build/
 build/
 keystore/
 *.jks
+keystore.properties
