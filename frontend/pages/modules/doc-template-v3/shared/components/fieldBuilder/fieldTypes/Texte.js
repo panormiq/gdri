@@ -14,6 +14,12 @@ export default class Texte {
     const input = document.createElement('input');
     input.type = 'text';
     input.value = this.value;
+    const raw = this.field.validation && this.field.validation.pattern;
+    const pattern = raw && typeof raw === 'object' ? raw.value : raw;
+    if (pattern && typeof pattern === 'string' && pattern !== 'url') {
+      input.pattern = pattern;
+    }
+    if (this.field.placeholder) input.placeholder = this.field.placeholder;
     input.oninput = e => this.onChange && this.onChange(e.target.value);
     container.appendChild(input);
   }

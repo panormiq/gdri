@@ -1,8 +1,9 @@
 // src/modules/editor/templateBuilder/components/rightPanel/RightPanel.js
-import CollectionsTab from './CollectionsTab.js';
+import CollectionsTab from './CollectionsTab.js?v=coll-meta-4';
 import SectionTab from './SectionTab.js';
 import LayoutTab from './LayoutTab.js';
 import ImageTab from './ImageTab.js';
+import ContractTab, { rightPanelTabIds } from './ContractTab.js?v=3';
 
 // Charger le CSS
 (function loadCSS() {
@@ -21,9 +22,10 @@ export default class RightPanel {
     this.template = template;
     this.onTemplateChange = onTemplateChange;
     this.onFieldDrop = onFieldDrop;
-    this.currentTab = 'collections'; // collections, section, layout, image
+    this.currentTab = rightPanelTabIds(template)[0] || 'collections';
     this.currentSectionId = null;
     
+    this.contractTab = null;
     this.collectionsTab = null;
     this.sectionTab = null;
     this.layoutTab = null;
@@ -42,31 +44,21 @@ export default class RightPanel {
     // Onglets verticaux (à gauche)
     const tabsContainer = document.createElement('div');
     tabsContainer.className = 'right-panel-tabs';
-    
-    const collectionsTab = document.createElement('button');
-    collectionsTab.className = 'right-panel-tab active';
-    collectionsTab.textContent = 'Collections';
-    collectionsTab.onclick = () => this.switchTab('collections');
-    
-    const sectionTab = document.createElement('button');
-    sectionTab.className = 'right-panel-tab';
-    sectionTab.textContent = 'Section';
-    sectionTab.onclick = () => this.switchTab('section');
-    
-    const layoutTab = document.createElement('button');
-    layoutTab.className = 'right-panel-tab';
-    layoutTab.textContent = 'Mise en page';
-    layoutTab.onclick = () => this.switchTab('layout');
-    
-    const imageTab = document.createElement('button');
-    imageTab.className = 'right-panel-tab';
-    imageTab.textContent = 'Image';
-    imageTab.onclick = () => this.switchTab('image');
-    
-    tabsContainer.appendChild(collectionsTab);
-    tabsContainer.appendChild(sectionTab);
-    tabsContainer.appendChild(layoutTab);
-    tabsContainer.appendChild(imageTab);
+    const labels = {
+      contract: 'Contrat',
+      collections: 'Collections',
+      section: 'Section',
+      layout: 'Mise en page',
+      image: 'Image'
+    };
+    this.tabIds = rightPanelTabIds(this.template);
+    this.tabIds.forEach((id, i) => {
+      const btn = document.createElement('button');
+      btn.className = 'right-panel-tab' + (i === 0 ? ' active' : '');
+      btn.textContent = labels[id] || id;
+      btn.onclick = () => this.switchTab(id);
+      tabsContainer.appendChild(btn);
+    });
     mainContainer.appendChild(tabsContainer);
 
     // Contenu des onglets (à droite)
@@ -77,6 +69,11 @@ export default class RightPanel {
     this.container.appendChild(mainContainer);
 
     // Initialiser les onglets
+    this.contractTab = new ContractTab({
+      template: this.template,
+      onFieldDrop: this.onFieldDrop
+    });
+
     this.collectionsTab = new CollectionsTab({
       template: this.template,
       onFieldDrop: this.onFieldDrop,
@@ -100,7 +97,7 @@ export default class RightPanel {
     });
 
     // Afficher l'onglet par défaut
-    this.switchTab('collections');
+    this.switchTab(this.tabIds[0] || 'collections');
   }
 
   switchTab(tabName) {
@@ -111,15 +108,18 @@ export default class RightPanel {
     tabs.forEach(tab => tab.classList.remove('active'));
     
     const tabButtons = this.container.querySelectorAll('.right-panel-tab');
-    const tabIndex = ['collections', 'section', 'layout', 'image'].indexOf(tabName);
+    const ids = this.tabIds || rightPanelTabIds(this.template);
+    const tabIndex = ids.indexOf(tabName);
     if (tabButtons[tabIndex]) {
       tabButtons[tabIndex].classList.add('active');
     }
 
-    // Afficher le contenu de l'onglet
     this.contentContainer.innerHTML = '';
     
     switch (tabName) {
+      case 'contract':
+        this.contractTab.render(this.contentContainer);
+        break;
       case 'collections':
         this.collectionsTab.render(this.contentContainer);
         break;
@@ -153,6 +153,9 @@ export default class RightPanel {
 
   setTemplate(template) {
     this.template = template;
+    if (this.contractTab) {
+      this.contractTab.setTemplate(template);
+    }
     if (this.collectionsTab) {
       this.collectionsTab.setTemplate(template);
     }

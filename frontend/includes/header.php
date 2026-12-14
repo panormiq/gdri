@@ -74,7 +74,7 @@ if ($currentEntreprise) {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="GDR-Innovation - Simplifiez-vous la vie avec nos agents IA">
+    <meta name="description" content="<?php echo htmlspecialchars($page_description ?? 'GDR-Innovation analyse vos processus et identifie des automatisations concrètes, utiles et adaptées à votre métier.'); ?>">
     <title><?php echo htmlspecialchars($page_title ?? 'GDR-Innovation - Simplifiez-vous la vie'); ?></title>
     
     <!-- CSS -->
@@ -118,7 +118,12 @@ if ($currentEntreprise) {
                         credentials: 'include',
                         body: JSON.stringify({ token: jwtToken })
                     });
-                    const data = await response.json();
+                    const raw = await response.text();
+                    if (!response.ok) {
+                        console.warn('⚠️ API Node indisponible (HTTP ' + response.status + ') — cookie JWT non synchronisé. Redémarrer le backend sur le port 3000.');
+                        return false;
+                    }
+                    const data = raw ? JSON.parse(raw) : {};
                     if (data.success) {
                         window.GDRI_JWT = jwtToken;
                         console.log('✅ Cookie JWT synchronisé');
@@ -143,7 +148,7 @@ if ($currentEntreprise) {
         <?php endif; ?>
     </script>
 </head>
-<body<?php echo !empty($showAdminSidebar) ? ' class="has-admin-sidebar"' : ''; ?>>
+<body class="<?php echo htmlspecialchars(trim((!empty($showAdminSidebar) ? 'has-admin-sidebar' : '') . ' ' . (string) ($body_class ?? ''))); ?>">
     <header class="header header--minimal" id="header">
         <div class="container header-container">
             <div class="header-content">
@@ -201,8 +206,8 @@ if ($currentEntreprise) {
                     <nav class="nav nav--public" id="nav">
                         <ul class="nav-list">
                             <li><a href="<?php echo url('index.php'); ?>" class="nav-link">Accueil</a></li>
-                            <li><a href="<?php echo url('pages/agents.php'); ?>" class="nav-link">Nos Agents</a></li>
-                            <li><a href="<?php echo url('pages/contact.php'); ?>" class="nav-link">Contact</a></li>
+                            <li><a href="<?php echo url('pages/agents.php'); ?>" class="nav-link">Cas concrets</a></li>
+                            <li><a href="<?php echo url('pages/audit.php'); ?>" class="nav-link">Contact</a></li>
                             <li><button id="loginBtn" class="btn btn-primary">Connexion</button></li>
                         </ul>
                     </nav>
@@ -217,23 +222,6 @@ if ($currentEntreprise) {
 
     <!-- Espace pour le header fixe -->
     <div class="header-spacer"></div>
-
-    <!-- Bandeau de developpement (visible uniquement en mode dev) -->
-    <?php if (ENVIRONMENT === 'development'): ?>
-    <div class="dev-banner" style="background: linear-gradient(135deg, #ffc107 0%, #ff9800 100%); color: #000; padding: 8px 0; text-align: center; font-size: 0.9rem; font-weight: 600; box-shadow: 0 2px 4px rgba(0,0,0,0.1); position: relative; z-index: 999;">
-        <div class="container" style="display: flex; align-items: center; justify-content: center; gap: 10px;">
-            <span style="font-size: 1.2rem;">[DEV]</span>
-            <span>Mode Developpement - Branche: <?php 
-                try {
-                    $gitBranch = @shell_exec('git rev-parse --abbrev-ref HEAD 2>nul');
-                    echo htmlspecialchars(trim($gitBranch) ?: 'non detecte');
-                } catch (Exception $e) {
-                    echo 'non detecte';
-                }
-            ?></span>
-        </div>
-    </div>
-    <?php endif; ?>
 
 <?php if (!$isLoggedIn): ?>
 <!-- Modal de connexion -->

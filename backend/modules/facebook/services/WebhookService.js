@@ -1269,6 +1269,17 @@ class WebhookService {
   }
 
   /**
+   * Rapport vide : le caller ET les configs page/défaut doivent l'autoriser.
+   */
+  async allowEmptyDeferredReport(entrepriseId, pageId, frequency, sendIfNoMessages) {
+    if (sendIfNoMessages !== true) return false;
+    if (!this.agentConfigService) {
+      this.agentConfigService = new FacebookAgentConfigService(this.database);
+    }
+    return this.agentConfigService.allowsEmptyReport(entrepriseId, pageId, frequency);
+  }
+
+  /**
    * Envoie les rapports en attente (priorités non immédiates) après le sync quotidien.
    */
   async sendDeferredDailyReports(entrepriseId, pageId) {
@@ -1297,7 +1308,7 @@ class WebhookService {
         .toArray();
 
       if (pending.length === 0) {
-        if (sendIfNoMessages) {
+        if (await this.allowEmptyDeferredReport(entrepriseId, pageId, frequency, sendIfNoMessages)) {
           console.log(`  📭 Aucun message différé (${frequency}) pour ${pageId} : envoi d'un rapport vide.`);
           const emptyData = {
             analyses: [],
@@ -1339,7 +1350,7 @@ class WebhookService {
       }
 
       if (analyses.length === 0 || originalMessages.length === 0) {
-        if (sendIfNoMessages) {
+        if (await this.allowEmptyDeferredReport(entrepriseId, pageId, frequency, sendIfNoMessages)) {
           console.log(`  📭 Aucune paire message/analyse exploitable (${frequency}) pour ${pageId} : envoi d'un rapport vide.`);
           const emptyData = {
             analyses: [],

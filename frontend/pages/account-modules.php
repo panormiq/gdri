@@ -17,7 +17,7 @@ $account_modules = [];
 $modules_root = realpath(__DIR__ . '/../../modules');
 if ($modules_root && is_dir($modules_root)) {
     foreach (scandir($modules_root) as $module_dir) {
-        if ($module_dir === '.' || $module_dir === '..') {
+        if ($module_dir === '.' || $module_dir === '..' || (isset($module_dir[0]) && $module_dir[0] === '_')) {
             continue;
         }
         $manifest_path = $modules_root . DIRECTORY_SEPARATOR . $module_dir . DIRECTORY_SEPARATOR . 'module.php';

@@ -6,6 +6,7 @@
 const flowBrickRegistry = require('./FlowBrickRegistry');
 const { AgentFlowScheduler } = require('./AgentFlowScheduler');
 const createAgentFlowsRouter = require('../../routes/agent-flows');
+const createProjectsRouter = require('../../routes/projects');
 
 let scheduler = null;
 
@@ -14,11 +15,10 @@ let scheduler = null;
  * @param {Object} database
  */
 async function loadAgentFlows(app, database) {
-  console.log('🧩 Découverte des briques flow (orchestrateur)...');
+  console.log('🧩 Découverte des familles de blocs agent...');
   const bricks = flowBrickRegistry.discover();
-  const triggers = bricks.filter((b) => b.kind === 'trigger').length;
-  const actions = bricks.filter((b) => b.kind === 'action').length;
-  console.log(`🧩 Briques flow : ${bricks.length} (${triggers} triggers, ${actions} actions)`);
+  const families = bricks.map((b) => b.family || b.id).join(', ');
+  console.log(`🧩 Blocs agent : ${bricks.length} familles (${families})`);
 
   try {
     const { AgentBrickConfigService } = require('./AgentBrickConfigService');
@@ -28,9 +28,17 @@ async function loadAgentFlows(app, database) {
   }
 
   app.use('/api/agent-flows', createAgentFlowsRouter(database));
+  app.use('/api/projects', createProjectsRouter());
 
   scheduler = new AgentFlowScheduler(database);
   await scheduler.init();
+  try {
+    const { AgentFlowService } = require('./AgentFlowService');
+    const n = await new AgentFlowService(database).interruptOrphanRunning();
+    if (n) console.log(`🧩 ${n} run(s) orphelin(s) marqué(s) annulé(s) (redémarrage)`);
+  } catch (e) {
+    console.warn('  ⚠️ Nettoyage runs orphelins:', e.message);
+  }
   scheduler.start();
 }
 

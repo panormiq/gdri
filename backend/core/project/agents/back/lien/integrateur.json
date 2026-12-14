@@ -1,0 +1,15 @@
+{
+  "order": 13,
+  "id": "integrateur",
+  "title": "Intégrateur",
+  "role": "Relie chaque écran à la route qui le sert. Il n'invente ni l'écran ni la route.",
+  "does": [
+    "Écrit quel écran appelle quelle route"
+  ],
+  "doesNot": [
+    "Ne redessine pas les pages",
+    "Ne change pas les données"
+  ],
+  "input": "back/donnees.md",
+  "output": "back/liens.md"
+}

@@ -8,11 +8,51 @@
   font-family: var(--font-primary);
 }
 
-.collection-create-page h1 {
-  font-size: var(--font-size-h2);
+.collection-create-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
   margin-bottom: var(--spacing-lg);
+}
+
+.collection-create-header h1 {
+  font-size: var(--font-size-h2);
+  margin: 0;
   color: var(--color-dark);
-  text-align: center;
+  text-align: left;
+}
+
+.collection-create-header-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+}
+
+.collection-satellite-parent {
+  margin-top: var(--spacing-md);
+}
+
+.collection-satellite-parent label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: var(--spacing-xs);
+}
+
+.collection-satellite-parent select {
+  width: 100%;
+  max-width: 480px;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--color-light, #cbd5e1);
+  border-radius: var(--border-radius-sm);
+  font: inherit;
+}
+
+.collection-satellite-hint {
+  margin: var(--spacing-xs) 0 0;
+  font-size: 0.85rem;
+  color: var(--color-muted, #64748b);
 }
 
 .collection-create-page section {
@@ -31,50 +71,56 @@
   padding-bottom: var(--spacing-xs);
 }
 
-.collection-create-page section button {
-  padding: var(--spacing-xs) var(--spacing-md);
-  border-radius: var(--border-radius-sm);
-  border: none;
-  cursor: pointer;
-  background: var(--color-primary);
-  color: var(--color-white);
-  font-size: var(--font-size-base);
-  font-weight: 500;
-  transition: background var(--transition-fast);
+.collection-create-page section > .btn {
   margin-bottom: var(--spacing-md);
 }
 
-.collection-create-page section button:hover {
-  background: var(--color-primary-dark);
-}
-
-/* Bouton de soumission principal */
-.collection-create-page > button:last-child {
+.collection-create-page .collection-create-submit {
   display: block;
-  width: 100%;
-  max-width: 400px;
   margin: var(--spacing-lg) auto 0;
-  padding: var(--spacing-sm) var(--spacing-md);
-  font-size: var(--font-size-large);
-  font-weight: 600;
-  background: var(--color-secondary);
-  color: var(--color-white);
-  border: none;
-  border-radius: var(--border-radius-md);
-  cursor: pointer;
-  transition: background var(--transition-fast), transform var(--transition-fast);
-  box-shadow: var(--shadow-md);
-}
-
-.collection-create-page > button:last-child:hover {
-  background: var(--color-secondary-dark);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-lg);
 }
 
 /* Container pour les champs */
 .collection-create-page .fields-container {
   margin-top: var(--spacing-md);
+}
+
+.collection-parent-fields {
+  margin-bottom: var(--spacing-lg);
+}
+
+.collection-parent-group {
+  border: 1px solid var(--color-light);
+  border-radius: var(--border-radius-md);
+  padding: var(--spacing-md);
+  margin: 0 0 var(--spacing-md);
+  background: var(--color-primary-light, #f8fafc);
+}
+
+.collection-parent-group legend {
+  font-weight: 700;
+  padding: 0 var(--spacing-xs);
+  color: var(--color-dark);
+}
+
+.collection-parent-empty {
+  margin: var(--spacing-sm) 0 0;
+  color: var(--color-gray);
+}
+
+.collection-parent-grid {
+  margin-top: var(--spacing-sm);
+}
+
+.collection-create-page .listpage-card.is-readonly {
+  cursor: default;
+  opacity: 0.85;
+  box-shadow: var(--shadow-sm);
+}
+
+.collection-create-page .listpage-card.is-readonly:hover {
+  transform: none;
+  box-shadow: var(--shadow-sm);
 }
 
 

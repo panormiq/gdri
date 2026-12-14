@@ -1,0 +1,16 @@
+{
+  "order": 15,
+  "id": "mise-en-ligne",
+  "title": "Mise en ligne",
+  "role": "Pose le domaine, l'hébergement et HTTPS. Il ne réécrit pas l'application.",
+  "does": [
+    "Décrit où le code est servi",
+    "Vérifie que HTTPS est actif"
+  ],
+  "doesNot": [
+    "Ne réécrit pas l'application",
+    "Ne change pas le cahier"
+  ],
+  "input": "qualite/securite.md",
+  "output": "livraison/mise-en-ligne.md"
+}

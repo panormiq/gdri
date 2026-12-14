@@ -103,6 +103,11 @@ renderConsoleLayoutStart(
                 </div>
                 <div id="envois-history">Chargement…</div>
             </section>
+            <section class="doc-hub-section">
+                <h3>Relation</h3>
+                <p class="text-muted small">Offres, notes et devis du même client ou liés à ce dossier. Le devis envoyé est aussi dans GDERPI et sur sa carte PM.</p>
+                <div id="relation-dossier">Chargement…</div>
+            </section>
         </div>
     </div>
 

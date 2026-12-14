@@ -26,6 +26,33 @@ function resolveTestRoot() {
   return projectRoot;
 }
 
+function isTestBackendProcess() {
+  const port = String(process.env.PORT || '');
+  const envFile = String(process.env.GDRI_ENV_FILE || '');
+  if (port === '3001') return true;
+  if (/\.env\.test$/i.test(envFile)) return true;
+  return path.basename(projectRoot).toLowerCase() === 'gdri-dev';
+}
+
+function scheduleTestBackendRestart() {
+  const updateScriptPath = resolveUpdateScript();
+  const args = [
+    '-NoProfile',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', updateScriptPath,
+    '-Target', 'Test',
+    '-RestartOnly'
+  ];
+  const child = spawn('powershell.exe', args, {
+    cwd: path.dirname(updateScriptPath),
+    windowsHide: true,
+    detached: true,
+    stdio: 'ignore',
+    env: process.env
+  });
+  child.unref();
+}
+
 function resolveUpdateScript() {
   const candidates = [
     path.join(resolveTestRoot(), 'demarrage', 'Update-From-Git.ps1'),
@@ -445,8 +472,32 @@ function createAdminRouter(app, db) {
 
     const restartBackend = req.body?.restartBackend !== false;
     const force = req.body?.force === true;
+    const selfRestart = restartBackend && isTestBackendProcess();
 
     try {
+      if (selfRestart) {
+        const pulled = await runUpdateScript({
+          target: 'Test',
+          restartBackend: false,
+          force,
+          triggeredBy: triggeredByFromReq(req)
+        });
+        if (pulled.exitCode !== 0) {
+          return res.json({
+            success: false,
+            message: 'Mise a jour TEST terminee avec erreur (code ' + pulled.exitCode + ').',
+            data: pulled
+          });
+        }
+        scheduleTestBackendRestart();
+        return res.json({
+          success: true,
+          selfRestart: true,
+          message: 'Code test a jour. Le serveur test se relance.',
+          data: pulled
+        });
+      }
+
       const result = await runUpdateScript({
         target: 'Test',
         restartBackend,

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Zoom zones fixture</title>
+  <link rel="stylesheet" href="../../css/agent-flow-canvas.css">
+  <style>
+    body { margin: 0; background: #020617; }
+    .agent-editor-app { height: 100vh; display: flex; flex-direction: column; }
+    .agent-editor-layout { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+    .agent-live-preview { display: flex; }
+  </style>
+</head>
+<body>
+<div class="agent-editor-app">
+  <div class="agent-editor-layout has-live-preview">
+    <div class="agent-canvas-wrap">
+      <div class="agent-canvas-scroll" id="agentCanvasScroll">
+        <div id="agentCanvas" class="agent-canvas">
+          <div class="agent-node" style="left:80px;top:80px;">Bloc A</div>
+        </div>
+      </div>
+    </div>
+    <aside class="agent-live-preview" id="agentLivePreview">
+      <div class="agent-live-preview-head">
+        <div class="agent-live-preview-title"><strong>Aperçu</strong></div>
+        <div class="agent-live-preview-actions"></div>
+      </div>
+      <div class="agent-live-preview-body" id="agentLivePreviewScroll">
+        <div class="agent-live-preview-zoom agent-run-viz" id="agentLivePreviewHost">
+          <p class="agent-live-preview-empty">Demo app ici</p>
+          <div style="height:240px;margin:16px;background:#1e293b;border-radius:12px;color:#e2e8f0;padding:16px;">Carte app</div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+<script src="canvas-zoom.js"></script>
+</body>
+</html>

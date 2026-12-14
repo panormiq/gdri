@@ -1,0 +1,16 @@
+{
+  "order": 7,
+  "id": "architecte",
+  "title": "Architecte",
+  "role": "Pose la structure du logiciel : dossiers, pages, navigation, API. Il ne dessine pas et il n'écrit pas le code.",
+  "does": [
+    "Pose les dossiers, les pages et les routes",
+    "Écrit les liens entre le frontend, l'API et les données"
+  ],
+  "doesNot": [
+    "Ne dessine pas l'interface",
+    "N'écrit pas le code"
+  ],
+  "input": "docs/cahier.md",
+  "output": "architecture/architecture.md"
+}

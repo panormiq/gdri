@@ -1,9 +1,10 @@
 // src/modules/editor/collection/CollectionCreatePage.js
 import Page from '../shared/components/page/Page.js';
 import SchemaForm from '../shared/components/schemaForm/SchemaForm.js';
-import FieldBuilder from '../shared/components/fieldBuilder/FieldBuilder.js';
+import FieldBuilder from '../shared/components/fieldBuilder/FieldBuilder.js?v=display-1';
 import ListPage from '../shared/components/listPage/ListPage.js';
-import { collectionApi } from '../shared/api/CollectionApi.js';
+import { collectionApi } from '../shared/api/CollectionApi.js?v=sat-join-2';
+import { docIdOf } from './satelliteJoin.js?v=sat-join-2';
 
 /* ----------------------------------------
    Utils
@@ -30,7 +31,12 @@ export default class CollectionCreatePage extends Page {
     
     // 🆔 édition si collection passée
     this.collectionData = params || null;
-    this.collectionId = this.collectionData?._id || null;
+    this.collectionId = docIdOf(this.collectionData && this.collectionData._id) || null;
+
+    this.satelliteParentId = docIdOf(
+      this.collectionData && this.collectionData.satelliteParentId
+    );
+    this.catalogCollections = [];
 
     // Core
     this.collectionCoreData = this.collectionData
@@ -52,6 +58,8 @@ export default class CollectionCreatePage extends Page {
 
     // UI state
     this.fieldsContainer = null;
+    this.parentFieldsContainer = null;
+    this.parentCollection = null;
     this.activeFieldBuilder = null;
     this.collectionForm = null;
   }
@@ -72,11 +80,29 @@ export default class CollectionCreatePage extends Page {
 
     await this.loadSchemas();
 
+    const header = document.createElement('div');
+    header.className = 'collection-create-header';
+
     const title = document.createElement('h1');
     title.textContent = this.collectionId
       ? 'Modifier la collection'
       : 'Créer une collection';
-    pageContainer.appendChild(title);
+    header.appendChild(title);
+
+    const actions = document.createElement('div');
+    actions.className = 'collection-create-header-actions';
+    const satBtn = document.createElement('button');
+    satBtn.type = 'button';
+    satBtn.className = 'btn btn-primary';
+    satBtn.textContent = 'Créer un satellite';
+    satBtn.title = 'Nouvelle collection : colonnes en plus de celle-ci (jointure 1-1).';
+    satBtn.onclick = (e) => {
+      e.preventDefault();
+      this.createSatellite();
+    };
+    actions.appendChild(satBtn);
+    header.appendChild(actions);
+    pageContainer.appendChild(header);
 
     this.renderCollectionCoreForm(pageContainer);
     this.renderFieldSection(pageContainer);
@@ -92,7 +118,7 @@ export default class CollectionCreatePage extends Page {
       link.id = 'collection-create-page-styles';
       link.rel = 'stylesheet';
       const baseUrl = window.BASE_URL || '/';
-      link.href = baseUrl + 'pages/modules/doc-template-v3/collection/CollectionCreatePage.css';
+      link.href = baseUrl + 'pages/modules/doc-template-v3/collection/CollectionCreatePage.css?v=table-badge-1';
       document.head.appendChild(link);
     }
   }
@@ -109,7 +135,10 @@ export default class CollectionCreatePage extends Page {
 
     this.collectionCoreSchema = coreRes.success ? coreRes.data.core : {};
     this.fieldTypesData = typesRes.success ? typesRes.data : {};
-    
+    const listRes = await collectionApi.getAll();
+    this.catalogCollections = listRes.success && Array.isArray(listRes.data) ? listRes.data : [];
+    await this.refreshParentCollection();
+
     console.log('📦 collectionCoreSchema:', this.collectionCoreSchema);
     console.log('📦 fieldTypesData:', this.fieldTypesData);
     console.log('📦 fieldTypesData.coreFields:', this.fieldTypesData?.coreFields);
@@ -150,7 +179,125 @@ export default class CollectionCreatePage extends Page {
     });
 
     this.collectionForm.render(section);
+    this.renderSatelliteParentField(section);
     container.appendChild(section);
+  }
+
+  collectionOptionId(col) {
+    return col && col._id != null ? String(col._id) : '';
+  }
+
+  resolveParentCollection() {
+    const id = String(this.satelliteParentId || '').trim();
+    this.parentCollection = id
+      ? (this.catalogCollections || []).find((col) => this.collectionOptionId(col) === id) || null
+      : null;
+  }
+
+  async refreshParentCollection() {
+    this.resolveParentCollection();
+    const id = String(this.satelliteParentId || '').trim();
+    if (id && !this.parentCollection) {
+      const res = await collectionApi.getById(id);
+      if (res.success && res.data) this.parentCollection = res.data;
+    }
+    this.renderParentFieldsGroup();
+  }
+
+  parentFields() {
+    return Array.isArray(this.parentCollection && this.parentCollection.fields)
+      ? this.parentCollection.fields
+      : [];
+  }
+
+  fieldTypeLabel(field) {
+    const catalog = this.fieldTypesData && this.fieldTypesData.types
+      ? this.fieldTypesData.types
+      : {};
+    if (field.type && catalog[field.type]) return catalog[field.type].label;
+    if (field.uiType && catalog[field.uiType]) return catalog[field.uiType].label;
+    const types = this.fieldTypesData && this.fieldTypesData.types
+      ? Object.values(this.fieldTypesData.types)
+      : [];
+    const match = types.find((t) => t.typeRef === field.typeRef);
+    const base = (match && match.label) || field.uiType || field.typeRef || '';
+    return base;
+  }
+
+  parentChoices() {
+    const self = String(this.collectionId || '');
+    return (this.catalogCollections || []).filter((col) => {
+      const id = this.collectionOptionId(col);
+      return id && id !== self;
+    });
+  }
+
+  renderSatelliteParentField(section) {
+    const wrap = document.createElement('div');
+    wrap.className = 'form-field collection-satellite-parent';
+
+    const label = document.createElement('label');
+    label.setAttribute('for', 'collectionSatelliteParent');
+    label.textContent = 'Satellite parent (optionnel)';
+    wrap.appendChild(label);
+
+    const select = document.createElement('select');
+    select.id = 'collectionSatelliteParent';
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = '— Aucun (collection de base) —';
+    select.appendChild(none);
+
+    this.parentChoices().forEach((col) => {
+      const opt = document.createElement('option');
+      opt.value = this.collectionOptionId(col);
+      opt.textContent = col.name || col.slug || opt.value;
+      if (opt.value === this.satelliteParentId) opt.selected = true;
+      select.appendChild(opt);
+    });
+
+    select.onchange = () => {
+      this.satelliteParentId = String(select.value || '').trim();
+      this.refreshParentCollection();
+      this.renderFieldsList();
+    };
+    wrap.appendChild(select);
+
+    const hint = document.createElement('p');
+    hint.className = 'collection-satellite-hint';
+    hint.textContent = 'Si renseigné, cette collection ajoute des colonnes à la parente (1-1), pas des sous-lignes dans chaque fiche.';
+    wrap.appendChild(hint);
+
+    section.appendChild(wrap);
+  }
+
+  async createSatellite() {
+    if (!this.collectionId) {
+      alert('Enregistrez d’abord la collection, puis créez un satellite.');
+      return;
+    }
+    const core = this.collectionForm && this.collectionForm.getValues
+      ? this.collectionForm.getValues()
+      : this.collectionCoreData;
+    const parentName = String((core && core.name) || this.collectionData?.name || 'collection').trim();
+    const suggested = parentName + ' — satellite';
+    const name = window.prompt('Nom du satellite (colonnes liées à « ' + parentName + ' »)', suggested);
+    if (!name || !String(name).trim()) return;
+
+    const payload = {
+      name: String(name).trim(),
+      slug: slugify(name),
+      description: 'Satellite de ' + parentName + ' : colonnes en plus, une ligne par ligne parente.',
+      tags: ['satellite'],
+      fields: [],
+      satelliteParentId: docIdOf(this.collectionId)
+    };
+    const res = await collectionApi.create(payload);
+    if (!res.success || !res.data || !res.data._id) {
+      alert(res.error || res.message || 'Impossible de créer le satellite.');
+      return;
+    }
+    this.navigate('/collections/edit/' + encodeURIComponent(docIdOf(res.data._id)));
   }
 
   /* ----------------------------------------
@@ -162,9 +309,15 @@ export default class CollectionCreatePage extends Page {
     h2.textContent = 'Champs dynamiques';
     section.appendChild(h2);
 
+    this.parentFieldsContainer = document.createElement('div');
+    this.parentFieldsContainer.className = 'collection-parent-fields';
+    section.appendChild(this.parentFieldsContainer);
+    this.renderParentFieldsGroup();
+
     const addBtn = document.createElement('button');
+    addBtn.type = 'button';
     addBtn.textContent = 'Ajouter un champ';
-    addBtn.className = 'btn-add-field';
+    addBtn.className = 'btn btn-primary';
     addBtn.onclick = (e) => {
       e.preventDefault();
       console.log('🔘 Bouton "Ajouter un champ" cliqué');
@@ -200,27 +353,92 @@ export default class CollectionCreatePage extends Page {
     this.renderFieldsList();
   }
 
+  renderParentFieldsGroup() {
+    const wrap = this.parentFieldsContainer;
+    if (!wrap) return;
+
+    wrap.innerHTML = '';
+    if (!this.satelliteParentId) {
+      wrap.hidden = true;
+      return;
+    }
+
+    wrap.hidden = false;
+    const parentName = (this.parentCollection && (this.parentCollection.name || this.parentCollection.slug))
+      || 'collection parente';
+
+    const group = document.createElement('fieldset');
+    group.className = 'collection-parent-group';
+
+    const legend = document.createElement('legend');
+    legend.textContent = 'Groupe parent — ' + parentName;
+    group.appendChild(legend);
+
+    const hint = document.createElement('p');
+    hint.className = 'collection-satellite-hint';
+    hint.textContent = 'Champs copiés de la collection parente. Ils ne sont pas éditables ici.';
+    group.appendChild(hint);
+
+    const fields = this.parentFields();
+    if (!fields.length) {
+      const empty = document.createElement('p');
+      empty.className = 'collection-parent-empty';
+      empty.textContent = 'Aucun champ sur le parent.';
+      group.appendChild(empty);
+      wrap.appendChild(group);
+      return;
+    }
+
+    const grid = document.createElement('div');
+    grid.className = 'listpage-grid collection-parent-grid';
+    fields.forEach((field) => {
+      const card = document.createElement('div');
+      card.className = 'listpage-card is-readonly';
+      const title = document.createElement('strong');
+      title.textContent = field.label || field.name || '';
+      card.appendChild(title);
+      if (field.table) {
+        const badge = document.createElement('span');
+        badge.className = 'listpage-card-badge';
+        badge.textContent = 'Tableau';
+        card.appendChild(badge);
+      }
+      const sub = document.createElement('div');
+      sub.textContent = [field.name, this.fieldTypeLabel(field)].filter(Boolean).join(' · ');
+      card.appendChild(sub);
+      grid.appendChild(card);
+    });
+    group.appendChild(grid);
+    wrap.appendChild(group);
+  }
+
   /* ----------------------------------------
      List
   ----------------------------------------- */
   renderFieldsList() {
+    if (!this.fieldsContainer) return;
     const list = new ListPage({
-      title: 'Champs de la collection',
+      title: this.satelliteParentId ? 'Champs du satellite' : 'Champs de la collection',
       items: this.fields,
-      emptyText: 'Aucun champ ajouté',
+      emptyText: this.satelliteParentId
+        ? 'Aucun champ satellite — ajoutez les colonnes en plus du parent'
+        : 'Aucun champ ajouté',
       mapItemToCard: field => {
-        const typeLabel =
-          Object.values(this.fieldTypesData.types).find(
-            t => t.typeRef === field.typeRef
-          )?.label || field.typeRef;
+        const typeLabel = this.fieldTypeLabel(field);
+        const overrides = field.validationOverrides || field.validation || {};
+        const hasOverrides = overrides && typeof overrides === 'object'
+          && Object.keys(overrides).some((k) => overrides[k] != null && overrides[k] !== '');
 
         return {
-          title: field.label,
+          title: field.label || field.name,
+          badge: field.table ? 'Tableau' : '',
+          cardClass: field.table ? 'is-table-field' : '',
           subtitle: typeLabel,
-          content: JSON.stringify(field.validationOverrides || {}, null, 2),
+          content: hasOverrides ? JSON.stringify(overrides, null, 2) : '',
           actions: [
             {
               label: 'Modifier',
+              className: 'btn btn-outline',
               onClick: () =>
                 this.openFieldBuilder({
                   field,
@@ -233,6 +451,7 @@ export default class CollectionCreatePage extends Page {
             },
             {
               label: 'Supprimer',
+              className: 'btn btn-outline',
               onClick: () => {
                 this.fields = this.fields.filter(f => f !== field);
                 this.renderFieldsList();
@@ -334,6 +553,8 @@ export default class CollectionCreatePage extends Page {
   ----------------------------------------- */
   renderSubmitButton(container) {
     const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary collection-create-submit';
     btn.textContent = this.collectionId
       ? 'Mettre à jour la collection'
       : 'Créer la collection';
@@ -349,6 +570,7 @@ export default class CollectionCreatePage extends Page {
         tags: core.tags
           ? core.tags.split(',').map(t => t.trim())
           : [],
+        satelliteParentId: this.satelliteParentId || '',
         fields: this.fields.map((f, i) => {
     // 🔹 Chercher le type dans fieldTypesData
    

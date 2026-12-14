@@ -1,0 +1,55 @@
+body {
+  margin: 0;
+  width: 280px;
+  font: 13px/1.4 "Segoe UI", sans-serif;
+  color: #1c2430;
+  background: #f7fafb;
+}
+
+header, .actions, dl {
+  padding: 12px 14px;
+}
+
+header {
+  background: #0e7490;
+  color: #fff;
+}
+
+header p {
+  margin: 4px 0 0;
+}
+
+dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 92px 1fr;
+  gap: 4px 8px;
+}
+
+dt {
+  color: #526072;
+}
+
+dd {
+  margin: 0;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+button {
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid #c5d0db;
+  background: #fff;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+
+button.primary {
+  background: #0e7490;
+  border-color: #0e7490;
+  color: #fff;
+}

@@ -1,0 +1,11 @@
+# Dépendances vocales du backend IA (en plus de requirements.txt).
+# pip install -r requirements-speech.txt
+# pip install torch --index-url https://download.pytorch.org/whl/cpu
+# pip install resemblyzer --no-deps
+faster-whisper>=1.1.0
+nvidia-cublas-cu12>=12.4.0
+nvidia-cuda-runtime-cu12>=12.4.0
+webrtcvad-wheels>=2.0.14
+librosa>=0.10.0
+scipy>=1.11.0
+numpy>=1.24.0

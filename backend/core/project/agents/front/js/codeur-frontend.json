@@ -1,0 +1,15 @@
+{
+  "order": 10,
+  "id": "codeur-frontend",
+  "title": "Codeur frontend",
+  "role": "Écrit les fonctions visibles, en JavaScript. Il ne change pas le thème.",
+  "does": [
+    "Écrit les fonctions des pages"
+  ],
+  "doesNot": [
+    "Ne change pas le thème",
+    "N'écrit pas l'API"
+  ],
+  "input": "front/ux/maquette.md",
+  "output": "src/front/"
+}

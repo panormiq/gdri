@@ -11,7 +11,8 @@ function intention(id, name, definition, priority = 'medium') {
 const PRESETS = {
   mail: {
     id: 'mail',
-    label: 'Mail',
+    label: 'Intention mail',
+    collectionName: 'Intention mail',
     description: 'Boîte mail / demandes clients (commercial, SAV, technique…)',
     intentions: [
       intention('commercial', 'commercial', 'Demande commerciale : produits, prix, devis, disponibilité, information commerciale'),
@@ -23,7 +24,8 @@ const PRESETS = {
   },
   'reseaux-sociaux': {
     id: 'reseaux-sociaux',
-    label: 'Réseaux sociaux',
+    label: 'Intention réseaux sociaux',
+    collectionName: 'Intention réseaux sociaux',
     description: 'Commentaires / messages Facebook, Instagram, etc.',
     intentions: [
       intention('commercial', 'commercial', 'Intérêt commercial : prix, devis, produit, commande'),
@@ -36,7 +38,8 @@ const PRESETS = {
   },
   contact: {
     id: 'contact',
-    label: 'Contact / formulaire',
+    label: 'Intention contact',
+    collectionName: 'Intention contact',
     description: 'Formulaire de contact web, prise de rendez-vous, candidatures',
     intentions: [
       intention('devis', 'devis', 'Demande de devis, chiffrage ou proposition tarifaire'),
@@ -59,10 +62,16 @@ const ROUTE_TARGET_TYPES = [
   { id: 'stop', label: 'Arrêter', description: 'Fin du run après le routage' }
 ];
 
+function collectionNameOf(preset) {
+  if (!preset) return '';
+  return String(preset.collectionName || preset.label || '').trim();
+}
+
 function listPresets() {
   return Object.values(PRESETS).map((p) => ({
     id: p.id,
     label: p.label,
+    collectionName: collectionNameOf(p),
     description: p.description,
     intentionCount: p.intentions.length
   }));
@@ -75,6 +84,7 @@ function getPreset(presetId) {
   return {
     id: p.id,
     label: p.label,
+    collectionName: collectionNameOf(p),
     description: p.description,
     intentions: p.intentions.map((it) => ({ ...it }))
   };
@@ -212,6 +222,7 @@ module.exports = {
   ROUTE_TARGET_TYPES,
   listPresets,
   getPreset,
+  collectionNameOf,
   sanitizeAnalyseConfig,
   sanitizeRouteConfig,
   normalizeRouteTarget,

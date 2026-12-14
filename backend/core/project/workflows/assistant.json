@@ -1,0 +1,46 @@
+{
+  "id": "assistant",
+  "title": "Evdakina",
+  "agent": "evdakina",
+  "parameter": "sortie",
+  "steps": [
+    {
+      "id": "message",
+      "kind": "start",
+      "title": "Le message",
+      "manner": "Evdakina reçoit le message. Elle choisit la sortie. Elle ne fait pas le travail."
+    },
+    {
+      "id": "tri",
+      "kind": "choice",
+      "title": "Chat ou programme",
+      "from": "Evdakina",
+      "to": "La sortie",
+      "input": "le message",
+      "output": "chat ou projet",
+      "accept": "Programme",
+      "reject": "Chat",
+      "manner": "Une application, un jeu ou un programme ouvre un projet. Une question hors de ça reste un chat."
+    },
+    {
+      "id": "programme",
+      "kind": "handoff",
+      "title": "Ouvrir le programme",
+      "from": "Evdakina",
+      "to": "Création de programme",
+      "input": "le message",
+      "output": "un projet",
+      "manner": "Le nom du projet vient du message. Un site web part vers le workflow site web."
+    },
+    {
+      "id": "retour",
+      "kind": "handoff",
+      "title": "Retour d'un flux",
+      "from": "Le flux",
+      "to": "Evdakina",
+      "input": "une tâche hors scope",
+      "output": "une nouvelle sortie",
+      "manner": "Un flux qui sort de sa tâche revient à Evdakina. Elle choisit à nouveau."
+    }
+  ]
+}

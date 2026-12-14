@@ -145,7 +145,7 @@ Analyse maintenant le(s) message(s) suivant(s) :</textarea>
                         <div class="form-check" style="margin-bottom: 1rem; padding: 0.75rem 1rem; background: #fff; border-radius: 6px; border: 1px solid #dee2e6;">
                             <input type="checkbox" id="reportSkipIfNoNewMessages" name="reportSkipIfNoNewMessages" class="form-check-input">
                             <label class="form-check-label" for="reportSkipIfNoNewMessages">Ne pas envoyer de rapport s'il n'y a pas eu de nouveau message reçu depuis le dernier envoi</label>
-                            <small class="form-text text-muted" style="display: block; margin-top: 0.35rem; margin-left: 1.5rem;">S'applique aux rapports planifiés (non immédiats) : aucun e-mail de synthèse si la période n'a pas de nouveau message.</small>
+                            <small class="form-text text-muted" style="display: block; margin-top: 0.35rem; margin-left: 1.5rem;">S'applique aux rapports planifiés (non immédiats) : aucun e-mail de synthèse si la période n'a pas de nouveau message. Sur « Toutes les pages », cette option et les cases « même sans message » sont aussi appliquées aux configs déjà enregistrées par page.</small>
                         </div>
                         <!-- Messages urgents -->
                         <div class="form-group">

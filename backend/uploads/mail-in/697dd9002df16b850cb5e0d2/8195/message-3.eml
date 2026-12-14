@@ -1,0 +1,35 @@
+Return-Path: <abaratte@gdr-innovation.fr>
+Received: from director2.derp.mail-out.ovh.net (director2.derp.mail-out.ovh.net [79.137.60.36])
+	by mo538.mail-out.ovh.net (Postfix) with ESMTPS id 4hgfn02rmcz6DKC
+	for <baratte.a@mail.com>; Thu, 10 Sep 2026 14:14:12 +0000 (UTC)
+Received: from director2.derp.mail-out.ovh.net (director2.derp.mail-out.ovh.net. [127.0.0.1])
+        by director2.derp.mail-out.ovh.net (inspect_sender_mail_agent) with SMTP
+        for <baratte.a@mail.com>; Thu, 10 Sep 2026 14:14:12 +0000 (UTC)
+Received: from pro1.mail.ovh.net (unknown [10.110.37.167])
+	by director2.derp.mail-out.ovh.net (Postfix) with ESMTPS id 4hgfn01Jxyz1xqW
+	for <baratte.a@mail.com>; Thu, 10 Sep 2026 14:14:12 +0000 (UTC)
+Received: from [127.0.0.1] (91.172.223.121) by DAG12EX1.emp.local
+ (172.16.2.121) with Microsoft SMTP Server (version=TLS1_2,
+ cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384) id 15.2.2562.46; Thu, 10 Sep
+ 2026 16:14:11 +0200
+From: <abaratte@gdr-innovation.fr>
+To: <baratte.a@mail.com>
+Subject: Sans objet
+Message-ID: <3f9eef05-70dd-fdfe-45ec-a52c91198659@gdr-innovation.fr>
+Content-Transfer-Encoding: 7bit
+Date: Thu, 10 Sep 2026 14:11:48 +0000
+Content-Type: text/plain; charset="utf-8"
+X-Originating-IP: [91.172.223.121]
+X-ClientProxiedBy: CAS10.emp.local (172.16.1.10) To DAG12EX1.emp.local
+ (172.16.2.121)
+DKIM-Signature: v=1; a=rsa-sha256; d=gdr-innovation.fr;
+ s=ovhemp1075805-selector1; c=relaxed/relaxed; t=1789049652;
+ h=from:to:subject:date; bh=YxPISqt9o77hO/GVnVzmiAU3eIYxgTm7rIZAVMViMWs=;
+ b=pClGNUvYI7nzjpf3JVBujtNRVyBmZx71dv1ZWh1Q1kdQ0rwD7ErCESWImSZVCTwNJIyz5cwW0iLlS33CxO4cnrH6kcankz7LzNRDG6GkaOcCBK82BaYgWBKLs9tpEumYCHyI0NCUJHi4zgdvlCRQfQuKD4VyXDF6wvHDHMuOt0DcPxdd0B8BXJBjy/NNwj/RHn0ZFEYQUcYKD6Odu+nOFmE+N6kb5ZW2iSkOwM0gxi0ef5NjuL0mIzv7r4IKpcRbNu47pGlEox56YT7XtipI9cKThgoJy3rRyA9mUkHZIa4TsT6n3pFh24Z9iqTEO9/69kiHSOZ3M4xxAszIEnHQfA==
+x-ovh-tracer-id: 13489406787358268911
+X-VR-SPAMSTATE: OK
+X-VR-SPAMSCORE: 0
+X-VR-SPAMCAUSE: dmFkZTE2VtaeSFJDa0OVvv6kCaZ7jrpf03s5MT9jj65HTd+hKQow+5S7esLJiav72gtFJmFSn+WMpXUl4jg8i8ReFjqzjGDbLg1oG3HuQulAL8LamsmuXIFh33PyDi1zLZRXvxHV0TXY+3IMifSA+xKvhykCsdXG+ajSHEa094BptyzMvQKwxyb+4Qkg11UThuVEe/YQ4+C9zirGtNbTVow4QFjWHhpzSsQAySeI6e6ueu5vZDEZjLIIpjab9tott6f7ztyIJOW5kIGe5HtoyTChEnqeCFntx7+RBRVeRNABWeOhgoi5bZ6jV09fbB7LAKwCHOu/rZ+ey/f/ONUeRkLsoBW6dTk7M6A+5j1QVCorSAmtB3f8QtPuYg4dD5GhHNsduUAWOKpIrPyd5sYyTeByiB3Ag4s1C1sMd6VK0ypzC1m0nw/gNPYKq9+HIKDtQygDDpa39P1XSK8sRDIx0vaArd3IkM35XDzSERwDRpy3AnGfpBU5X6MNKqW0tZ1c/TSBLjWnNtECOwrQfRqoW56+HeMkknKi9ycEfyl2TolOIwrOF92c9xPGMm8QNOTwXrXE9M3LRlBCAaeHbK1pU+3bIXKeSbzKxlYDYLbwmds8Ymx+h7iMcsY0YNiNpkeFsyB59RalsipRf4ETuclvwtLHB6wB5Cu3qRxrNf6PJ37N+mQqIw
+MIME-Version: 1.0
+
+vous avez recu un nouveau message 0

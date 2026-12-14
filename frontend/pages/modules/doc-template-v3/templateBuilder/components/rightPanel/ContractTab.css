@@ -1,0 +1,15 @@
+.contract-tab{padding:0 4px 12px;color:#0f172a;font-size:.88rem;line-height:1.45;}
+.contract-tab h3{margin:0 0 8px;font-size:1rem;}
+.contract-tab h4{margin:14px 0 6px;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em;color:#64748b;}
+.contract-tab ul{margin:0;padding-left:1.1rem;}
+.contract-tab li{margin:0 0 4px;}
+.contract-tab-kicker{margin:0 0 8px;font-weight:700;}
+.contract-tab-purpose{margin:0 0 10px;}
+.contract-tab-muted{margin:0 0 8px;color:#64748b;font-size:.82rem;}
+.contract-tab-slots{display:flex;flex-direction:column;gap:6px;}
+.contract-tab-slot{
+  appearance:none;display:block;width:100%;text-align:left;padding:8px 10px;
+  border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#0f172a;
+  font:600 .8rem Inter,system-ui,sans-serif;cursor:grab;
+}
+.contract-tab-slot:hover{border-color:#7c3aed;background:#f5f3ff;}

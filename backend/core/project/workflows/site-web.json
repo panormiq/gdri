@@ -1,0 +1,48 @@
+{
+  "id": "site-web",
+  "title": "Site web",
+  "agent": "chef-de-projet",
+  "parameter": "type",
+  "steps": [
+    {
+      "id": "demande",
+      "kind": "start",
+      "title": "La demande",
+      "manner": "Elle arrive au chef. Il ouvre le travail."
+    },
+    {
+      "id": "ouvrir",
+      "kind": "handoff",
+      "title": "Ouvrir le cahier",
+      "from": "Chef de projet",
+      "to": "Rédacteur du cahier",
+      "input": "la demande",
+      "output": "docs/cahier.md",
+      "manner": "Le chef pose le but. Le rédacteur écrit. Le chef ne rédige pas."
+    },
+    {
+      "id": "retour",
+      "kind": "choice",
+      "title": "Cahier rendu",
+      "from": "Rédacteur du cahier",
+      "to": "Chef de projet",
+      "input": "docs/cahier.md",
+      "output": "décision",
+      "accept": "Accepter",
+      "reject": "Renvoyer",
+      "manner": "Le cahier revient au chef. Il accepte ou il renvoie. Il ne réécrit pas."
+    },
+    {
+      "id": "porte",
+      "kind": "gate",
+      "title": "Porte de l'architecte",
+      "to": "Architecte",
+      "output": "architecture/architecture.md",
+      "manner": "L'architecte commence quand les deux entrées sont là.",
+      "needs": [
+        { "id": "cahier", "label": "Cahier accepté", "value": "docs/cahier.md" },
+        { "id": "commande", "label": "Commande", "value": "le travail confié" }
+      ]
+    }
+  ]
+}

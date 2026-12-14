@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 
 <#
 .SYNOPSIS
@@ -8,7 +8,7 @@
     Ce script démarre le serveur BackendIA avec des vérifications préliminaires
     et une configuration flexible.
 
-.PARAMETER Host
+.PARAMETER ListenHost
     Adresse d'écoute du serveur (défaut: 0.0.0.0)
 
 .PARAMETER Port
@@ -41,7 +41,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Host = "0.0.0.0",
+    [string]$ListenHost = "0.0.0.0",
     [int]$Port = 8000,
     [switch]$Reload,
     [int]$Workers = 1,
@@ -192,7 +192,7 @@ function Test-Ollama {
 function Start-BackendIAServer {
     param(
         [string]$PythonCmd,
-        [string]$Host,
+        [string]$ListenHost,
         [int]$Port,
         [bool]$Reload,
         [int]$Workers
@@ -202,7 +202,7 @@ function Start-BackendIAServer {
     $args = @(
         "-m", "uvicorn",
         "main:app",
-        "--host", $Host,
+        "--host", $ListenHost,
         "--port", $Port.ToString()
     )
     
@@ -215,7 +215,7 @@ function Start-BackendIAServer {
     }
     
     Write-ColoredMessage "🚀 Démarrage du serveur BackendIA..." -Type Info
-    Write-ColoredMessage "   📡 Host: $Host" -Type Info
+    Write-ColoredMessage "   Host: $ListenHost" -Type Info
     Write-ColoredMessage "   🔌 Port: $Port" -Type Info
     Write-ColoredMessage "   🔄 Reload: $Reload" -Type Info
     Write-ColoredMessage "   👥 Workers: $Workers" -Type Info
@@ -225,12 +225,13 @@ function Start-BackendIAServer {
     Write-Host ""
     Write-ColoredMessage "✅ 🚀 Serveur BackendIA en cours de démarrage..." -Type Success
     Write-Host ""
-    Write-ColoredMessage "ℹ️  📖 Documentation: http://${Host}:${Port}/docs" -Type Info
-    Write-ColoredMessage "ℹ️  🏥 Health check: http://${Host}:${Port}/health" -Type Info
+    Write-ColoredMessage "Documentation: http://${ListenHost}:${Port}/docs" -Type Info
+    Write-ColoredMessage "Health check: http://${ListenHost}:${Port}/health" -Type Info
     Write-Host ""
-    Write-ColoredMessage "ℹ️  Appuyez sur Ctrl+C pour arrêter" -Type Info
+    Write-ColoredMessage "Appuyez sur Ctrl+C pour arrêter" -Type Info
     Write-Host ""
     
+    $env:PYTHONIOENCODING = "utf-8"
     try {
         & $PythonCmd @args
     }
@@ -248,8 +249,9 @@ try {
         $Workers = 1
     }
     
+    Set-Location -LiteralPath $PSScriptRoot
     Write-Host ""
-    Write-ColoredMessage "🌟 BACKENDIA - DÉMARRAGE DU SERVEUR" -Type Title
+    Write-ColoredMessage "BACKENDIA - DEMARRAGE DU SERVEUR" -Type Title
     Write-ColoredMessage "==================================" -Type Title
     Write-Host ""
     
@@ -287,7 +289,7 @@ try {
     Write-Host ""
     
     # Démarrer le serveur
-    Start-BackendIAServer -PythonCmd $pythonCmd -Host $Host -Port $Port -Reload $Reload -Workers $Workers
+    Start-BackendIAServer -PythonCmd $pythonCmd -ListenHost $ListenHost -Port $Port -Reload $Reload -Workers $Workers
 }
 catch {
     Write-ColoredMessage "❌ Erreur fatale: $_" -Type Error

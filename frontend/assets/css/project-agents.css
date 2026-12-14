@@ -1,0 +1,257 @@
+.project-mode-bar {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 8px 10px 0;
+  background: #0b141a;
+  border-bottom: 1px solid #1f2937;
+}
+
+.project-mode-bar button {
+  border: 1px solid #1f2937;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: #111827;
+  color: #e2e8f0;
+  padding: 8px 14px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.project-mode-bar button.is-selected {
+  border-color: #0e9cef;
+  background: #020617;
+}
+
+.project-agents {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr) 320px;
+  overflow: hidden;
+  background: #020617;
+}
+
+.project-agent-menu {
+  grid-template-columns: 280px minmax(0, 1fr);
+}
+
+.project-agents-list,
+.project-agents-sheet,
+.project-agents-flow {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.project-agents-list,
+.project-agents-flow {
+  background: #0f172a;
+}
+
+.project-agents-list {
+  border-right: 1px solid #1f2937;
+}
+
+.project-agent-group {
+  margin: 0 0 12px;
+}
+
+.project-agent-group h3 {
+  margin: 10px 0 6px;
+}
+
+.project-agents-flow {
+  border-left: 1px solid #1f2937;
+}
+
+.project-agents h2,
+.project-agents h3 {
+  margin: 0 0 10px;
+  font-size: 0.78rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+.project-agents-sheet h2 {
+  margin: 0 0 8px;
+  font-size: 1.2rem;
+  letter-spacing: 0;
+  text-transform: none;
+  color: #e2e8f0;
+}
+
+.project-agent-row,
+.project-agent-chain button,
+.project-agent-open button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid #1f2937;
+  border-radius: 10px;
+  background: #111827;
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.project-agent-row.is-selected,
+.project-agent-chain button.is-selected,
+.project-agent-open button.is-selected {
+  border-color: #0e9cef;
+  background: #082f49;
+}
+
+.project-agent-row strong,
+.project-agent-chain strong {
+  font-size: 0.95rem;
+}
+
+.project-agent-row span,
+.project-agent-kicker {
+  color: #67e8f9;
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.project-agent-row em,
+.project-agent-chain span,
+.project-agent-chain em {
+  color: #94a3b8;
+  font-style: normal;
+  font-size: 0.78rem;
+}
+
+.project-agent-role {
+  margin: 0 0 16px;
+  color: #cbd5e1;
+}
+
+.project-agents-sheet section {
+  margin: 0 0 14px;
+}
+
+.project-agents-sheet ul {
+  margin: 0;
+  padding-left: 18px;
+  color: #e2e8f0;
+}
+
+.project-agents-sheet li.is-muted,
+.project-agent-empty {
+  color: #94a3b8;
+}
+
+.project-agent-contracts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.project-agent-contracts p {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #1f2937;
+  border-radius: 10px;
+  background: #0f172a;
+}
+
+.project-agent-contracts span {
+  display: block;
+  margin-bottom: 4px;
+  color: #93c5fd;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.project-agent-contracts strong {
+  font-weight: 500;
+  word-break: break-word;
+}
+
+.project-agent-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.project-agent-spec label {
+  color: #93c5fd;
+  font-size: 0.85rem;
+}
+
+.project-agent-spec textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: #111827;
+  border: 1px solid #1f2937;
+  color: #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  resize: vertical;
+}
+
+.project-agent-spec button {
+  align-self: flex-start;
+  background: #0e9cef;
+  border: 1px solid #0e9cef;
+  color: #fff;
+  border-radius: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+}
+
+.project-agent-spec button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.project-spec-reply {
+  margin: 0;
+  color: #86efac;
+}
+
+.project-agent-chain {
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0 0 0 14px;
+  border-left: 2px solid #1f2937;
+}
+
+.project-agent-chain li {
+  margin: 0 0 8px;
+}
+
+.project-agent-open {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (max-width: 960px) {
+  .project-agents {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(160px, 28%) minmax(220px, 1fr) minmax(160px, 28%);
+  }
+
+  .project-agent-menu {
+    grid-template-rows: minmax(160px, 34%) minmax(220px, 1fr);
+  }
+
+  .project-agents-list,
+  .project-agents-flow {
+    border: 0;
+    border-bottom: 1px solid #1f2937;
+  }
+}

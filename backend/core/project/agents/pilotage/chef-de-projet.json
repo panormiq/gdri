@@ -1,0 +1,16 @@
+{
+  "order": 1,
+  "id": "chef-de-projet",
+  "title": "Chef de projet",
+  "role": "Orchestre. Il ouvre le travail et le confie. Il n'écrit pas le cahier et il n'écrit pas le code.",
+  "does": [
+    "Nomme l'agent qui fait la suite",
+    "Dit le fichier lu et le fichier déposé"
+  ],
+  "doesNot": [
+    "N'écrit pas le cahier",
+    "N'écrit pas le code"
+  ],
+  "input": "la demande",
+  "output": "le travail confié"
+}

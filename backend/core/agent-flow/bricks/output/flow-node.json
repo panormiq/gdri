@@ -1,0 +1,171 @@
+{
+  "id": "output",
+  "name": "Sortie",
+  "version": "2.9.0",
+  "family": "output",
+  "category": "output",
+  "kind": "action",
+  "visibility": "orchestrator-only",
+  "description": "Émettre une sortie : flux nommé (données choisies dans le run), collection client, ou connecteur sortant (mail, Facebook, HTTP).",
+  "roleContract": {
+    "version": "1.2.0",
+    "purpose": "Émettre : flux nommé, collection, ou connecteur sortant.",
+    "does": [
+      "Envoie via mail, Facebook, HTTP, ou écrit une collection, ou publie un flux nommé.",
+      "Consomme les champs déjà préparés (to, body, mapping) ; un template habille le corps.",
+      "Si le destinataire préparé est un tableau, envoie une fois par adresse (couples), sans brique Boucle."
+    ],
+    "doesNot": [
+      "N’invente pas le métier : le mapper (Action) prépare les champs.",
+      "N’exécute pas le prompt IA.",
+      "Ne choisit pas l’UI (Visualisation)."
+    ],
+    "constraints": [
+      "Seule famille autorisée à émettre hors du graphe (réseau / secrets).",
+      "Contrat d’entrée selon la fonction du provider (output-contracts). Lecture = bloc Entrées."
+    ]
+  },
+  "inputContract": {
+    "version": "1.1.0",
+    "fields": [
+      { "key": "to", "label": "Destinataire", "required": true, "type": "text", "providers": ["mail"] },
+      { "key": "subject", "label": "Sujet", "required": false, "type": "text", "providers": ["mail"] },
+      { "key": "body", "label": "Corps", "required": true, "type": "textarea", "providers": ["mail"] },
+      { "key": "attachments", "label": "Pièces jointes", "required": false, "type": "file", "providers": ["mail"] },
+      { "key": "message", "label": "Message", "required": true, "type": "textarea", "providers": ["facebook"] }
+    ]
+  },
+  "canvas": {
+    "iconEmoji": "📤",
+    "color": "#dc2626",
+    "borderRadius": 12,
+    "width": 220,
+    "inputs": [
+      { "id": "main", "label": "Entrée", "type": "main", "maxConnections": 0 }
+    ],
+    "outputs": [
+      { "id": "main", "label": "Suite", "type": "main", "maxConnections": 0 }
+    ]
+  },
+  "operations": {
+    "output.emit": {
+      "label": "Émettre",
+      "configSchema": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Type",
+            "default": ""
+          },
+          "connectorId": {
+            "type": "string",
+            "title": "Connecteur",
+            "description": "Type issu du catalogue Connecteurs (sortant).",
+            "default": ""
+          },
+          "instanceId": {
+            "type": "string",
+            "title": "Compte",
+            "description": "Instance / compte de ce connecteur.",
+            "default": ""
+          },
+          "templateId": {
+            "type": "string",
+            "title": "Template",
+            "description": "Document HTML / Word lié. Étoffe le mapping et habille le corps envoyé.",
+            "default": ""
+          },
+          "accountRef": { "type": "string", "title": "Compte mail", "default": "" },
+          "to": { "type": "string", "title": "Destinataire", "default": "" },
+          "subject": { "type": "string", "title": "Sujet", "default": "{{subject}}" },
+          "body": { "type": "string", "title": "Corps", "default": "{{body}}" },
+          "usePreviousRoute": {
+            "type": "boolean",
+            "title": "Utiliser le routage précédent",
+            "default": true
+          },
+          "attachPrevious": {
+            "type": "boolean",
+            "title": "Joindre fichier précédent",
+            "default": false
+          },
+          "pageId": { "type": "string", "title": "Page Facebook", "default": "" },
+          "message": { "type": "string", "title": "Message Facebook", "default": "{{body}}" },
+          "action": {
+            "type": "string",
+            "title": "Action Facebook",
+            "enum": ["reply", "publish"],
+            "default": "reply"
+          },
+          "emitUrl": { "type": "string", "title": "URL webhook", "default": "" },
+          "emitMethod": {
+            "type": "string",
+            "title": "Méthode",
+            "enum": ["POST", "PUT"],
+            "default": "POST"
+          },
+          "path": { "type": "string", "title": "Chemin fichier sortie", "default": "" },
+          "collectionId": { "type": "string", "title": "Collection", "default": "" },
+          "collectionNamespace": { "type": "string", "title": "Collection (slug)", "default": "" },
+          "modelName": { "type": "string", "title": "Nom de la collection", "default": "" },
+          "modelFields": {
+            "type": "array",
+            "title": "Champs de la collection",
+            "items": { "type": "object" },
+            "default": []
+          },
+          "writeMode": {
+            "type": "string",
+            "title": "Écriture",
+            "enum": ["insert", "update", "upsert", "delete"],
+            "enumLabels": {
+              "insert": "Créer une ligne",
+              "update": "Mettre à jour",
+              "upsert": "Créer ou mettre à jour",
+              "delete": "Supprimer"
+            },
+            "default": "insert"
+          },
+          "matchField": {
+            "type": "string",
+            "title": "Clé de ligne",
+            "description": "id, sourceRef (même événement), ou un champ métier (ex. name).",
+            "default": ""
+          },
+          "matchValue": {
+            "type": "string",
+            "title": "Valeur de clé",
+            "description": "Valeur ou {{slug.champ}}. Vide = id / champ mappé / événement courant.",
+            "default": ""
+          },
+          "exportName": {
+            "type": "string",
+            "title": "Nom de la sortie flux",
+            "description": "Nom sous lequel publier les champs cochés (ex. chrome).",
+            "default": "chrome"
+          },
+          "exportFields": {
+            "type": "array",
+            "title": "Données du flux",
+            "description": "Champs namespacés déjà présents dans le run à publier sous ce nom.",
+            "items": { "type": "string" },
+            "default": []
+          },
+          "copyFrom": {
+            "type": "string",
+            "title": "Copier un objet du flux",
+            "description": "Objet amont recopié champ pour champ. Réécris ensuite seulement le destinataire.",
+            "default": ""
+          }
+        }
+      },
+      "outputMessage": {
+        "type": "output-result",
+        "fields": ["success", "provider", "exportName", "html", "css", "collectionId", "elementId", "writeMode", "found", "deleted"]
+      }
+    }
+  },
+  "permissions": ["network", "secrets"],
+  "serviceRef": "backend/core/agent-flow/families"
+}

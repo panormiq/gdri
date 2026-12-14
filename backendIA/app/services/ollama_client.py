@@ -1,7 +1,8 @@
+import asyncio
 import json
 import requests
 import time
-from typing import Dict, Any, Iterator
+from typing import Any, AsyncIterator, Dict
 from app.models.schemas import PromptRequest, PromptResponse
 from app.core.config import settings
 from datetime import datetime
@@ -26,8 +27,8 @@ class OllamaClient:
             response = requests.post(
                 f"{self.base_url}/api/generate",
                 json=payload,
-                stream=True,  # Permet de lire les données au fur et à mesure
-                timeout=300  # Timeout de 5 minutes (augmenté pour analyses longues)
+                stream=True,
+                timeout=(15, None),
             )
             response.raise_for_status()
             
@@ -41,9 +42,7 @@ class OllamaClient:
                         data = line.decode('utf-8')
                         if data.strip():
                             chunk = json.loads(data)
-                            if 'response' in chunk:
-                                full_response += chunk['response']
-                            # Si done=True, on a fini (pour streaming et non-streaming)
+                            full_response += self._chunk_text(chunk)
                             if chunk.get('done', False):
                                 break
                     except json.JSONDecodeError:
@@ -65,11 +64,27 @@ class OllamaClient:
         except Exception as e:
             raise Exception(f"Erreur lors du traitement de la réponse: {str(e)}")
 
+    @staticmethod
+    def _chunk_text(chunk: Dict[str, Any]) -> str:
+        if not isinstance(chunk, dict):
+            return ""
+        piece = chunk.get("response")
+        if piece:
+            return str(piece)
+        message = chunk.get("message")
+        if isinstance(message, dict) and message.get("content"):
+            return str(message.get("content") or "")
+        thinking = chunk.get("thinking")
+        if thinking:
+            return str(thinking)
+        return ""
+
     def _build_ollama_payload(self, prompt_request: PromptRequest, stream: bool) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "model": prompt_request.model or self.model,
             "prompt": prompt_request.prompt,
             "stream": stream,
+            "think": True if prompt_request.think is None else bool(prompt_request.think),
         }
         if prompt_request.temperature is not None:
             payload["options"] = payload.get("options", {})
@@ -91,37 +106,64 @@ class OllamaClient:
             payload["options"]["stop"] = prompt_request.stop
         return payload
 
-    def iter_generate_sse(self, prompt_request: PromptRequest) -> Iterator[str]:
+    async def iter_generate_sse(self, prompt_request: PromptRequest) -> AsyncIterator[str]:
         """
-        Stream Ollama NDJSON vers des événements SSE : token par token puis done.
-        Chaque yield est un bloc SSE complet (ligne data + double saut de ligne).
+        Un événement SSE par token, envoyé dès qu'Ollama l'a produit.
         """
         payload = self._build_ollama_payload(prompt_request, stream=True)
-        try:
-            response = requests.post(
+        yield f"data: {json.dumps({'status': 'modele'}, ensure_ascii=False)}\n\n"
+
+        def open_stream():
+            return requests.post(
                 f"{self.base_url.rstrip('/')}/api/generate",
                 json=payload,
                 stream=True,
-                timeout=300,
+                timeout=(15, 90),
             )
+
+        def next_line(iterator):
+            try:
+                return next(iterator)
+            except StopIteration:
+                return None
+
+        try:
+            response = await asyncio.to_thread(open_stream)
             response.raise_for_status()
+            lines = response.iter_lines(decode_unicode=True)
             full_response = ""
-            for line in response.iter_lines(decode_unicode=True):
+            while True:
+                line = await asyncio.to_thread(next_line, lines)
+                if line is None:
+                    break
                 if not line:
                     continue
                 try:
                     chunk = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                piece = chunk.get("response") or ""
+                err = chunk.get("error")
+                if err:
+                    yield f"data: {json.dumps({'error': str(err)}, ensure_ascii=False)}\n\n"
+                    return
+                message = chunk.get("message") if isinstance(chunk.get("message"), dict) else None
+                thinking = chunk.get("thinking")
+                if not thinking and message:
+                    thinking = message.get("thinking")
+                if thinking:
+                    yield f"data: {json.dumps({'thinking': str(thinking)}, ensure_ascii=False)}\n\n"
+                piece = chunk.get("response") or (message.get("content") if message else "")
                 if piece:
-                    full_response += piece
-                    yield f"data: {json.dumps({'token': piece}, ensure_ascii=False)}\n\n"
+                    full_response += str(piece)
+                    yield f"data: {json.dumps({'token': str(piece)}, ensure_ascii=False)}\n\n"
                 if chunk.get("done", False):
                     break
             yield (
                 f"data: {json.dumps({'done': True, 'full': full_response, 'model': prompt_request.model or self.model}, ensure_ascii=False)}\n\n"
             )
+        except requests.exceptions.Timeout:
+            msg = "Ollama n'a rien envoyé pendant 90 s. Chargement bloqué ou modèle injoignable."
+            yield f"data: {json.dumps({'error': msg}, ensure_ascii=False)}\n\n"
         except requests.exceptions.RequestException as e:
             yield f"data: {json.dumps({'error': f'Ollama: {str(e)}'}, ensure_ascii=False)}\n\n"
         except Exception as e:

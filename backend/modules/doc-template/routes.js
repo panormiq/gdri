@@ -96,6 +96,7 @@ router.get('/collections/core', authenticateJWT, (req, res) => {
 router.get('/collections/fieldTypes', authenticateJWT, collectionController.getFieldTypes);
 
 router.get('/collections', authenticateJWT, useCurrentEntrepriseDb, collectionController.getAll);
+router.post('/collections/migrate-from-v1', authenticateJWT, useCurrentEntrepriseDb, collectionController.migrateFromV1);
 router.get('/collections/:id', authenticateJWT, useCurrentEntrepriseDb, checkEntrepriseAccess, collectionController.getById);
 router.post('/collections', authenticateJWT, useCurrentEntrepriseDb, collectionController.create);
 router.put('/collections/:id', authenticateJWT, useCurrentEntrepriseDb, checkEntrepriseAccess, collectionController.update);
@@ -116,6 +117,10 @@ router.get('/collections/:id/images/:imageId', authenticateJWT, useCurrentEntrep
 // ========================================
 
 router.get('/templates', authenticateJWT, useCurrentEntrepriseDb, templateController.getAll);
+router.post('/templates/ensure-viz', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureViz);
+router.post('/templates/ensure-agents', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureAgents);
+router.post('/templates/ensure-prospect', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureProspect);
+router.post('/templates/ensure-relation', authenticateJWT, useCurrentEntrepriseDb, templateController.ensureRelation);
 router.get('/templates/:id', authenticateJWT, useCurrentEntrepriseDb, checkEntrepriseAccess, templateController.getById);
 router.post('/templates', authenticateJWT, useCurrentEntrepriseDb, templateController.create);
 router.put('/templates/:id', authenticateJWT, useCurrentEntrepriseDb, checkEntrepriseAccess, templateController.update);

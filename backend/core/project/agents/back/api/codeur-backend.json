@@ -1,0 +1,15 @@
+{
+  "order": 12,
+  "id": "codeur-backend",
+  "title": "Codeur backend",
+  "role": "Écrit l'API et l'accès aux données. Il ne dessine pas l'écran.",
+  "does": [
+    "Écrit les routes et l'accès aux données"
+  ],
+  "doesNot": [
+    "Ne dessine pas l'écran",
+    "Ne met pas en ligne"
+  ],
+  "input": "back/donnees.md",
+  "output": "src/back/"
+}

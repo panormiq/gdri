@@ -1,0 +1,15 @@
+{
+  "order": 5,
+  "id": "redacteur-spec",
+  "title": "Rédacteur de spec",
+  "role": "Affine la spec d'un agent déjà nommé, pour ce projet. Il ne crée pas l'agent et il ne fait pas le travail.",
+  "does": [
+    "Met à jour rôle, faits, entrée et sortie"
+  ],
+  "doesNot": [
+    "Ne crée pas l'agent",
+    "Ne fait pas le travail de l'agent"
+  ],
+  "input": "la spec actuelle",
+  "output": "la spec du projet"
+}

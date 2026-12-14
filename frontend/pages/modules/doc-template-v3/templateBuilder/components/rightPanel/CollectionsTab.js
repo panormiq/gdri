@@ -1,3 +1,5 @@
+import { fieldTypeHint, fieldTypeLabel, fieldTypeOfField } from '../../../template/htmlFieldTypes.js?v=1';
+
 // src/modules/editor/templateBuilder/components/rightPanel/CollectionsTab.js
 
 // Charger le CSS
@@ -7,7 +9,7 @@
     link.id = 'collections-tab-styles';
     link.rel = 'stylesheet';
     const baseUrl = window.BASE_URL || '/';
-    link.href = baseUrl + 'pages/modules/doc-template-v3/templateBuilder/components/rightPanel/CollectionsTab.css';
+    link.href = baseUrl + 'pages/modules/doc-template-v3/templateBuilder/components/rightPanel/CollectionsTab.css?v=meta-2';
     document.head.appendChild(link);
   }
 })();
@@ -25,15 +27,34 @@ function slugify(text) {
     .replace(/-+$/, '');
 }
 
+function fieldNameOf(field) {
+  return String((field && (field.name || field.key || field.id)) || '').trim();
+}
+
+function collId(value) {
+  if (value == null) return '';
+  if (typeof value === 'object') {
+    if (value.$oid) return String(value.$oid);
+    if (value._id) return collId(value._id);
+    if (value.id) return collId(value.id);
+    if (value.collectionId) return collId(value.collectionId);
+    return '';
+  }
+  return String(value).trim();
+}
+
 export default class CollectionsTab {
-  constructor({ template, onFieldDrop, onTemplateChange }) {
+  constructor({ template, onFieldDrop, onTemplateChange, skipVirtual, onAttachedChange }) {
     this.template = template;
     this.onFieldDrop = onFieldDrop;
     this.onTemplateChange = onTemplateChange;
+    this.onAttachedChange = onAttachedChange;
+    this.skipVirtual = !!skipVirtual;
     this.allCollections = []; // Toutes les collections disponibles
     this.attachedCollections = []; // Collections attachées avec leurs données complètes
     this.expandedCollections = new Set(); // IDs des collections déroulées
     this.fieldTypesData = null;
+    this.loaded = false;
   }
 
   async render(container) {
@@ -53,8 +74,10 @@ export default class CollectionsTab {
     addBtn.onclick = () => this.openAddCollectionModal();
     this.container.appendChild(addBtn);
 
-    // Charger les données nécessaires
-    await this.loadData();
+    if (!this.loaded) {
+      await this.loadData();
+      this.loaded = true;
+    }
 
     // Liste des collections attachées
     this.collectionsList = document.createElement('div');
@@ -100,8 +123,15 @@ export default class CollectionsTab {
       return;
     }
 
-    // Gérer defaultCollection (virtuelle ou référence)
-    if (this.template.defaultCollection) {
+    if (this.skipVirtual) {
+      const def = this.template.defaultCollection;
+      if (def && def.collectionId) {
+        const collection = await this.loadCollectionData(def.collectionId);
+        if (collection) {
+          this.attachedCollections.push({ ...def, collection, isDefault: true });
+        }
+      }
+    } else if (this.template.defaultCollection) {
       // Si c'est une collection virtuelle (avec fields directement)
       if (this.template.defaultCollection.fields) {
         const virtualCollection = {
@@ -153,9 +183,7 @@ export default class CollectionsTab {
           isDefault: true
         });
       }
-    } 
-    // Si pas de defaultCollection, en créer une virtuelle
-    else {
+    } else if (!this.skipVirtual) {
       const virtualCollection = {
         _id: 'virtual_new',
         name: this.template.name || 'Nouveau Template',
@@ -189,28 +217,52 @@ export default class CollectionsTab {
         }
       }
     }
+    this.notifyAttached();
+  }
+
+  notifyAttached() {
+    const key = (this.attachedCollections || []).map((row) => {
+      const col = row && row.collection;
+      const n = col && Array.isArray(col.fields) ? col.fields.length : 0;
+      return collId(col) + ':' + n;
+    }).join('|');
+    if (key === this._attachedKey) return;
+    this._attachedKey = key;
+    if (this.onAttachedChange) this.onAttachedChange(this.attachedCollections);
   }
 
   async loadCollectionData(collectionId) {
+    const wanted = collId(collectionId);
+    if (!wanted) return null;
     try {
       const { collectionApi } = await import('../../../shared/api/CollectionApi.js');
-      const response = await collectionApi.getById(collectionId);
-      return response.success ? response.data : null;
+      const response = await collectionApi.getById(wanted);
+      if (response.success && response.data) return response.data;
     } catch (error) {
       console.error('❌ Erreur chargement collection:', error);
-      return null;
     }
+    return this.allCollections.find((c) => collId(c) === wanted) || null;
   }
 
   async renderAttachedCollections() {
     if (!this.collectionsList) return;
+
+    if (this.skipVirtual) {
+      if (!this.openedOnce) this.openedOnce = new Set();
+      this.attachedCollections.forEach((row) => {
+        const id = collId(row.collection);
+        if (!id || this.openedOnce.has(id)) return;
+        this.expandedCollections.add(id);
+        this.openedOnce.add(id);
+      });
+    }
 
     this.collectionsList.innerHTML = '';
 
     if (this.attachedCollections.length === 0) {
       const emptyMsg = document.createElement('p');
       emptyMsg.className = 'empty-message';
-      emptyMsg.textContent = 'Aucune collection attachée. Cliquez sur "Ajouter une collection" pour commencer.';
+      emptyMsg.textContent = 'Aucune collection attachée. Ajoutez-en une existante : les types de champs viennent de son schéma, pas de l’attache.';
       this.collectionsList.appendChild(emptyMsg);
       return;
     }
@@ -224,12 +276,13 @@ export default class CollectionsTab {
 
   createCollectionElement(collData) {
     const { collection, alias, isDefault } = collData;
-    const isExpanded = this.expandedCollections.has(collection._id);
+    const id = collId(collection);
+    const isExpanded = this.expandedCollections.has(id);
 
     // Container principal
     const container = document.createElement('div');
     container.className = 'attached-collection';
-    container.dataset.collectionId = collection._id;
+    container.dataset.collectionId = id;
 
     // Header (titre cliquable)
     const header = document.createElement('div');
@@ -265,12 +318,12 @@ export default class CollectionsTab {
       deleteBtn.textContent = '×';
       deleteBtn.onclick = (e) => {
         e.stopPropagation();
-        this.removeCollection(collection._id);
+        this.removeCollection(id);
       };
       header.appendChild(deleteBtn);
     }
 
-    header.onclick = () => this.toggleCollection(collection._id);
+    header.onclick = () => this.toggleCollection(id);
     container.appendChild(header);
 
     // Contenu déroulable (variables)
@@ -279,16 +332,19 @@ export default class CollectionsTab {
     content.style.display = isExpanded ? 'block' : 'none';
 
     if (isExpanded) {
+      const a = alias || 'collection';
+      content.appendChild(this.createFieldElement({ name: 'name', label: 'Nom de la collection', type: 'text' }, a));
+      content.appendChild(this.createFieldElement({ name: 'items', label: 'Liste des éléments', type: 'array' }, a));
       const fields = collection.fields || [];
-      
       if (fields.length === 0) {
         const emptyMsg = document.createElement('p');
         emptyMsg.className = 'empty-fields-message';
-        emptyMsg.textContent = 'Aucun champ dans cette collection';
+        emptyMsg.textContent = 'Aucun champ. + Champ : le type (texte, date, image…) se choisit à ce moment.';
         content.appendChild(emptyMsg);
       } else {
         fields.forEach(field => {
-          const fieldEl = this.createFieldElement(field, alias || 'collection');
+          if (fieldNameOf(field) === 'name' || fieldNameOf(field) === 'items') return;
+          const fieldEl = this.createFieldElement(field, a);
           content.appendChild(fieldEl);
         });
       }
@@ -299,20 +355,24 @@ export default class CollectionsTab {
   }
 
   toggleCollection(collectionId) {
-    if (this.expandedCollections.has(collectionId)) {
-      this.expandedCollections.delete(collectionId);
+    const id = collId(collectionId);
+    if (!id) return;
+    if (this.expandedCollections.has(id)) {
+      this.expandedCollections.delete(id);
     } else {
-      this.expandedCollections.add(collectionId);
+      this.expandedCollections.add(id);
     }
     this.renderAttachedCollections();
   }
 
   createFieldElement(field, alias) {
+    const name = fieldNameOf(field);
+    const path = name ? `${alias}.${name}` : alias;
     const fieldDiv = document.createElement('div');
     fieldDiv.className = 'collection-field';
     fieldDiv.draggable = true;
-    fieldDiv.dataset.fieldPath = `${alias}.${field.name}`;
-    fieldDiv.dataset.fieldLabel = field.label || field.name;
+    fieldDiv.dataset.fieldPath = path;
+    fieldDiv.dataset.fieldLabel = field.label || name;
 
     // Icône drag
     const dragIcon = document.createElement('span');
@@ -323,24 +383,32 @@ export default class CollectionsTab {
     // Label
     const label = document.createElement('span');
     label.className = 'field-label';
-    label.textContent = field.label || field.name;
+    label.textContent = field.label || name;
     fieldDiv.appendChild(label);
+
+    const type = fieldTypeOfField(field);
+    const badge = document.createElement('span');
+    badge.className = 'field-type';
+    badge.textContent = fieldTypeLabel(type);
+    badge.title = fieldTypeHint(type);
+    fieldDiv.title = fieldTypeHint(type);
+    fieldDiv.appendChild(badge);
 
     // Variable
     const variable = document.createElement('span');
     variable.className = 'field-variable';
-    variable.textContent = `{{${alias}.${field.name}}}`;
+    variable.textContent = `{{${path}}}`;
     fieldDiv.appendChild(variable);
 
     // Gestion drag & drop avec offset du curseur
     fieldDiv.ondragstart = (e) => {
-      e.dataTransfer.setData('text/plain', `${alias}.${field.name}`);
+      e.dataTransfer.setData('text/plain', path);
       e.dataTransfer.effectAllowed = 'copy';
       fieldDiv.classList.add('dragging');
       
       // Créer une image de drag personnalisée avec offset
       const dragImage = document.createElement('div');
-      dragImage.textContent = `{{${alias}.${field.name}}}`;
+      dragImage.textContent = `{{${path}}}`;
       dragImage.style.position = 'absolute';
       dragImage.style.top = '-1000px';
       dragImage.style.left = '-1000px';
@@ -384,7 +452,7 @@ export default class CollectionsTab {
     // Click pour insérer directement
     fieldDiv.onclick = () => {
       if (this.onFieldDrop) {
-        this.onFieldDrop(`${alias}.${field.name}`);
+        this.onFieldDrop(path);
       }
     };
 
@@ -433,8 +501,8 @@ export default class CollectionsTab {
     content.appendChild(listContainer);
 
     // Filtrer les collections déjà attachées
-    const attachedIds = new Set(this.attachedCollections.map(c => c.collection._id));
-    const availableCollections = this.allCollections.filter(c => !attachedIds.has(c._id));
+    const attachedIds = new Set(this.attachedCollections.map(c => collId(c.collection)));
+    const availableCollections = this.allCollections.filter(c => !attachedIds.has(collId(c)));
 
     const renderList = (collections) => {
       listContainer.innerHTML = '';
@@ -510,13 +578,14 @@ export default class CollectionsTab {
     }
 
     const newCollectionRef = {
-      collectionId: collection._id,
+      collectionId: collId(collection),
       alias: alias,
       referenceField: null,
       parentAlias: null
     };
 
     this.template.additionalCollections.push(newCollectionRef);
+    this.expandedCollections.add(collId(collection));
 
     // Notifier le changement
     if (this.onTemplateChange) {
@@ -542,7 +611,7 @@ export default class CollectionsTab {
     // Retirer de additionalCollections
     if (this.template.additionalCollections) {
       this.template.additionalCollections = this.template.additionalCollections.filter(
-        c => c.collectionId !== collectionId
+        c => collId(c) !== collId(collectionId)
       );
     }
 
@@ -606,7 +675,7 @@ export default class CollectionsTab {
     document.body.appendChild(modal);
 
     // Charger FieldBuilder
-    const { default: FieldBuilder } = await import('../../../shared/components/fieldBuilder/FieldBuilder.js');
+    const { default: FieldBuilder } = await import('../../../shared/components/fieldBuilder/FieldBuilder.js?v=display-1');
     
     // Utiliser le bon schema : fieldTypesData.coreFields (pour les champs) et non collectionCoreSchema (pour les collections)
     const fieldCoreSchema = this.fieldTypesData.coreFields || {};

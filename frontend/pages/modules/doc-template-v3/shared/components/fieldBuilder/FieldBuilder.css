@@ -49,6 +49,28 @@
   box-shadow: 0 0 0 3px var(--color-primary-light);
 }
 
+.field-builder .field-table-option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-bottom: var(--spacing-md);
+}
+
+.field-builder .field-table-option input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+}
+
+.field-builder .field-table-option-hint,
+.field-builder .field-display-hint {
+  flex-basis: 100%;
+  margin: 0 0 var(--spacing-xs);
+  font-size: 0.85rem;
+  color: var(--color-gray);
+}
+}
+
 /* Containers pour validation, options et settings */
 .field-builder .validation-container,
 .field-builder .options-container,
@@ -129,24 +151,7 @@
   margin-right: var(--spacing-xs);
 }
 
-/* Bouton d'ajout */
-.field-builder > button {
+.field-builder > .btn {
   width: 100%;
-  padding: var(--spacing-sm) var(--spacing-md);
-  font-size: var(--font-size-base);
-  font-weight: 600;
-  background: var(--color-secondary);
-  color: var(--color-white);
-  border: none;
-  border-radius: var(--border-radius-sm);
-  cursor: pointer;
-  transition: background var(--transition-fast), transform var(--transition-fast);
-  box-shadow: var(--shadow-sm);
-}
-
-.field-builder > button:hover {
-  background: var(--color-secondary-dark);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
 }
 

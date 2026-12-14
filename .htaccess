@@ -24,7 +24,8 @@ RewriteCond %{REQUEST_URI} !^/modules/ [NC]
 RewriteCond %{REQUEST_URI} !^/$ [NC]
 RewriteCond %{REQUEST_URI} !^/index\.php$ [NC]
 RewriteCond %{HTTP_USER_AGENT} (nikto|acunetix|sqlmap|havij|zmeu|masscan|nmap|netcat|nc|sqlsus) [NC,OR]
-RewriteCond %{HTTP_USER_AGENT} (;|<|>|'|"|\)|%0A|%0D|%27|%3C|%3E|%00) [NC]
+# Les caractères ";" et ")" font partie des User-Agent normaux des navigateurs.
+RewriteCond %{HTTP_USER_AGENT} (<|>|'|"|%0A|%0D|%27|%3C|%3E|%00) [NC]
 RewriteRule ^(.*)$ - [F,L]
 
 # Bloquer les tentatives d'injection SQL et XSS (version moins restrictive)
@@ -161,6 +162,11 @@ Options -Indexes
     
     # Permissions Policy (anciennement Feature Policy)
     Header always set Permissions-Policy "geolocation=(), microphone=(), camera=()"
+
+    # La page Notes vocales a besoin du micro. microphone=() le bloque pour tout le site.
+    <Files "voice.php">
+        Header always set Permissions-Policy "geolocation=(), microphone=(self), camera=()"
+    </Files>
     
     # Supprimer les informations de version du serveur
     Header always unset X-Powered-By

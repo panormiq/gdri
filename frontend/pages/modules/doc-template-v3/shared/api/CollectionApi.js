@@ -89,7 +89,14 @@ export const collectionApi = {
         if (handleAuthError(res.status)) {
           return { success: false, data: {}, error: 'Authentification requise' };
         }
-        throw new Error(`HTTP ${res.status}`);
+        let rawErr = {};
+        try { rawErr = await res.json(); } catch (e) { /* ignore */ }
+        return {
+          success: false,
+          data: {},
+          error: rawErr.message || rawErr.error || `HTTP ${res.status}`,
+          message: rawErr.message || rawErr.error
+        };
       }
 
       const raw = await res.json();
@@ -120,7 +127,14 @@ export const collectionApi = {
         if (handleAuthError(res.status)) {
           return { success: false, data: {}, error: 'Authentification requise' };
         }
-        throw new Error(`HTTP ${res.status}`);
+        let rawErr = {};
+        try { rawErr = await res.json(); } catch (e) { /* ignore */ }
+        return {
+          success: false,
+          data: {},
+          error: rawErr.message || rawErr.error || `HTTP ${res.status}`,
+          message: rawErr.message || rawErr.error
+        };
       }
 
       const raw = await res.json();
@@ -224,7 +238,11 @@ export const collectionApi = {
     try {
       log('📤 getById request started for id:', id);
 
-      const res = await fetch(`${getBaseApiUrl()}/collections/${id}`, { credentials: 'include' });
+      const cleanId = typeof id === 'object' && id && id.$oid ? String(id.$oid) : String(id || '').trim();
+      const res = await fetch(`${getBaseApiUrl()}/collections/${encodeURIComponent(cleanId)}`, {
+        headers: getAuthHeaders(),
+        credentials: 'include'
+      });
 
       log('getById fetch completed, status:', res.status);
 
@@ -232,7 +250,14 @@ export const collectionApi = {
         if (handleAuthError(res.status)) {
           return { success: false, data: {}, error: 'Authentification requise' };
         }
-        throw new Error(`HTTP ${res.status}`);
+        let rawErr = {};
+        try { rawErr = await res.json(); } catch (e) { /* ignore */ }
+        return {
+          success: false,
+          data: {},
+          error: rawErr.error || rawErr.message || `HTTP ${res.status}`,
+          status: res.status
+        };
       }
 
       const raw = await res.json();

@@ -1,0 +1,160 @@
+{
+  "id": "visualization",
+  "name": "Visualisation",
+  "version": "1.9.0",
+  "family": "visualization",
+  "category": "viz",
+  "kind": "action",
+  "visibility": "orchestrator-only",
+  "description": "Vue du cas projet. D’abord la vue de l’app (paramétrique par défaut, ou chat, projet, crud). Mode agent : popup pendant la validation.",
+  "roleContract": {
+    "version": "2.3.0",
+    "purpose": "Afficher la vue du projet « projet », ou la popup d’un agent de ce projet.",
+    "does": [
+      "En mode projet, le mapping remplit la vue pour un chat neuf, l’id d’affichage pour un chat déjà ouvert, puis le contenu. La vue de l’app reste paramétrique par défaut, ou chat, projet, crud.",
+      "La réflexion est le stream : mappée, ou branchée sur l’entrée Réflexion. Rien des deux : pas de zone réflexion.",
+      "En mode agent, affiche un template simple dans une popup pendant la validation."
+    ],
+    "doesNot": [
+      "Ne définit pas le quoi métier (Action) ni les templates de l’app.",
+      "Ne décide pas le moment d’attente (Validation).",
+      "N’envoie pas vers un connecteur."
+    ],
+    "constraints": [
+      "Le cas est déjà projet : le bloc ne redemande pas le projet.",
+      "Les templates, pages et zones de l’app restent le réglage du projet."
+    ]
+  },
+  "inputContract": {
+    "version": "1.0.0",
+    "fields": [
+      { "key": "vue", "label": "Vue", "required": false, "type": "text", "description": "Chat neuf : quelle vue ouvrir." },
+      { "key": "affichageId", "label": "Id d’affichage", "required": false, "type": "text", "description": "Chat existant : affichage déjà ouvert, pour y écrire la modification." },
+      { "key": "affichage", "label": "Contenu", "required": false, "type": "textarea", "description": "Ce qui s’affiche dans la vue." },
+      { "key": "reflexion", "label": "Réflexion", "required": false, "type": "textarea", "description": "Raisonnement montré dans le stream." }
+    ]
+  },
+  "canvas": {
+    "iconEmoji": "▤",
+    "color": "#c2410c",
+    "borderRadius": 12,
+    "width": 220,
+    "inputs": [
+      { "id": "affichage", "label": "Affichage", "type": "main", "maxConnections": 0 },
+      { "id": "reflexion", "label": "Réflexion", "type": "stream", "maxConnections": 0 }
+    ],
+    "outputs": [
+      { "id": "main", "label": "Suite", "type": "main", "maxConnections": 0 },
+      { "id": "create", "label": "Créer", "type": "op", "maxConnections": 0 },
+      { "id": "save", "label": "Modifier", "type": "op", "maxConnections": 0 },
+      { "id": "delete", "label": "Supprimer", "type": "op", "maxConnections": 0 }
+    ]
+  },
+  "operations": {
+    "visualization.run": {
+      "label": "Afficher",
+      "configSchema": {
+        "type": "object",
+        "properties": {
+          "vizMode": {
+            "type": "string",
+            "title": "Mode",
+            "enum": ["projet", "agent"],
+            "enumLabels": {
+              "projet": "Projet",
+              "agent": "Agent — popup"
+            },
+            "default": "projet"
+          },
+          "project": {
+            "type": "string",
+            "title": "Projet",
+            "enum": ["projet"],
+            "enumLabels": {
+              "projet": "projet"
+            },
+            "default": "projet"
+          },
+          "displayType": {
+            "type": "string",
+            "title": "Vue de l’app",
+            "enum": ["parametrique", "chat", "projet", "crud"],
+            "enumLabels": {
+              "parametrique": "Paramétrique",
+              "chat": "Chat",
+              "projet": "Projet",
+              "crud": "CRUD"
+            },
+            "default": "parametrique",
+            "showWhen": { "vizMode": "projet" }
+          },
+          "chat": {
+            "type": "string",
+            "title": "Chat",
+            "default": "",
+            "showWhen": { "vizMode": "projet", "displayType": "parametrique" }
+          },
+          "page": {
+            "type": "string",
+            "title": "Page",
+            "default": "",
+            "showWhen": { "vizMode": "projet", "displayType": "parametrique" }
+          },
+          "method": {
+            "type": "string",
+            "title": "Méthode",
+            "default": "",
+            "showWhen": { "vizMode": "projet", "displayType": "parametrique" }
+          },
+          "popupTitle": {
+            "type": "string",
+            "title": "Titre de la popup",
+            "default": "",
+            "showWhen": { "vizMode": "agent" }
+          },
+          "popupTemplate": {
+            "type": "string",
+            "title": "Template",
+            "default": "",
+            "showWhen": { "vizMode": "agent" }
+          },
+          "vue": {
+            "type": "string",
+            "title": "Vue",
+            "default": ""
+          },
+          "affichageId": {
+            "type": "string",
+            "title": "Id d’affichage",
+            "default": ""
+          },
+          "affichage": {
+            "type": "string",
+            "title": "Contenu",
+            "default": ""
+          },
+          "reflexion": {
+            "type": "string",
+            "title": "Réflexion",
+            "default": ""
+          }
+        }
+      },
+      "outputMessage": {
+        "type": "visualization",
+        "fields": [
+          { "key": "vizMode", "label": "Mode" },
+          { "key": "project", "label": "Projet" },
+          { "key": "displayType", "label": "Vue de l’app" },
+          { "key": "vue", "label": "Vue" },
+          { "key": "affichageId", "label": "Id d’affichage" },
+          { "key": "affichage", "label": "Contenu" },
+          { "key": "reflexion", "label": "Réflexion" },
+          { "key": "label", "label": "Libellé" }
+        ]
+      }
+    }
+  },
+  "permissions": [],
+  "serviceRef": "backend/core/agent-flow/families"
+}

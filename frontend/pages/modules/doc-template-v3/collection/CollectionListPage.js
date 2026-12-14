@@ -1,7 +1,8 @@
 // src/modules/editor/collections/CollectionListPage.js
 import Page from '../shared/components/page/Page.js';
 import ListPage from '../shared/components/listPage/ListPage.js';
-import { collectionApi } from '../shared/api/CollectionApi.js';
+import { collectionApi } from '../shared/api/CollectionApi.js?v=sat-join-2';
+import { docIdOf } from './satelliteJoin.js?v=sat-join-2';
 
 export default class CollectionListPage extends Page {
   constructor(router) {
@@ -31,41 +32,55 @@ export default class CollectionListPage extends Page {
         onButtonClick: () => this.createCollection(),
         onInput: q => this.filter(q),
       },
-      mapItemToCard: col => ({
-        title: col.name,
-        subtitle: col.description,
-        onClick: () => this.navigate(`/collections/${col._id}/elements/list`),
-        actions: [
-          {
-            label: 'Éditer',
-            onClick: (e) => {
-              e.stopPropagation();  // ⚡ STOP le click pour la card
-              console.log('edit click id:', col._id);
-              this.navigate(`/collections/edit/${col._id}`);
-            },
-          },
-          {
-            label: 'Supprimer',
-            onClick: async (e) => {
-              e.stopPropagation(); // Empêcher l'ouverture de la collection
-              this.deleteCollection(col);
-            },
-          },
-        ],
-      }),
+      mapItemToCard: col => this.mapCollectionCard(col),
     });
 
     listPage.render(container);
+  }
+
+  collectionId(col) {
+    return docIdOf(col && col._id);
   }
 
   createCollection() {
     this.navigate('/collections/create');
   }
 
+  mapCollectionCard(col) {
+    const parentId = col.satelliteParentId ? String(col.satelliteParentId) : '';
+    const parent = parentId
+      ? this.items.find(item => String(item._id) === parentId)
+      : null;
+    const satelliteBit = parent
+      ? 'Satellite de ' + (parent.name || parent.slug)
+      : (parentId ? 'Satellite' : '');
+    return {
+      title: col.name,
+      subtitle: [col.description, satelliteBit].filter(Boolean).join(' · ') || col.description,
+      onClick: () => this.navigate(`/collections/${this.collectionId(col)}/elements/list`),
+      actions: [
+        {
+          label: 'Éditer',
+          onClick: (e) => {
+            e.stopPropagation();
+            this.navigate(`/collections/edit/${this.collectionId(col)}`);
+          },
+        },
+        {
+          label: 'Supprimer',
+          onClick: async (e) => {
+            e.stopPropagation();
+            this.deleteCollection(col);
+          },
+        },
+      ],
+    };
+  }
+
   async deleteCollection(col) {
     if (!confirm(`Supprimer "${col.name}" ?`)) return;
 
-    const res = await collectionApi.delete(col._id);
+    const res = await collectionApi.delete(this.collectionId(col));
     if (res.success) {
       this.items = this.items.filter(item => item._id !== col._id);
       this.render(document.querySelector('#app'));
@@ -88,28 +103,7 @@ export default class CollectionListPage extends Page {
         onButtonClick: () => this.createCollection(),
         onInput: q => this.filter(q),
       },
-      mapItemToCard: col => ({
-        title: col.name,
-        subtitle: col.description,
-        onClick: () => this.navigate(`/collections/${col._id}/elements/list`), // 🔹 clic sur la card
-        actions: [
-          {
-            label: 'Éditer',
-            onClick: (e) => {
-              e.stopPropagation(); // Empêcher l'ouverture de la collection
-              this.navigate(`/collections/edit/${col._id}`);
-            },
-          },
-          {
-            label: 'Supprimer',
-            onClick: async (e) => {
-              e.stopPropagation(); // Empêcher l'ouverture de la collection
-              this.deleteCollection(col);
-            },
-          },
-        ],
-       
-      }),
+      mapItemToCard: col => this.mapCollectionCard(col),
     });
 
     listPage.render(document.querySelector('#app'));

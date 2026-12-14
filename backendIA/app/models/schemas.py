@@ -49,6 +49,7 @@ class PromptRequest(BaseModel):
     repeat_penalty: Optional[float] = None
     stop: Optional[list] = None
     stream: Optional[bool] = False
+    think: Optional[bool] = True
 
 
 class PromptResponse(BaseModel):

@@ -1,0 +1,52 @@
+[
+  {
+    "id": "chef-de-projet",
+    "title": "Chef de projet",
+    "role": "Orchestre. Il ouvre les cartes, il n'écrit pas le cahier et il ne choisit pas la techno."
+  },
+  {
+    "id": "redacteur-cahier",
+    "title": "Rédacteur du cahier des charges",
+    "role": "Écrit A0 : le projet et la première découpe."
+  },
+  {
+    "id": "choix-llm",
+    "title": "Choix des LLM",
+    "role": "Place les modèles déjà présents sur la plateforme."
+  },
+  {
+    "id": "designer",
+    "title": "Designer",
+    "role": "Thème, boutons, et tout ce qu'on poserait sur une planche."
+  },
+  {
+    "id": "codeur-frontend",
+    "title": "Codeur frontend",
+    "role": "Les fonctions du frontend, en JavaScript."
+  },
+  {
+    "id": "codeur-backend",
+    "title": "Codeur backend",
+    "role": "API Node et données Mongo."
+  },
+  {
+    "id": "programmeur",
+    "title": "Programmeur",
+    "role": "Écrit le code du projet sur le serveur, dans la discussion. Un sujet par conversation."
+  },
+  {
+    "id": "recruteur",
+    "title": "Recruteur",
+    "role": "Dépose la première fiche d'un agent que le chef a nommé et qui n'est pas au catalogue. Il ne réécrit pas une spec."
+  },
+  {
+    "id": "redacteur-spec",
+    "title": "Rédacteur de spec",
+    "role": "Écrit et met à jour la spec d'un agent déjà nommé. Il ne crée pas l'agent et il ne fait pas le travail."
+  },
+  {
+    "id": "resumeur-contexte",
+    "title": "Résumeur de contexte",
+    "role": "Tient le fichier .md jumeau. L'agent suivant ne lit que celui-là."
+  }
+]

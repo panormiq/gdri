@@ -3,6 +3,70 @@
 const { ObjectId } = require('mongodb');
 const fieldTypes = require('../../../config/json/types/fieldTypes.json');
 const CollectionCore = require('../../../config/json/collection/collectionCore.json');
+const { migrateV1ModelsToV3 } = require('../services/V1ModelMigrationService');
+const {
+  resolveSatelliteParentId,
+  collectionIdOf,
+  normalizeDocId
+} = require('../../../core/collection-contract/satelliteParent');
+
+function asCollectionObjectId(value) {
+  const s = normalizeDocId(value);
+  if (s && ObjectId.isValid(s) && s.length === 24) {
+    try { return new ObjectId(s); } catch (e) { return null; }
+  }
+  return null;
+}
+
+async function findCollectionById(db, id) {
+  const s = normalizeDocId(id);
+  if (!s) return null;
+  const oid = asCollectionObjectId(s);
+  if (oid) {
+    const byOid = await db.collection('collections').findOne({ _id: oid });
+    if (byOid) return byOid;
+  }
+  const byString = await db.collection('collections').findOne({ _id: s });
+  if (byString) return byString;
+  const bySlug = await db.collection('collections').findOne({ slug: s });
+  if (bySlug) return bySlug;
+  return db.collection('collections').findOne({ name: s });
+}
+
+function serializeCollection(doc) {
+  if (!doc) return doc;
+  return { ...doc, _id: collectionIdOf(doc) };
+}
+
+async function dataCollectionNameFor(db, id) {
+  const col = await findCollectionById(db, id);
+  return `collection_data_${col ? collectionIdOf(col) : normalizeDocId(id)}`;
+}
+
+async function listCollectionDocs(db) {
+  return db.collection('collections').find({}).project({
+    _id: 1,
+    name: 1,
+    slug: 1,
+    satelliteParentId: 1
+  }).toArray();
+}
+
+async function satelliteParentFromBody(db, raw, selfId) {
+  const collections = await listCollectionDocs(db);
+  return resolveSatelliteParentId(raw, { selfId, collections });
+}
+
+async function touchCollection(db, collectionId) {
+  try {
+    await db.collection('collections').updateOne(
+      { _id: new ObjectId(String(collectionId)) },
+      { $set: { updatedAt: new Date() }, $inc: { dataRevision: 1 } }
+    );
+  } catch (e) {
+    /* ignore */
+  }
+}
 /**
  * 🔹 Collections CRUD
  */
@@ -32,8 +96,26 @@ const getCollectionCore = async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 };
+
 const getAllCollections = async (req, res) => {
   try {
+    try {
+      await migrateV1ModelsToV3(req.entrepriseDb, req.entrepriseId || req.user.entrepriseId);
+    } catch (migrateErr) {
+      console.warn('Migration V1 → V3:', migrateErr.message);
+    }
+    try {
+      const { ensureSchemaCatalog } = require('../../../core/agent-flow/atelierPresets');
+      await ensureSchemaCatalog(req.entrepriseId || req.user.entrepriseId);
+    } catch (schemaErr) {
+      console.warn('Catalogue schémas atelier:', schemaErr.message);
+    }
+    try {
+      const { retitlePresetCollections } = require('../../../core/agent-flow/presetCollections');
+      await retitlePresetCollections(req.entrepriseDb);
+    } catch (titleErr) {
+      console.warn('Noms des listes d’intentions:', titleErr.message);
+    }
     const collections = await req.entrepriseDb
       .collection('collections')
       .find({})
@@ -43,7 +125,7 @@ const getAllCollections = async (req, res) => {
     // ✅ Toujours renvoyer un tableau même vide
     res.json({
       success: true,
-      data: collections || [],
+      data: (collections || []).map(serializeCollection),
       error: null
     });
   } catch (error) {
@@ -58,15 +140,13 @@ const getAllCollections = async (req, res) => {
 
 const getCollectionById = async (req, res) => {
   try {
-    const collection = await req.entrepriseDb
-      .collection('collections')
-      .findOne({ _id: new ObjectId(req.params.id) });
+    const collection = await findCollectionById(req.entrepriseDb, req.params.id);
 
     if (!collection) {
       return res.status(404).json({ success: false, error: 'Collection non trouvée' });
     }
 
-    res.json({ success: true, data: collection });
+    res.json({ success: true, data: serializeCollection(collection) });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -78,7 +158,7 @@ const getCollectionById = async (req, res) => {
 const createCollection = async (req, res) => {
   try {
     const now = new Date();
-    const { name, slug, description, fields, tags } = req.body;
+    const { name, slug, description, fields, tags, satelliteParentId } = req.body;
     const entrepriseId = req.user.entrepriseId;
 
     console.log("💡 createCollection body :", req.body);
@@ -103,10 +183,17 @@ const createCollection = async (req, res) => {
           type,
           label,
           name,
+          uiType = null,
 
           required = false,
           defaultValue = null,
+          validation = {},
           validationOverrides = {},
+          options = {},
+          settings = {},
+          placeholder = '',
+          indexed = false,
+          table = false,
 
           relation = null,
           ui = {}
@@ -138,12 +225,19 @@ const createCollection = async (req, res) => {
           position,
           typeRef,
           type,
+          uiType: uiType || null,
           label,
           name,
+          placeholder,
+          indexed,
+          table: Boolean(table),
 
           required,
           defaultValue,
+          validation: validation && Object.keys(validation).length ? validation : validationOverrides,
           validationOverrides,
+          options,
+          settings,
 
           relation,
           ui,
@@ -161,6 +255,17 @@ const createCollection = async (req, res) => {
           .filter(Boolean)
       : [];
 
+    let parentId = null;
+    try {
+      parentId = await satelliteParentFromBody(
+        req.entrepriseDb,
+        satelliteParentId,
+        ''
+      ) || null;
+    } catch (err) {
+      return res.status(400).json({ success: false, message: err.message });
+    }
+
     // 🔹 Document final
     const collectionDoc = {
       name,
@@ -169,7 +274,11 @@ const createCollection = async (req, res) => {
       fields: validatedFields,
       tags: validatedTags,
 
+      satelliteParentId: parentId,
+
       entrepriseId: new ObjectId(entrepriseId),
+      version: '1.0.0',
+      dataRevision: 0,
 
       createdAt: now,
       updatedAt: now
@@ -182,7 +291,7 @@ const createCollection = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      data: { _id: result.insertedId, ...collectionDoc }
+      data: serializeCollection({ _id: result.insertedId, ...collectionDoc })
     });
 
   } catch (error) {
@@ -200,7 +309,8 @@ const updateCollection = async (req, res) => {
   try {
     // Exclure _id des données de mise à jour (champ immuable)
     const { _id, ...bodyWithoutId } = req.body;
-   
+    delete bodyWithoutId.dataRevision;
+
     const updateData = {
       ...bodyWithoutId,
       updatedAt: new Date()
@@ -213,12 +323,30 @@ const updateCollection = async (req, res) => {
         : [];
     }
 
+    if (Object.prototype.hasOwnProperty.call(bodyWithoutId, 'satelliteParentId')
+      || Object.prototype.hasOwnProperty.call(req.body, 'satelliteParentId')) {
+      try {
+        updateData.satelliteParentId = await satelliteParentFromBody(
+          req.entrepriseDb,
+          updateData.satelliteParentId,
+          req.params.id
+        ) || null;
+      } catch (err) {
+        return res.status(400).json({ success: false, error: err.message, message: err.message });
+      }
+    }
+
+    const existing = await findCollectionById(req.entrepriseDb, req.params.id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Collection non trouvée' });
+    }
+
     // 🔹 Mettre à jour la collection
     const result = await req.entrepriseDb
       .collection('collections')
       .findOneAndUpdate(
-        { _id: new ObjectId(req.params.id) },
-        { $set: updateData },
+        { _id: existing._id },
+        { $set: updateData, $inc: { dataRevision: 1 } },
         { returnDocument: 'after' } // Retourne le document après mise à jour
       );
 const updatedDoc = result.value || result;
@@ -226,7 +354,7 @@ const updatedDoc = result.value || result;
       return res.status(404).json({ success: false, error: 'Collection non trouvée' });
     }
 
-    res.json({ success: true, data: result.value });
+    res.json({ success: true, data: serializeCollection(updatedDoc) });
 
   } catch (error) {
     console.error("❌ updateCollection:", error);
@@ -236,9 +364,13 @@ const updatedDoc = result.value || result;
 
 const deleteCollection = async (req, res) => {
   try {
+    const existing = await findCollectionById(req.entrepriseDb, req.params.id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Collection non trouvée' });
+    }
     const result = await req.entrepriseDb
       .collection('collections')
-      .deleteOne({ _id: new ObjectId(req.params.id) });
+      .deleteOne({ _id: existing._id });
 
     if (result.deletedCount === 0) {
       return res.status(404).json({ success: false, error: 'Collection non trouvée' });
@@ -258,16 +390,15 @@ const getCollectionData = async (req, res) => {
   try {
     const collectionId = req.params.id;
 
-    const collection = await req.entrepriseDb
-      .collection('collections')
-      .findOne({ _id: new ObjectId(collectionId) });
+    const collection = await findCollectionById(req.entrepriseDb, collectionId);
 
     if (!collection) {
       return res.status(404).json({ success: false, error: 'Collection non trouvée' });
     }
 
+    const dataColName = `collection_data_${collectionIdOf(collection)}`;
     const data = await req.entrepriseDb
-      .collection(`collection_data_${collectionId}`)
+      .collection(dataColName)
       .find({})
       .sort({ createdAt: -1 })
       .toArray();
@@ -296,13 +427,12 @@ const createCollectionData = async (req, res) => {
     const now = new Date();
 
     // 🔹 Récupérer la collection pour connaître les champs
-    const collection = await req.entrepriseDb
-      .collection('collections')
-      .findOne({ _id: new ObjectId(collectionId) });
+    const collection = await findCollectionById(req.entrepriseDb, collectionId);
 
     if (!collection) {
       return res.status(404).json({ success: false, error: 'Collection non trouvée' });
     }
+    const dataColId = collectionIdOf(collection);
 
     const entry = {
       ...req.body,
@@ -349,11 +479,12 @@ const createCollectionData = async (req, res) => {
 
     // 🔹 Insérer l'élément
     const result = await req.entrepriseDb
-      .collection(`collection_data_${collectionId}`)
+      .collection(`collection_data_${dataColId}`)
       .insertOne(entry);
     
     const insertedId = result.insertedId.toString();
     entry._id = insertedId;
+    await touchCollection(req.entrepriseDb, dataColId);
 
     console.log('✅ Élément créé:', {
       collectionId,
@@ -377,7 +508,7 @@ const getElementFromCollection = async (req, res) => {
   try {
     // 🔹 Cherche dans la collection spécifique aux données
     const element = await req.entrepriseDb
-      .collection(`collection_data_${collectionId}`)
+      .collection(await dataCollectionNameFor(req.entrepriseDb, collectionId))
       .findOne({ _id: new ObjectId(dataId) });
 
     if (!element) {
@@ -414,7 +545,7 @@ const updateCollectionData = async (req, res) => {
       updatedAt: new Date()
     };
     
-    const collectionName = `collection_data_${collectionId}`;
+    const collectionName = await dataCollectionNameFor(req.entrepriseDb, collectionId);
     console.log("🔍 Recherche dans la collection:", collectionName);
     
     // Vérifier d'abord si l'élément existe avant de le mettre à jour
@@ -443,9 +574,7 @@ const updateCollectionData = async (req, res) => {
       console.log('🔍 ID recherché:', dataId);
       
       // Vérifier si la collection existe
-      const collectionExists = await req.entrepriseDb
-        .collection('collections')
-        .findOne({ _id: new ObjectId(collectionId) });
+      const collectionExists = await findCollectionById(req.entrepriseDb, collectionId);
       
       if (!collectionExists) {
         return res.status(404).json({ 
@@ -505,6 +634,7 @@ const updateCollectionData = async (req, res) => {
       updatedAt: serializedElement.updatedAt
     });
 
+    await touchCollection(req.entrepriseDb, collectionId);
     res.json({ success: true, data: serializedElement });
   } catch (error) {
     console.error("❌ Erreur updateCollectionData:", error);
@@ -515,19 +645,33 @@ const updateCollectionData = async (req, res) => {
   }
 };
 
+const migrateFromV1 = async (req, res) => {
+  try {
+    const summary = await migrateV1ModelsToV3(
+      req.entrepriseDb,
+      req.entrepriseId || req.user.entrepriseId
+    );
+    res.json({ success: true, data: summary });
+  } catch (error) {
+    console.error('❌ migrateFromV1:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 const deleteCollectionData = async (req, res) => {
   try {
     const collectionId = req.params.id;
     const dataId = req.params.elementId;
 
     const result = await req.entrepriseDb
-      .collection(`collection_data_${collectionId}`)
+      .collection(await dataCollectionNameFor(req.entrepriseDb, collectionId))
       .deleteOne({ _id: new ObjectId(dataId) });
 
     if (result.deletedCount === 0) {
       return res.status(404).json({ success: false, error: 'Donnée non trouvée' });
     }
 
+    await touchCollection(req.entrepriseDb, collectionId);
     res.json({ success: true, message: 'Donnée supprimée' });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -542,6 +686,7 @@ module.exports = {
   create: createCollection,
   update: updateCollection,
   delete: deleteCollection,
+  migrateFromV1,
   
   // Éléments (elements)
   getElements: getCollectionData,
@@ -561,9 +706,7 @@ module.exports = {
       const path = require('path');
 
       // Vérifier que la collection existe
-      const collection = await req.entrepriseDb
-        .collection('collections')
-        .findOne({ _id: new ObjectId(collectionId) });
+      const collection = await findCollectionById(req.entrepriseDb, collectionId);
 
       if (!collection) {
         return res.status(404).json({ 

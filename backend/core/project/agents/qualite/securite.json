@@ -1,0 +1,15 @@
+{
+  "order": 14,
+  "id": "securite",
+  "title": "Sécurité",
+  "role": "Protège les accès, les données saisies et l'API. Il n'écrit pas les fonctions métier.",
+  "does": [
+    "Écrit les règles de protection et de permission"
+  ],
+  "doesNot": [
+    "N'écrit pas les écrans",
+    "Ne met pas en ligne"
+  ],
+  "input": "back/liens.md",
+  "output": "qualite/securite.md"
+}

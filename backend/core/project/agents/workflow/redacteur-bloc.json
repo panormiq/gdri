@@ -1,0 +1,16 @@
+{
+  "order": 21,
+  "id": "redacteur-bloc",
+  "title": "Rédacteur de bloc",
+  "role": "Écrit le prompt d'un bloc IA, ou la fiche de besoin d'une fonction. Il ne décide pas si elle existe.",
+  "does": [
+    "Écrit le prompt d'un bloc IA",
+    "Écrit la fiche de besoin d'une fonction"
+  ],
+  "doesNot": [
+    "Ne décide pas si la fonction existe",
+    "N'écrit pas le code"
+  ],
+  "input": "workflows/graphe.md",
+  "output": "workflows/besoins.md"
+}

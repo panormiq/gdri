@@ -1,0 +1,93 @@
+{
+  "id": "action",
+  "name": "Action",
+  "version": "4.2.1",
+  "family": "action",
+  "category": "action",
+  "kind": "action",
+  "visibility": "orchestrator-only",
+  "description": "Quoi : prépare les champs du flux, y compris des tableaux (source amont, colonnes, séparer, unique, where).",
+  "roleContract": {
+    "version": "1.0.0",
+    "purpose": "Quoi : préparer les champs métier écrits dans le flux.",
+    "does": [
+      "Déclare et remplit des champs, y compris des tableaux projetés (source amont, colonnes, séparer, unique, where source = cible).",
+      "Copie / surcharge un objet amont ; le prompt n’est qu’un champ possible.",
+      "Accroche un hook insertable."
+    ],
+    "doesNot": [
+      "N’exécute pas le modèle IA (bloc IA).",
+      "N’affiche pas (Visualisation) et ne décide pas le comment/quand (Validation).",
+      "N’émet pas vers un connecteur sortant (Sortie)."
+    ],
+    "constraints": [
+      "Couche « quoi » (layerRoles) : pas d’UI, pas d’envoi.",
+      "Contrat de champs = zone-contracts / action-contracts, pas un 2e graphe de config."
+    ]
+  },
+  "palette": {
+    "children": []
+  },
+  "canvas": {
+    "iconEmoji": "⚙",
+    "color": "#7c3aed",
+    "borderRadius": 12,
+    "width": 220,
+    "inputs": [
+      { "id": "main", "label": "Entrée", "type": "main", "maxConnections": 0 }
+    ],
+    "outputs": [
+      { "id": "main", "label": "Suite", "type": "main", "maxConnections": 0 }
+    ]
+  },
+  "operations": {
+    "action.run": {
+      "label": "Exécuter",
+      "configSchema": {
+        "type": "object",
+        "properties": {
+          "writeMode": {
+            "type": "string",
+            "title": "Écriture dans le flux",
+            "enum": ["merge", "replace"],
+            "enumLabels": {
+              "merge": "Compléter le flux",
+              "replace": "Écraser le texte"
+            },
+            "default": "merge"
+          },
+          "fieldsFrom": {
+            "type": "string",
+            "title": "Champs depuis",
+            "description": "Slug du bloc Entrées (ex. collection_design) : le tableau nom / type devient les champs de l’action.",
+            "default": ""
+          },
+          "copyFrom": {
+            "type": "string",
+            "title": "Copier un objet du flux",
+            "description": "Objet amont (ex. mail.item). Tous les champs sont préremplis ; tu peux en surcharger n’importe lequel.",
+            "default": ""
+          },
+          "choiceMode": {
+            "type": "string",
+            "title": "Type",
+            "enum": ["manual", "choice"],
+            "enumLabels": {
+              "manual": "Manuel — taper / préparer les champs",
+              "choice": "Choix — une source du flux, une valeur enregistrée"
+            },
+            "default": "manual"
+          }
+        }
+      },
+      "outputMessage": {
+        "type": "action-result",
+        "fields": [
+          { "key": "success", "label": "Succès" }
+        ]
+      }
+    }
+  },
+  "permissions": ["network"],
+  "serviceRef": "backend/core/agent-flow/families"
+}

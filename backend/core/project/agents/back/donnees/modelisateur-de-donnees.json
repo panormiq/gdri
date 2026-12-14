@@ -1,0 +1,16 @@
+{
+  "order": 11,
+  "id": "modelisateur-de-donnees",
+  "title": "Modélisateur de données",
+  "role": "Nomme les données et leurs liens. Il n'écrit pas les routes.",
+  "does": [
+    "Nomme les collections et les champs",
+    "Écrit les liens entre les données"
+  ],
+  "doesNot": [
+    "N'écrit pas les routes",
+    "Ne choisit pas l'hébergeur"
+  ],
+  "input": "architecture/architecture.md",
+  "output": "back/donnees.md"
+}

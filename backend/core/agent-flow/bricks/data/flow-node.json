@@ -1,0 +1,192 @@
+{
+  "id": "data",
+  "name": "Entrées",
+  "version": "2.6.0",
+  "family": "data",
+  "category": "data",
+  "kind": "action",
+  "visibility": "orchestrator-only",
+  "description": "Source à lire : flux parent, mail, Facebook, HTTP ou une collection. Le slug reste {{#donnees}}.",
+  "roleContract": {
+    "version": "1.0.0",
+    "purpose": "Lire une source et exposer un tableau namespacé.",
+    "does": [
+      "Lit mail, Facebook, HTTP, collection, JSON ou flux parent.",
+      "Filtre (dossier, non-lus, match) et expose items / item sous le slug du bloc."
+    ],
+    "doesNot": [
+      "N’écrit pas dans une collection.",
+      "N’envoie pas (mail, Facebook, HTTP sortant).",
+      "N’exécute pas de prompt IA."
+    ],
+    "constraints": [
+      "Contrat de champs = data-contracts.json du connecteur choisi.",
+      "Lecture seulement : toute émission passe par Sortie."
+    ]
+  },
+  "canvas": {
+    "iconEmoji": "📥",
+    "color": "#2563eb",
+    "borderRadius": 12,
+    "width": 220,
+    "inputs": [
+      { "id": "main", "label": "Entrée", "type": "main", "maxConnections": 0 }
+    ],
+    "outputs": [
+      { "id": "main", "label": "Tableau", "type": "main", "maxConnections": 0 }
+    ]
+  },
+  "operations": {
+    "data.read": {
+      "label": "Lire",
+      "configSchema": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "title": "Type",
+            "enum": ["mail", "facebook", "http", "json", "flow"],
+            "enumLabels": {
+              "mail": "Mail",
+              "facebook": "Facebook",
+              "http": "HTTP générique",
+              "json": "Collection / liste",
+              "flow": "Flux (parent)"
+            },
+            "default": ""
+          },
+          "instanceId": {
+            "type": "string",
+            "title": "Compte",
+            "description": "Compte du connecteur (boîte mail ou page Facebook).",
+            "default": ""
+          },
+          "kinds": {
+            "type": "array",
+            "title": "À lire",
+            "items": { "type": "string" },
+            "default": []
+          },
+          "payload": {
+            "type": "string",
+            "title": "Texte / JSON",
+            "format": "textarea",
+            "default": ""
+          },
+          "collectionId": {
+            "type": "string",
+            "title": "Collection V3",
+            "default": ""
+          },
+          "collectionNamespace": {
+            "type": "string",
+            "title": "Collection (slug)",
+            "default": ""
+          },
+          "modelName": {
+            "type": "string",
+            "title": "Nom du modèle",
+            "default": ""
+          },
+          "modelFields": {
+            "type": "array",
+            "title": "Champs du modèle",
+            "items": { "type": "object" },
+            "default": []
+          },
+          "modelRows": {
+            "type": "array",
+            "title": "Lignes du modèle",
+            "items": { "type": "object" },
+            "default": []
+          },
+          "schemaSlug": {
+            "type": "string",
+            "title": "Schéma (catalogue)",
+            "description": "Élément de atelier-schemas : expose les champs nom / type, sans collection vide.",
+            "default": ""
+          },
+          "presetId": {
+            "type": "string",
+            "title": "Liste préconstruite (collection)",
+            "default": ""
+          },
+          "readMode": {
+            "type": "string",
+            "title": "Lecture",
+            "enum": ["all", "one"],
+            "enumLabels": {
+              "all": "Toutes les lignes",
+              "one": "Une seule ligne"
+            },
+            "default": "all"
+          },
+          "matchField": {
+            "type": "string",
+            "title": "Filtrer par",
+            "description": "Vide = pas de filtre. id, sourceRef, ou un champ de la collection.",
+            "default": ""
+          },
+          "matchValue": {
+            "type": "string",
+            "title": "Valeur du filtre",
+            "description": "Valeur exacte, ou {{slug.champ}} si ce bloc est après d’autres données.",
+            "default": ""
+          },
+          "mailbox": {
+            "type": "string",
+            "title": "Dossier IMAP",
+            "description": "Optionnel. Vide = dossier du connecteur. Chaque bloc Entrées mail peut viser un dossier différent.",
+            "default": ""
+          },
+          "unseenOnly": {
+            "type": "boolean",
+            "title": "Uniquement non lus",
+            "description": "Pour le poll automatique. Un lancement manuel avec « Max messages » lit les N plus récents, déjà lus inclus.",
+            "default": false
+          },
+          "fromContains": {
+            "type": "string",
+            "title": "Filtre expéditeur (contient)",
+            "default": ""
+          },
+          "subjectContains": {
+            "type": "string",
+            "title": "Filtre sujet (contient)",
+            "default": ""
+          },
+          "pollByDate": {
+            "type": "boolean",
+            "title": "Limiter par date",
+            "default": false
+          },
+          "pollByCount": {
+            "type": "boolean",
+            "title": "Limiter par nombre",
+            "default": true
+          },
+          "lookbackHours": {
+            "type": "number",
+            "title": "Fenêtre de temps (heures)",
+            "minimum": 1,
+            "maximum": 2160,
+            "default": 168
+          },
+          "pollLimit": {
+            "type": "number",
+            "title": "Max messages",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          }
+        }
+      },
+      "outputMessage": {
+        "type": "data-message",
+        "fields": ["items", "itemsCount", "item", "itemIndex", "channel", "text", "from", "subject", "attachments"]
+      }
+    }
+  },
+  "permissions": ["network", "secrets"],
+  "serviceRef": "backend/core/agent-flow/families"
+}

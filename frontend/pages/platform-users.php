@@ -39,6 +39,26 @@ try {
     $allUsers = [];
 }
 
+$platformRoleCatalog = [
+    'USER_ENTITY' => [
+        'label' => 'Utilisateur',
+        'description' => 'Accès aux applications de ses entités. Aucun droit d’administration de la plateforme GDRI.',
+    ],
+    'ADMIN_ENTITY' => [
+        'label' => 'Administrateur d’entité',
+        'description' => 'Gère les utilisateurs et la configuration de ses entités. Ne gère pas la plateforme GDRI.',
+    ],
+    'ADMIN_GDRI' => [
+        'label' => 'Administrateur plateforme',
+        'description' => 'Droits sur toute la plateforme GDRI : entités, utilisateurs et applications. Identique au compte admin@.',
+    ],
+    'DEV' => [
+        'label' => 'Développeur',
+        'description' => 'Accès limité à la console de déploiement. Pas l’administration des entités ni des utilisateurs.',
+    ],
+];
+$currentPlatformUserId = (string) ($_SESSION['user_id'] ?? '');
+
 $page_title = 'Utilisateurs';
 require_once __DIR__ . '/../includes/header.php';
 renderConsoleLayoutStart(
@@ -64,11 +84,17 @@ renderConsoleLayoutStart(
                 </div>
             <?php else: ?>
                 <?php foreach ($allUsers as $user): ?>
-                    <?php if (($user['role'] ?? '') === 'ADMIN_GDRI') continue; ?>
+                    <?php
+                    $roleKey = (string) ($user['role'] ?? '');
+                    $roleLabel = $platformRoleCatalog[$roleKey]['label'] ?? ($roleKey !== '' ? $roleKey : 'Non défini');
+                    $isPlatformAdmin = $roleKey === 'ADMIN_GDRI';
+                    $isSelf = $currentPlatformUserId !== '' && $currentPlatformUserId === (string) ($user['_id'] ?? '');
+                    ?>
                     <div class="user-card">
                         <div class="user-header">
                             <h3><?= htmlspecialchars((string) ($user['email'] ?? '')) ?></h3>
                             <div class="user-actions">
+                                <?php if (!$isPlatformAdmin): ?>
                                 <button
                                     class="btn-icon delete-user-account"
                                     type="button"
@@ -76,12 +102,24 @@ renderConsoleLayoutStart(
                                     data-user-email="<?= htmlspecialchars((string) ($user['email'] ?? '')) ?>"
                                     title="Supprimer définitivement ce compte"
                                 >✕</button>
+                                <?php endif; ?>
                             </div>
                         </div>
                         <div class="user-details">
-                            <p><strong>Rôle :</strong>
-                                <span class="badge badge-info"><?= htmlspecialchars((string) ($user['role'] ?? '')) ?></span>
+                            <p><strong>Rôle plateforme :</strong>
+                                <span class="badge <?= $isPlatformAdmin ? 'badge-platform' : 'badge-info' ?>"><?= htmlspecialchars($roleLabel) ?></span>
+                                <?php if ($isSelf): ?>
+                                    <span class="badge badge-warning">Vous</span>
+                                <?php endif; ?>
                             </p>
+                            <button
+                                class="btn btn-secondary open-platform-role"
+                                type="button"
+                                data-user-id="<?= htmlspecialchars((string) $user['_id']) ?>"
+                                data-user-email="<?= htmlspecialchars((string) ($user['email'] ?? '')) ?>"
+                                data-user-role="<?= htmlspecialchars($roleKey) ?>"
+                                data-self="<?= $isSelf ? '1' : '0' ?>"
+                            >Gérer le rôle</button>
                             <p><strong>Statut :</strong>
                                 <span class="badge <?= ($user['status'] ?? '') === 'active' ? 'badge-success' : 'badge-warning' ?>">
                                     <?= ($user['status'] ?? '') === 'active' ? 'Actif' : 'Inactif' ?>
@@ -207,6 +245,27 @@ renderConsoleLayoutStart(
     </div>
 </div>
 
+<div class="modal-overlay" id="platformRoleModal">
+    <div class="modal-content role-modal">
+        <button class="modal-close" id="closePlatformRoleModal" type="button">×</button>
+        <div class="modal-header">
+            <h2>Rôle plateforme</h2>
+            <p id="platformRoleUserEmail"></p>
+        </div>
+        <div class="modal-body">
+            <p class="role-intro">Ce rôle vaut pour toute la plateforme GDRI. Il ne change pas le rôle du compte dans chaque entité.</p>
+            <div id="platformRoleChoices"></div>
+            <p class="role-self-note" id="platformRoleSelfNote" hidden>Vous ne pouvez pas modifier votre propre rôle depuis cette fiche.</p>
+            <div class="form-error" id="platformRoleError"></div>
+            <div class="form-success" id="platformRoleSuccess"></div>
+            <div class="modal-actions">
+                <button type="button" class="btn btn-secondary" id="cancelPlatformRole">Annuler</button>
+                <button type="button" class="btn btn-primary" id="savePlatformRole">Enregistrer</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <style>
 .section-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .section-title { display: flex; justify-content: space-between; align-items: center; }
@@ -220,6 +279,15 @@ renderConsoleLayoutStart(
 .badge-success { background: #d4edda; color: #155724; }
 .badge-warning { background: #fff3cd; color: #856404; }
 .badge-info { background: #d1ecf1; color: #0c5460; }
+.badge-platform { background: #d6d8fb; color: #2c2f7a; }
+.open-platform-role { margin: 0 0 12px; }
+.role-modal { max-width: 560px; }
+.role-intro { margin-top: 0; color: var(--color-gray); }
+.role-choice { display: block; border: 1px solid var(--color-light); border-radius: 8px; padding: 12px 14px; margin-bottom: 8px; cursor: pointer; }
+.role-choice.is-selected { border-color: #3b4cca; background: #f4f5ff; }
+.role-choice input { margin-right: 8px; }
+.role-choice p { margin: 6px 0 0 24px; color: #555; font-size: 0.9rem; }
+.role-self-note { margin: 8px 0 0; color: #856404; }
 .empty-state { text-align: center; padding: var(--spacing-xl); color: var(--color-gray); }
 .modal-actions { display: flex; justify-content: flex-end; gap: var(--spacing-md); margin-top: var(--spacing-lg); }
 </style>
@@ -228,6 +296,10 @@ renderConsoleLayoutStart(
 document.addEventListener('DOMContentLoaded', function() {
     const apiBaseUrl = '<?php echo getApiBaseUrl(); ?>';
     const jwtToken = '<?php echo getJWTToken(); ?>';
+    const platformRoles = <?= json_encode(array_values(array_map(function ($key, $meta) {
+        return ['key' => $key, 'label' => $meta['label'], 'description' => $meta['description']];
+    }, array_keys($platformRoleCatalog), $platformRoleCatalog)), JSON_UNESCAPED_UNICODE) ?>;
+    let platformRoleTarget = null;
 
     const openModal = (id) => { document.getElementById(id).style.display = 'flex'; };
     const closeModal = (id) => { document.getElementById(id).style.display = 'none'; };
@@ -239,10 +311,86 @@ document.addEventListener('DOMContentLoaded', function() {
     document.getElementById('closeCreateUserModal').addEventListener('click', () => closeModal('createUserModal'));
     document.getElementById('cancelCreateUserForm').addEventListener('click', () => closeModal('createUserModal'));
 
-    ['userModal', 'createUserModal'].forEach((id) => {
+    ['userModal', 'createUserModal', 'platformRoleModal'].forEach((id) => {
         document.getElementById(id).addEventListener('click', function(e) {
             if (e.target === this) closeModal(id);
         });
+    });
+
+    function renderPlatformRoleChoices(currentRole, locked) {
+        const box = document.getElementById('platformRoleChoices');
+        box.innerHTML = '';
+        platformRoles.forEach((role) => {
+            const label = document.createElement('label');
+            label.className = 'role-choice' + (role.key === currentRole ? ' is-selected' : '');
+            const input = document.createElement('input');
+            input.type = 'radio';
+            input.name = 'platformRole';
+            input.value = role.key;
+            input.checked = role.key === currentRole;
+            input.disabled = locked;
+            input.addEventListener('change', function() {
+                box.querySelectorAll('.role-choice').forEach((el) => el.classList.remove('is-selected'));
+                label.classList.add('is-selected');
+            });
+            const title = document.createElement('strong');
+            title.textContent = role.label;
+            const description = document.createElement('p');
+            description.textContent = role.description;
+            label.appendChild(input);
+            label.appendChild(title);
+            label.appendChild(description);
+            box.appendChild(label);
+        });
+    }
+
+    function openPlatformRole(button) {
+        platformRoleTarget = {
+            id: button.getAttribute('data-user-id'),
+            email: button.getAttribute('data-user-email') || '',
+            role: button.getAttribute('data-user-role') || '',
+            self: button.getAttribute('data-self') === '1'
+        };
+        document.getElementById('platformRoleUserEmail').textContent = platformRoleTarget.email;
+        document.getElementById('platformRoleError').style.display = 'none';
+        document.getElementById('platformRoleSuccess').style.display = 'none';
+        document.getElementById('platformRoleSelfNote').hidden = !platformRoleTarget.self;
+        document.getElementById('savePlatformRole').disabled = platformRoleTarget.self;
+        renderPlatformRoleChoices(platformRoleTarget.role, platformRoleTarget.self);
+        openModal('platformRoleModal');
+    }
+
+    document.getElementById('closePlatformRoleModal').addEventListener('click', () => closeModal('platformRoleModal'));
+    document.getElementById('cancelPlatformRole').addEventListener('click', () => closeModal('platformRoleModal'));
+    document.getElementById('savePlatformRole').addEventListener('click', async function() {
+        if (!platformRoleTarget || platformRoleTarget.self) return;
+        const selected = document.querySelector('input[name="platformRole"]:checked');
+        const formError = document.getElementById('platformRoleError');
+        const formSuccess = document.getElementById('platformRoleSuccess');
+        formError.style.display = 'none';
+        formSuccess.style.display = 'none';
+        if (!selected) {
+            formError.textContent = 'Choisissez un rôle plateforme.';
+            formError.style.display = 'block';
+            return;
+        }
+        this.disabled = true;
+        const response = await fetch(apiBaseUrl + '/users/' + encodeURIComponent(platformRoleTarget.id) + '/platform-role', {
+            method: 'PUT',
+            headers: { 'Authorization': 'Bearer ' + jwtToken, 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ role: selected.value })
+        });
+        const data = await response.json();
+        this.disabled = false;
+        if (!response.ok || !data.success) {
+            formError.textContent = data.message || 'Erreur lors de l’enregistrement';
+            formError.style.display = 'block';
+            return;
+        }
+        formSuccess.textContent = data.message || 'Rôle enregistré';
+        formSuccess.style.display = 'block';
+        setTimeout(() => window.location.reload(), 700);
     });
 
     async function loadAvailableUsers(entityId) {
@@ -321,6 +469,12 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     document.addEventListener('click', async function(e) {
+        const roleButton = e.target.closest('.open-platform-role');
+        if (roleButton) {
+            openPlatformRole(roleButton);
+            return;
+        }
+
         const button = e.target.closest('.delete-user-account');
         if (!button) return;
         const userId = button.getAttribute('data-user-id');

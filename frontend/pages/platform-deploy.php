@@ -58,6 +58,7 @@ renderConsolePageOpen(
     <p class="small text-muted" style="margin:0;">
         Pull <code>origin/develop</code> du CMS dans <code>C:\xampp\htdocs\gdri-dev</code>.
         Les modules déjà installés ne sont pas réécrits.
+        Depuis <code>test.gdri.fr</code>, le serveur test se relance tout seul.
         Coche <strong>Force</strong> seulement pour des fichiers runtime locaux.
     </p>
 </div>
@@ -220,23 +221,61 @@ renderConsolePageOpen(
     }
   }
 
+  function sleep(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  async function waitForTestServer(prefix) {
+    elLog.textContent = (prefix || '') + '\nRedémarrage du serveur test… reconnexion automatique.\n';
+    const started = Date.now();
+    let sawDown = false;
+    while (Date.now() - started < 90000) {
+      await sleep(2000);
+      try {
+        const res = await fetch(API + '/admin/deploy/status', { headers: authHeaders() });
+        const json = await res.json();
+        if (json.success && (sawDown || Date.now() - started > 12000)) {
+          renderStatus(json.data || {});
+          elLog.textContent += '\nServeur test relancé.\n';
+          setBusy(false);
+          return;
+        }
+      } catch (e) {
+        sawDown = true;
+        elLog.textContent += '.';
+      }
+    }
+    elLog.textContent += '\nLe serveur test ne répond pas encore. Recharge la page dans un moment.\n';
+    setBusy(false);
+  }
+
   btnTest.addEventListener('click', async function () {
     if (!confirm('Lancer la mise à jour TEST (git pull develop dans gdri-dev) ?')) return;
     setBusy(true);
     elLog.textContent = 'Lancement mise à jour code TEST…\n';
+    const restart = !!optRestart.checked;
     try {
       const res = await fetch(API + '/admin/deploy/update-test', {
         method: 'POST',
         headers: authHeaders(),
         body: JSON.stringify({
-          restartBackend: !!optRestart.checked,
+          restartBackend: restart,
           force: !!optForce.checked
         })
       });
       const json = await res.json();
-      elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
+      const log = (json.data && json.data.log) ? json.data.log : (json.message || '');
+      elLog.textContent = log;
+      if (json.selfRestart) {
+        await waitForTestServer(log);
+        return;
+      }
       if (!json.success) alert(json.message || 'Échec');
     } catch (e) {
+      if (restart) {
+        await waitForTestServer(elLog.textContent + '\nConnexion coupée pendant le redémarrage.');
+        return;
+      }
       elLog.textContent += '\nErreur: ' + e.message;
       alert(e.message);
     }

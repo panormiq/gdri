@@ -24,6 +24,10 @@
 .PARAMETER RestartBackend
   Relance le backend correspondant apres le pull
 
+.PARAMETER RestartOnly
+  Ne fait pas de git. Relance seulement le backend TEST, apres une courte pause
+  pour laisser la reponse HTTP partir (relance depuis le site test lui-meme).
+
 .EXAMPLE
   .\Update-From-Git.ps1 -Target Test -RestartBackend
 #>
@@ -37,7 +41,8 @@ param(
     [string]$Branch = '',
 
     [switch]$Force,
-    [switch]$RestartBackend
+    [switch]$RestartBackend,
+    [switch]$RestartOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -84,6 +89,13 @@ Write-Msg ("Branche  : {0}" -f $Branch)
 Write-Msg ("Backend  : port {0}" -f $port)
 Write-Host ''
 
+if ($RestartOnly) {
+    if ($Target -ne 'Test') {
+        throw 'RestartOnly est reserve au backend TEST.'
+    }
+    Write-Msg 'Relance differee du backend test...' 'Yellow'
+    Start-Sleep -Seconds 3
+} else {
 $git = Get-Command git -ErrorAction SilentlyContinue
 if (-not $git) {
     throw 'git introuvable dans le PATH'
@@ -130,8 +142,9 @@ Write-Host ''
 Write-Msg ("OK - code a jour sur {0} ({1})" -f $Branch, $ProjectRoot) 'Green'
 git log -1 --oneline
 Write-Host ''
+}
 
-if ($RestartBackend) {
+if ($RestartBackend -or $RestartOnly) {
     Write-Msg ("Arret eventuel du process sur le port {0}..." -f $port) 'Cyan'
     $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     if ($conns) {

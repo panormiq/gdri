@@ -1,0 +1,16 @@
+{
+  "order": 20,
+  "id": "concepteur-workflow",
+  "title": "Concepteur de workflow",
+  "role": "Pose le graphe : blocs, liens, rôle de chaque bloc. Il ne rédige ni prompt ni code.",
+  "does": [
+    "Pose les blocs et les liens",
+    "Dit le rôle de chaque bloc"
+  ],
+  "doesNot": [
+    "Ne rédige pas le prompt",
+    "N'écrit pas le code"
+  ],
+  "input": "workflows/demande.md",
+  "output": "workflows/graphe.md"
+}

@@ -79,8 +79,7 @@ body:has(#ugap-gdri-host) {
     flex-direction: column;
     min-height: 100vh;
 }
-body:has(#ugap-gdri-host) > .header,
-body:has(#ugap-gdri-host) > .dev-banner {
+body:has(#ugap-gdri-host) > .header {
     flex-shrink: 0;
 }
 body:has(#ugap-gdri-host) > .section {
