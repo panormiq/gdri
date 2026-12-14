@@ -8,7 +8,8 @@
   A lancer apres le pull du CMS.
   Si le depot CMS versionne encore modules/, la sync ne fait rien
   (c'est le cas de la production tant que master n'a pas bascule).
-  Les fichiers ignores deja presents (uploads, audio) sont conserves.
+  Si des modules sont deja installes, ils ne sont pas reecrits.
+  Un dossier modules vide recoit seulement la liste par defaut.
 #>
 
 [CmdletBinding()]
@@ -52,13 +53,17 @@ if (-not (Test-Path $gitMeta)) {
     if ($LASTEXITCODE -ne 0) { throw 'git remote add modules a echoue' }
 }
 
-Write-Msg ("Fetch modules origin/{0}..." -f $Branch) 'Cyan'
-git -C $modulesPath fetch origin $Branch
-if ($LASTEXITCODE -ne 0) { throw 'git fetch modules a echoue' }
+if ((Split-Path $ProjectRoot -Leaf) -ne 'gdri-dev') {
+    Write-Msg 'Sync selective reservee a gdri-dev.' 'Yellow'
+    exit 0
+}
 
-Write-Msg ("Checkout modules {0}..." -f $Branch) 'Cyan'
-git -C $modulesPath checkout -B $Branch ("origin/{0}" -f $Branch)
-if ($LASTEXITCODE -ne 0) { throw 'git checkout modules a echoue' }
+$nodeScript = Join-Path $ProjectRoot 'backend\scripts\test-modules.js'
+if (-not (Test-Path $nodeScript)) {
+    throw 'Script introuvable: backend\scripts\test-modules.js'
+}
 
-git -C $modulesPath log -1 --oneline
-Write-Msg ("Modules a jour ({0})" -f $Branch) 'Green'
+Write-Msg 'Verification des modules (sans reecrire ceux deja installes)...' 'Cyan'
+& node $nodeScript ensure "--root=$ProjectRoot"
+if ($LASTEXITCODE -ne 0) { throw 'Verification des modules echouee.' }
+Write-Msg 'Modules verifies.' 'Green'

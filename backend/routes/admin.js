@@ -236,6 +236,62 @@ function triggeredByFromReq(req) {
   };
 }
 
+function testModulesScript() {
+  return path.join(resolveTestRoot(), 'backend', 'scripts', 'test-modules.js');
+}
+
+function runTestModules(command, names) {
+  return new Promise((resolve, reject) => {
+    const scriptPath = testModulesScript();
+    if (!fs.existsSync(scriptPath)) {
+      return reject(new Error('Script introuvable: ' + scriptPath));
+    }
+    const root = resolveTestRoot();
+    const args = [scriptPath, command].concat(names || []).concat(['--root=' + root]);
+    const child = spawn(process.execPath, args, {
+      cwd: path.join(root, 'backend'),
+      windowsHide: true,
+      env: { ...process.env, GDRI_PROJECT_ROOT: root }
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
+    child.stderr.on('data', (chunk) => { stderr += chunk.toString(); });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      resolve({ code: code == null ? 1 : code, stdout, stderr });
+    });
+  });
+}
+
+function runTestModulesJob(action, command, names, triggeredBy) {
+  return new Promise((resolve, reject) => {
+    if (deployState.running) {
+      return reject(new Error('Une operation est deja en cours'));
+    }
+    beginDeployState(action, triggeredBy);
+    const scriptPath = testModulesScript();
+    const root = resolveTestRoot();
+    const args = [scriptPath, command].concat(names || []).concat(['--root=' + root]);
+    appendDeployLog('node ' + args.join(' ') + '\n');
+    const child = spawn(process.execPath, args, {
+      cwd: path.join(root, 'backend'),
+      windowsHide: true,
+      env: { ...process.env, GDRI_PROJECT_ROOT: root }
+    });
+    child.stdout.on('data', appendDeployLog);
+    child.stderr.on('data', appendDeployLog);
+    child.on('error', (err) => {
+      finishDeployState(1, err.message);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      finishDeployState(code);
+      resolve(getDeployState());
+    });
+  });
+}
+
 function createAdminRouter(app, db) {
   const router = express.Router();
 
@@ -316,6 +372,65 @@ function createAdminRouter(app, db) {
       });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message || 'Erreur status deploy' });
+    }
+  });
+
+  router.get('/deploy/modules', authenticateJWT, requireDeployAccess, async (req, res) => {
+    try {
+      const result = await runTestModules('status');
+      if (result.code !== 0) {
+        return res.status(500).json({
+          success: false,
+          message: (result.stderr || result.stdout || 'Echec lecture des modules').trim()
+        });
+      }
+      const catalog = JSON.parse(result.stdout);
+      res.json({ success: true, data: catalog });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message || 'Echec lecture des modules' });
+    }
+  });
+
+  router.post('/deploy/modules/apply', authenticateJWT, requireDeployAccess, async (req, res) => {
+    if (getDeployState().running) {
+      return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+    }
+    const names = Array.isArray(req.body?.names) ? req.body.names.map((n) => String(n)) : [];
+    if (!names.length) {
+      return res.status(400).json({ success: false, message: 'Selectionne au moins un module.' });
+    }
+    try {
+      const result = await runTestModulesJob('modules-apply', 'apply', names, triggeredByFromReq(req));
+      res.json({
+        success: result.exitCode === 0,
+        message: result.exitCode === 0
+          ? 'Modules selectionnes mis a jour. Relance le backend test pour charger le code.'
+          : 'Mise a jour des modules terminee avec erreur.',
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message || 'Echec mise a jour des modules' });
+    }
+  });
+
+  router.post('/deploy/reset-test', authenticateJWT, requireDeployAccess, async (req, res) => {
+    if (req.body?.confirm !== 'RESET-TEST') {
+      return res.status(400).json({ success: false, message: 'Confirmation refusee.' });
+    }
+    if (getDeployState().running) {
+      return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+    }
+    try {
+      const result = await runTestModulesJob('reset-test', 'reset', [], triggeredByFromReq(req));
+      res.json({
+        success: result.exitCode === 0,
+        message: result.exitCode === 0
+          ? 'Site de test reinitialise (utilisateurs conserves, modules par defaut reinstalles). Relance le backend test.'
+          : 'Reset termine avec erreur.',
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message || 'Echec reset TEST' });
     }
   });
 

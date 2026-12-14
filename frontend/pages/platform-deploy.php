@@ -25,8 +25,8 @@ renderConsolePageOpen(
     <strong>Qui peut quoi ?</strong>
     <ul style="margin: 0.5rem 0 0; padding-left: 1.2rem;">
         <li><strong>Console (ici)</strong> — rôle <code>DEV</code> ou <code>ADMIN_GDRI</code> :
-            pull <code>develop</code> du CMS et des modules (<code>gdri-modules</code>) → dossier <code>gdri-dev</code> / <code>test.gdri.fr</code>,
-            et sync Mongo prod → test.</li>
+            pull <code>develop</code> du CMS vers <code>gdri-dev</code> / <code>test.gdri.fr</code>,
+            mise à jour des modules au choix, reset du site de test, et sync Mongo prod → test.</li>
         <li><strong>PROD</strong> — manuel uniquement (merge GitHub + <code>git pull</code> dans <code>htdocs/gdri</code>).</li>
         <?php if ($isDevOnly): ?>
         <li>Ton compte <code>DEV</code> n’a accès qu’à cette page sur la prod.</li>
@@ -56,8 +56,39 @@ renderConsolePageOpen(
         </label>
     </div>
     <p class="small text-muted" style="margin:0;">
-        Pull <code>origin/develop</code> dans <code>C:\xampp\htdocs\gdri-dev</code>.
+        Pull <code>origin/develop</code> du CMS dans <code>C:\xampp\htdocs\gdri-dev</code>.
+        Les modules déjà installés ne sont pas réécrits.
         Coche <strong>Force</strong> seulement pour des fichiers runtime locaux.
+    </p>
+</div>
+
+<div class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
+    <h3 style="margin-top: 0;">Modules TEST</h3>
+    <p id="cms-version" class="small" style="margin-top:0;">Chargement des versions…</p>
+    <div style="overflow:auto;">
+        <table class="table table-sm" id="module-table" style="margin-bottom:0.75rem;">
+            <thead>
+                <tr>
+                    <th></th>
+                    <th>Module</th>
+                    <th>Installé</th>
+                    <th>develop</th>
+                    <th>État</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;">
+        <button type="button" id="btn-modules-refresh" class="btn btn-outline-secondary btn-sm">Actualiser les versions</button>
+        <button type="button" id="btn-modules-apply" class="btn btn-primary btn-sm">Mettre à jour la sélection</button>
+        <button type="button" id="btn-reset-test" class="btn btn-outline-danger btn-sm">Reset TEST</button>
+    </div>
+    <p class="small text-muted" style="margin:0.75rem 0 0;">
+        Chaque ligne compare le dossier installé à la branche <code>develop</code> de <code>gdri-modules</code>.
+        Après un reset, seuls les modules par défaut (Annuaire / contacts, IA, Prompt) sont réinstallés.
+        Les comptes de <code>GDR-INNOVATION-TEST</code> restent. Les bases <code>GDR-ENTREPRISE-*</code> et la production ne sont pas touchées.
+        Relance le backend test après un changement de modules.
     </p>
 </div>
 
@@ -89,6 +120,11 @@ renderConsolePageOpen(
   const elLog = document.getElementById('deploy-log');
   const btnTest = document.getElementById('btn-update-test');
   const btnSync = document.getElementById('btn-sync-data');
+  const btnRefresh = document.getElementById('btn-modules-refresh');
+  const btnApply = document.getElementById('btn-modules-apply');
+  const btnReset = document.getElementById('btn-reset-test');
+  const elCms = document.getElementById('cms-version');
+  const moduleBody = document.querySelector('#module-table tbody');
   const optRestart = document.getElementById('opt-restart');
   const optForce = document.getElementById('opt-force');
 
@@ -102,6 +138,49 @@ renderConsolePageOpen(
   function setBusy(busy) {
     btnTest.disabled = busy;
     btnSync.disabled = busy;
+    btnRefresh.disabled = busy;
+    btnApply.disabled = busy;
+    btnReset.disabled = busy;
+  }
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+
+  function stateLabel(state) {
+    if (state === 'current') return 'à jour';
+    if (state === 'behind') return 'mise à jour disponible';
+    if (state === 'absent') return 'non installé';
+    return state || '—';
+  }
+
+  function renderCatalog(data) {
+    const cms = data.cms || {};
+    const behind = Number(cms.behind || 0);
+    elCms.textContent = 'CMS develop : ' + (cms.head || '—')
+      + ' — distant ' + (cms.remote || '—')
+      + (behind > 0 ? ' — en retard de ' + behind + ' commit(s). Utilise « Mettre à jour TEST ».' : ' — à jour.');
+    moduleBody.innerHTML = '';
+    (data.modules || []).forEach(function (mod) {
+      const tr = document.createElement('tr');
+      const checked = mod.state === 'behind' || (mod.default && !mod.installed);
+      tr.innerHTML = '<td><input type="checkbox" class="mod-pick" value="' + esc(mod.name) + '"' + (checked ? ' checked' : '') + '></td>'
+        + '<td>' + esc(mod.displayName) + (mod.default ? ' <span class="badge badge-secondary">défaut</span>' : '') + '<br><code>' + esc(mod.name) + '</code></td>'
+        + '<td>' + (mod.installed ? esc(mod.version || 'installé') : '—') + '</td>'
+        + '<td>' + esc(mod.remoteVersion || '—') + '</td>'
+        + '<td>' + esc(stateLabel(mod.state)) + '</td>';
+      moduleBody.appendChild(tr);
+    });
+  }
+
+  async function loadModules() {
+    elCms.textContent = 'Lecture de develop…';
+    const res = await fetch(API + '/admin/deploy/modules', { headers: authHeaders() });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || 'Erreur modules');
+    renderCatalog(json.data || {});
   }
 
   function renderStatus(data) {
@@ -164,6 +243,66 @@ renderConsolePageOpen(
     await loadStatus();
   });
 
+  btnRefresh.addEventListener('click', async function () {
+    setBusy(true);
+    try {
+      await loadModules();
+    } catch (e) {
+      elCms.textContent = 'Erreur: ' + e.message;
+    }
+    setBusy(false);
+  });
+
+  btnApply.addEventListener('click', async function () {
+    const names = Array.from(document.querySelectorAll('.mod-pick:checked')).map(function (el) { return el.value; });
+    if (!names.length) {
+      alert('Coche au moins un module.');
+      return;
+    }
+    if (!confirm('Mettre à jour uniquement : ' + names.join(', ') + ' ?')) return;
+    setBusy(true);
+    elLog.textContent = 'Mise à jour des modules…\n';
+    try {
+      const res = await fetch(API + '/admin/deploy/modules/apply', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ names: names })
+      });
+      const json = await res.json();
+      elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
+      if (!json.success) alert(json.message || 'Échec');
+      else alert(json.message || 'Terminé');
+    } catch (e) {
+      elLog.textContent += '\nErreur: ' + e.message;
+      alert(e.message);
+    }
+    try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
+    await loadStatus();
+  });
+
+  btnReset.addEventListener('click', async function () {
+    const ok = confirm('Reset du site de test ?\n\nLes modules installés sont retirés.\nAnnuaire, IA et Prompt sont réinstallés depuis develop.\nGDR-INNOVATION-TEST est vidée, sauf les utilisateurs.\nLa production et les bases entreprise ne sont pas touchées.');
+    if (!ok) return;
+    setBusy(true);
+    elLog.textContent = 'Reset TEST…\n';
+    try {
+      const res = await fetch(API + '/admin/deploy/reset-test', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ confirm: 'RESET-TEST' })
+      });
+      const json = await res.json();
+      elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
+      if (!json.success) alert(json.message || 'Échec');
+      else alert(json.message || 'Terminé');
+    } catch (e) {
+      elLog.textContent += '\nErreur: ' + e.message;
+      alert(e.message);
+    }
+    try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
+    await loadStatus();
+  });
+
   btnSync.addEventListener('click', async function () {
     if (!confirm('Écraser GDR-INNOVATION-TEST avec une copie de GDR-INNOVATION (prod) ?')) return;
     setBusy(true);
@@ -185,6 +324,7 @@ renderConsolePageOpen(
   });
 
   loadStatus();
+  loadModules().catch(function (e) { elCms.textContent = 'Erreur: ' + e.message; });
   setInterval(function () {
     // Poll léger si une op est en cours
     if (btnTest.disabled) loadStatus();
