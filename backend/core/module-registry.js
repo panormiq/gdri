@@ -17,6 +17,15 @@ const path = require('path');
 const BACKEND_ROOT = path.resolve(__dirname, '..');
 const PROJECT_ROOT = path.resolve(BACKEND_ROOT, '..');
 
+/**
+ * Dossiers ignorés à la découverte.
+ * Un nom qui commence par « _ » est un gabarit (ex. modules/_vierge), pas un module à charger.
+ * Un nom qui commence par « . » est un dossier technique.
+ */
+function isIgnoredModuleDir(name) {
+  return !name || name.startsWith('.') || name.startsWith('_');
+}
+
 class ModuleRegistry {
   constructor() {
     this.modules = new Map();
@@ -51,6 +60,9 @@ class ModuleRegistry {
     const modules = fs.readdirSync(this.coreModulesPath);
 
     for (const moduleName of modules) {
+      if (isIgnoredModuleDir(moduleName)) {
+        continue;
+      }
       const modulePath = path.join(this.coreModulesPath, moduleName);
       const packagePath = path.join(modulePath, 'package.json');
       this.registerModule(moduleName, modulePath, packagePath, 'backend/modules');
@@ -64,6 +76,9 @@ class ModuleRegistry {
 
     const modules = fs.readdirSync(this.externalModulesRoot);
     for (const moduleName of modules) {
+      if (isIgnoredModuleDir(moduleName)) {
+        continue;
+      }
       const moduleRoot = path.join(this.externalModulesRoot, moduleName);
       const modulePath = path.join(moduleRoot, 'backend');
       const packagePath = path.join(modulePath, 'package.json');

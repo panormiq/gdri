@@ -1,0 +1,57 @@
+<?php
+/**
+ * Gabarit de page — à copier vers :
+ *   frontend/pages/modules/vierge.php
+ *
+ * Les require ci-dessous sont relatifs à frontend/pages/modules/.
+ * Ne laissez pas ce fichier sous modules/ : Apache l'exécuterait au mauvais endroit.
+ * Renommez VIERGE / vierge en même temps que le reste du module.
+ */
+
+require_once '../../config/config.php';
+require_once '../../auth/session.php';
+require_once '../../includes/functions.php';
+require_once '../../includes/jwt-helper.php';
+require_once '../../includes/entity-console-nav.php';
+
+if (!hasRole(ROLE_ADMIN_GDRI) && !hasRole(ROLE_ADMIN_ENTITY) && !hasRole(ROLE_USER_ENTITY)) {
+    redirect(url('pages/dashboard.php'));
+}
+
+$_SESSION['gdri_workspace_mode'] = 'user';
+
+$page_title = 'Module vierge';
+$assetBase = '/modules/vierge/frontend';
+$jwt_token = getJWTToken();
+$api_base_url = rtrim(getApiBaseUrl(), '/');
+$cssFile = __DIR__ . '/../../../modules/vierge/frontend/assets/css/module.css';
+$jsApi = __DIR__ . '/../../../modules/vierge/frontend/assets/js/apiCall.js';
+$jsApp = __DIR__ . '/../../../modules/vierge/frontend/assets/js/module-app.js';
+
+require_once '../../includes/header.php';
+renderConsoleLayoutStart(
+    'Module vierge',
+    'Remplacez ce sous-titre par ce que l\'écran permet de faire.'
+);
+?>
+
+<link rel="stylesheet" href="<?= htmlspecialchars($assetBase) ?>/assets/css/module.css?v=<?= (int)@filemtime($cssFile) ?>">
+
+<div class="vierge-page">
+    <p id="vierge-status" class="alert alert-secondary">Prêt.</p>
+    <button type="button" class="btn btn-primary" id="vierge-btn-load">Charger les éléments</button>
+    <ul id="vierge-list" class="vierge-list"></ul>
+</div>
+
+<script>
+window.VIERGE_CONFIG = {
+    apiBase: <?= json_encode($api_base_url, JSON_UNESCAPED_UNICODE) ?>,
+    jwt: <?= json_encode($jwt_token, JSON_UNESCAPED_UNICODE) ?>
+};
+</script>
+<script src="<?= htmlspecialchars($assetBase) ?>/assets/js/apiCall.js?v=<?= (int)@filemtime($jsApi) ?>"></script>
+<script src="<?= htmlspecialchars($assetBase) ?>/assets/js/module-app.js?v=<?= (int)@filemtime($jsApp) ?>"></script>
+
+<?php
+renderConsoleLayoutEnd();
+require_once '../../includes/footer.php';

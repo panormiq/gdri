@@ -28,7 +28,7 @@ function buildEntityConfigItems(array $authorized_service_slugs = []) {
     $modules_root = realpath(__DIR__ . '/../../modules');
     if ($modules_root && is_dir($modules_root)) {
         foreach (scandir($modules_root) as $module_dir) {
-            if ($module_dir === '.' || $module_dir === '..') {
+            if ($module_dir === '.' || $module_dir === '..' || (isset($module_dir[0]) && $module_dir[0] === '_')) {
                 continue;
             }
 

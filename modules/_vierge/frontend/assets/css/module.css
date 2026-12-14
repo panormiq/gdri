@@ -1,0 +1,20 @@
+/**
+ * Styles du module vierge.
+ * Préfixe des classes : vierge-  (à renommer avec le slug du module).
+ */
+
+.vierge-page {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 720px;
+}
+
+.vierge-list {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.vierge-list li {
+  margin: 0.25rem 0;
+}

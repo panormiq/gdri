@@ -1,0 +1,27 @@
+{
+  "name": "vierge",
+  "displayName": "Module vierge",
+  "version": "0.0.0",
+  "description": "Gabarit de module. Ne pas activer ce dossier : copiez-le (voir LISEZMOI.md).",
+  "icon": "🧩",
+  "author": "GDR-Innovation",
+  "main": "index.js",
+  "enabled": false,
+  "routes": ["/api/vierge"],
+  "type": "commonjs",
+  "dependencies": {},
+  "requiredServices": [],
+  "compatibleVersion": ">=1.0.0",
+  "catalog": {
+    "type": "app",
+    "visibility": "hidden"
+  },
+  "app": {
+    "id": "vierge",
+    "label": "Module vierge",
+    "description": "Gabarit. Remplacez ce texte par ce que fait le module.",
+    "category": "operations",
+    "tags": ["gabarit"],
+    "entryPath": "/modules/vierge"
+  }
+}
