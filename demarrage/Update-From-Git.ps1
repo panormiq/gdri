@@ -123,6 +123,9 @@ if ($LASTEXITCODE -ne 0) {
     throw 'git pull a echoue (fast-forward impossible ?). Resolvez puis reessayez.'
 }
 
+Write-Msg 'Synchronisation du depot modules...' 'Cyan'
+& (Join-Path $ScriptDir 'Sync-Modules.ps1') -ProjectRoot $ProjectRoot -Branch $Branch
+
 Write-Host ''
 Write-Msg ("OK - code a jour sur {0} ({1})" -f $Branch, $ProjectRoot) 'Green'
 git log -1 --oneline

@@ -72,3 +72,6 @@ ssl-certs/*.pem
 # Fichiers de build
 dist/
 build/
+
+# Modules métier : dépôt panormiq/gdri-modules, cloné ici par demarrage/Sync-Modules.ps1
+/modules/

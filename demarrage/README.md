@@ -33,4 +33,10 @@ Scripts : `gdri-dev\demarrage\` (et copie après merge dans `gdri\demarrage\`).
 4. Merge `develop` → `master` sur GitHub
 5. Sur le serveur : **`11-update-prod.bat`** ou `git pull` dans `htdocs\gdri` (pas depuis la console)
 
+### Modules
+
+Le dossier `modules/` du site de test n’est plus dans ce dépôt. Il vient de [panormiq/gdri-modules](https://github.com/panormiq/gdri-modules), branche `develop`. `Update-From-Git.ps1` le met à jour après le pull du CMS.
+
+La production (`master`) contient encore les modules dans ce dépôt, jusqu’au même basculement.
+
 Voir `install\LOCAL-VS-PROD.md`.

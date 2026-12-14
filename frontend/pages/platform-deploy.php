@@ -25,7 +25,7 @@ renderConsolePageOpen(
     <strong>Qui peut quoi ?</strong>
     <ul style="margin: 0.5rem 0 0; padding-left: 1.2rem;">
         <li><strong>Console (ici)</strong> — rôle <code>DEV</code> ou <code>ADMIN_GDRI</code> :
-            pull <code>develop</code> → dossier <code>gdri-dev</code> / <code>test.gdri.fr</code>,
+            pull <code>develop</code> du CMS et des modules (<code>gdri-modules</code>) → dossier <code>gdri-dev</code> / <code>test.gdri.fr</code>,
             et sync Mongo prod → test.</li>
         <li><strong>PROD</strong> — manuel uniquement (merge GitHub + <code>git pull</code> dans <code>htdocs/gdri</code>).</li>
         <?php if ($isDevOnly): ?>
