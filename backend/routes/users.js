@@ -15,7 +15,8 @@ const { getMailModule, ensureContactForEntityUserByEntrepriseId } = require('../
 const mailModule = getMailModule();
 const {
   resolveInitialUserServiceIds,
-  resolveUserEntityServices
+  resolveUserEntityServices,
+  loadEntityAuthorizedServices
 } = require('../core/entity-user-services');
 
 const TOKEN_INVITE_TTL_HOURS = 48;
@@ -927,6 +928,9 @@ router.get('/me/services-context', authenticateJWT, async (req, res) => {
         bypassUserRestrictions: role === 'ADMIN_GDRI'
       });
       services = resolved.services;
+      if ((!services || services.length === 0) && (role === 'ADMIN_GDRI' || role === 'ADMIN_ENTITY')) {
+        services = await loadEntityAuthorizedServices(db, currentEntrepriseId);
+      }
     }
 
     res.json({

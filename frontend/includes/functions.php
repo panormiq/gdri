@@ -1416,32 +1416,69 @@ function buildLegacyHubItems(array $authorized_service_slugs = [], $includeConfi
  * Charge le catalogue services de l'entité courante.
  * @return array<int, array<string, mixed>>
  */
+function fetchGdriApiJson($path) {
+    if (!function_exists('getJWTToken')) {
+        require_once __DIR__ . '/jwt-helper.php';
+    }
+    $token = getJWTToken();
+    $apiBase = rtrim(getApiBaseUrl(), '/');
+    if (!$token || !$apiBase) {
+        return null;
+    }
+    $ch = curl_init($apiBase . $path);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_HTTPHEADER, [
+        'Authorization: Bearer ' . $token,
+        'Content-Type: application/json'
+    ]);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 20);
+    $raw = curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    if ($code < 200 || $code >= 300) {
+        return null;
+    }
+    $decoded = json_decode((string) $raw, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+function normalizeCatalogServiceRow(array $service) {
+    if (empty($service['_id']) && !empty($service['id'])) {
+        $service['_id'] = (string) $service['id'];
+    }
+    return $service;
+}
+
+function fetchEntityAuthorizedServicesFallback() {
+    $entityId = (string) ($_SESSION['currentEntrepriseId'] ?? $_SESSION['entrepriseId'] ?? '');
+    $path = '/entity-user-config';
+    if ($entityId !== '') {
+        $path .= '?entity_id=' . rawurlencode($entityId);
+    }
+    $decoded = fetchGdriApiJson($path);
+    $rows = (is_array($decoded) && is_array($decoded['data']['services'] ?? null)) ? $decoded['data']['services'] : [];
+    $services = [];
+    foreach ($rows as $row) {
+        if (is_array($row)) {
+            $services[] = normalizeCatalogServiceRow($row);
+        }
+    }
+    return dedupeServicesCatalog($services);
+}
+
 function fetchEntityServicesCatalog() {
     try {
-        if (!function_exists('getJWTToken')) {
-            require_once __DIR__ . '/jwt-helper.php';
+        $decoded = fetchGdriApiJson('/users/me/services-context');
+        $services = (is_array($decoded) && is_array($decoded['data']['services'] ?? null)) ? $decoded['data']['services'] : [];
+        $services = dedupeServicesCatalog($services);
+        if (!empty($services)) {
+            return $services;
         }
-        $token = getJWTToken();
-        $apiBase = rtrim(getApiBaseUrl(), '/');
-        if (!$token || !$apiBase) {
-            return [];
+        $role = function_exists('getUserRole') ? (string) getUserRole() : '';
+        if ($role === 'ADMIN_GDRI' || $role === 'ADMIN_ENTITY') {
+            return fetchEntityAuthorizedServicesFallback();
         }
-        $ch = curl_init($apiBase . '/users/me/services-context');
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_HTTPHEADER, [
-            'Authorization: Bearer ' . $token,
-            'Content-Type: application/json'
-        ]);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 20);
-        $raw = curl_exec($ch);
-        $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
-        if ($code < 200 || $code >= 300) {
-            return [];
-        }
-        $decoded = json_decode((string) $raw, true);
-        $services = is_array($decoded['data']['services'] ?? null) ? $decoded['data']['services'] : [];
-        return dedupeServicesCatalog($services);
+        return [];
     } catch (Exception $e) {
         return [];
     }

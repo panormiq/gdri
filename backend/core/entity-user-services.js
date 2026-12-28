@@ -140,6 +140,17 @@ async function resolveUserEntityServices(db, options) {
   };
 }
 
+async function loadEntityAuthorizedServices(db, entityId) {
+  const entityIdStr = String(entityId || '');
+  if (!/^[a-f0-9]{24}$/i.test(entityIdStr)) return [];
+  const entity = await db.collection('entities').findOne({ _id: new ObjectId(entityIdStr) });
+  if (!entity) return [];
+  const authorizedIds = toServiceObjectIds(entity.services_authorized);
+  if (!authorizedIds.length) return [];
+  const services = await db.collection('services').find({ _id: { $in: authorizedIds } }).toArray();
+  return dedupeServices(services).filter((s) => !isInfrastructureService(s));
+}
+
 /**
  * Calcule services_authorized initiaux pour un nouvel utilisateur invité.
  */
@@ -162,5 +173,6 @@ module.exports = {
   isInfrastructureService,
   resolveInitialUserServiceIds,
   resolveMembershipRoleForEntity,
-  resolveUserEntityServices
+  resolveUserEntityServices,
+  loadEntityAuthorizedServices
 };
