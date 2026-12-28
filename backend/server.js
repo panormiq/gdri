@@ -19,6 +19,7 @@ const EntrepriseDatabaseService = require('./services/EntrepriseDatabaseService'
 const { ObjectId } = require('mongodb');
 const moduleRegistry = require('./core/module-registry');
 const { loadModules } = require('./core/module-loader');
+const { applyModuleLicenses } = require('./core/module-license');
 const { loadConnectors } = require('./core/connectors/connector-loader');
 const { loadAgentFlows } = require('./core/agent-flow/agent-flow-loader');
 const createConnectorsRouter = require('./routes/connectors');
@@ -242,6 +243,9 @@ async function start() {
     // 2. Découverte des modules
     console.log('🔍 Découverte des modules...');
     await moduleRegistry.discoverModules();
+
+    // 2a. Apres decouverte : ne garder que les modules sous licence
+    await applyModuleLicenses();
 
     // 2b. Synchroniser le catalogue services Mongo depuis les modules découverts
     await syncServicesCatalogFromModules();

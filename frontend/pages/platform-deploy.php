@@ -17,7 +17,7 @@ $isDevOnly = canAccessDeployConsoleOnly();
 require_once __DIR__ . '/../includes/header.php';
 renderConsolePageOpen(
     'Déploiement',
-    'Serveur TEST, modules au choix, et données de test. La production reste en déploiement manuel.'
+    'Serveur TEST, serveur de modules, modules au choix, et données de test. La production reste en déploiement manuel.'
 );
 ?>
 
@@ -70,7 +70,7 @@ renderConsolePageOpen(
     <strong>Qui peut quoi ?</strong>
     <ul style="margin: 0.5rem 0 0; padding-left: 1.2rem;">
         <li><strong>Console (ici)</strong> — rôle <code>DEV</code> ou <code>ADMIN_GDRI</code> :
-            allumer ou éteindre le serveur TEST, mettre à jour le CMS, mettre à jour ou charger un module,
+            allumer ou éteindre le serveur TEST et le serveur de modules, mettre à jour le CMS, mettre à jour ou charger un module,
             reset du site de test, et sync Mongo prod → test.</li>
         <li><strong>PROD</strong> — manuel uniquement (merge GitHub + <code>git pull</code> dans <code>htdocs/gdri</code>).</li>
         <?php if ($isDevOnly): ?>
@@ -103,8 +103,32 @@ renderConsolePageOpen(
     <pre id="deploy-git" class="small" style="background:#f6f8fa;padding:0.75rem;border-radius:6px;overflow:auto;min-height:4rem;">Chargement…</pre>
     <p id="deploy-last" class="small text-muted" style="margin-bottom:0;"></p>
     <p class="small text-muted" style="margin:0.6rem 0 0;">
-        <strong>Mettre à jour</strong> fait le pull <code>origin/develop</code> du CMS, puis relance le serveur s’il est allumé.
+        <strong>Mettre à jour</strong> fait le pull <code>origin/develop</code> du CMS, puis relance le serveur TEST (port 3001) s’il est allumé.
         Les modules déjà installés se mettent à jour un par un dans la liste ci-dessous.
+    </p>
+</div>
+
+<div class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
+    <h3 style="margin-top: 0;">Serveur de modules</h3>
+    <div class="deploy-server-row" style="margin-bottom: 1rem;">
+        <div>
+            <div class="deploy-server-state">
+                <span id="module-server-dot" class="deploy-dot" aria-hidden="true"></span>
+                <strong id="module-server-state">Lecture…</strong>
+            </div>
+            <p class="small text-muted" style="margin: 0.35rem 0 0;">
+                licences et téléchargement · port <code>3002</code> · dossier <code>module-server</code>
+            </p>
+            <p id="module-server-detail" class="small text-muted" style="margin: 0.25rem 0 0;"></p>
+        </div>
+        <div class="deploy-actions">
+            <button type="button" id="btn-module-server-toggle" class="btn btn-primary">Allumer</button>
+            <button type="button" id="btn-module-server-update" class="btn btn-secondary">Mettre à jour</button>
+        </div>
+    </div>
+    <p class="small text-muted" style="margin:0;">
+        <strong>Mettre à jour</strong> installe les dépendances du serveur de modules, puis le relance.
+        Le code de ce serveur arrive avec le pull CMS du bloc <strong>Serveur TEST</strong>.
     </p>
 </div>
 
@@ -132,8 +156,9 @@ renderConsolePageOpen(
     </div>
     <p class="small text-muted" style="margin:0.75rem 0 0;">
         Oui, chaque module se met à jour tout seul.
-        <strong>Mettre à jour</strong> récupère ce module depuis <code>develop</code> de <code>gdri-modules</code>.
+        <strong>Mettre à jour</strong> télécharge ce module depuis le serveur de modules, seulement si la licence l’autorise.
         <strong>Charger</strong> le met en mémoire sur le serveur TEST : premier chargement à chaud, ou relance si le module tournait déjà.
+        Au démarrage, le CMS revérifie les licences et ne charge que les modules autorisés.
         Après un reset, seuls les modules par défaut (Annuaire / contacts, IA, Prompt) sont réinstallés.
         Les comptes de <code>GDR-INNOVATION-TEST</code> restent. Les bases <code>GDR-ENTREPRISE-*</code> et la production ne sont pas touchées.
     </p>
@@ -169,6 +194,11 @@ renderConsolePageOpen(
   const elServerDot = document.getElementById('server-dot');
   const btnToggle = document.getElementById('btn-server-toggle');
   const btnTest = document.getElementById('btn-update-test');
+  const elModuleServerState = document.getElementById('module-server-state');
+  const elModuleServerDot = document.getElementById('module-server-dot');
+  const elModuleServerDetail = document.getElementById('module-server-detail');
+  const btnModuleToggle = document.getElementById('btn-module-server-toggle');
+  const btnModuleUpdate = document.getElementById('btn-module-server-update');
   const btnSync = document.getElementById('btn-sync-data');
   const btnRefresh = document.getElementById('btn-modules-refresh');
   const btnReset = document.getElementById('btn-reset-test');
@@ -177,6 +207,7 @@ renderConsolePageOpen(
   const optForce = document.getElementById('opt-force');
 
   let serverRunning = false;
+  let moduleServerRunning = false;
   let busy = false;
 
   function authHeaders() {
@@ -190,6 +221,8 @@ renderConsolePageOpen(
     busy = !!nextBusy;
     btnToggle.disabled = busy;
     btnTest.disabled = busy;
+    btnModuleToggle.disabled = busy;
+    btnModuleUpdate.disabled = busy;
     btnSync.disabled = busy;
     btnRefresh.disabled = busy;
     btnReset.disabled = busy;
@@ -226,6 +259,21 @@ renderConsolePageOpen(
     btnToggle.className = serverRunning ? 'btn btn-outline-danger' : 'btn btn-primary';
   }
 
+  function renderModuleServer(server) {
+    moduleServerRunning = !!(server && server.running);
+    elModuleServerDot.classList.toggle('is-on', moduleServerRunning);
+    elModuleServerDot.classList.toggle('is-off', !moduleServerRunning);
+    elModuleServerState.textContent = moduleServerRunning ? 'Allumé' : 'Éteint';
+    btnModuleToggle.textContent = moduleServerRunning ? 'Éteindre' : 'Allumer';
+    btnModuleToggle.className = moduleServerRunning ? 'btn btn-outline-danger' : 'btn btn-primary';
+    if (moduleServerRunning) {
+      elModuleServerDetail.textContent = (server.modules || 0) + ' module(s) dans le catalogue'
+        + (server.source ? ' · ' + server.source : '');
+    } else {
+      elModuleServerDetail.textContent = 'Le catalogue et les téléchargements sont indisponibles.';
+    }
+  }
+
   function renderCatalog(data) {
     const cms = data.cms || {};
     const behind = Number(cms.behind || 0);
@@ -240,10 +288,11 @@ renderConsolePageOpen(
       tr.innerHTML = '<td>' + esc(mod.displayName) + (mod.default ? ' <span class="badge badge-secondary">défaut</span>' : '') + '<br><code>' + esc(mod.name) + '</code></td>'
         + '<td>' + (mod.installed ? esc(mod.version || 'installé') : '—') + '</td>'
         + '<td>' + esc(mod.remoteVersion || '—') + '</td>'
-        + '<td>' + esc(stateLabel(mod.state)) + '</td>'
+        + '<td>' + esc(stateLabel(mod.state)) + (mod.licensed === false ? ' · sans licence' : '') + '</td>'
         + '<td>' + esc(loadedLabel(mod)) + '</td>'
         + '<td><div class="deploy-mod-actions">'
-        + '<button type="button" class="btn btn-primary btn-sm btn-mod-update" data-name="' + esc(mod.name) + '">Mettre à jour</button>'
+        + '<button type="button" class="btn btn-primary btn-sm btn-mod-update" data-name="' + esc(mod.name) + '"'
+        + (mod.licensed === false ? ' data-locked="1" disabled' : '') + '>' + (mod.installed ? 'Mettre à jour' : 'Installer') + '</button>'
         + '<button type="button" class="btn btn-outline-secondary btn-sm btn-mod-load" data-name="' + esc(mod.name) + '"'
         + (canLoad ? '' : ' data-locked="1" disabled') + '>Charger</button>'
         + '</div></td>';
@@ -263,6 +312,7 @@ renderConsolePageOpen(
   function renderStatus(data) {
     const git = data.git || {};
     if (data.server) renderServer(data.server);
+    if (data.moduleServer) renderModuleServer(data.moduleServer);
     elGit.textContent = [
       'Dossier : ' + (git.projectRoot || '—'),
       'Branche : ' + (git.branch || '—'),
@@ -377,6 +427,52 @@ renderConsolePageOpen(
       alert(e.message);
     }
     try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
+    await loadStatus();
+  });
+
+  btnModuleToggle.addEventListener('click', async function () {
+    const turnOn = !moduleServerRunning;
+    if (!confirm(turnOn ? 'Allumer le serveur de modules (port 3002) ?' : 'Éteindre le serveur de modules (port 3002) ?')) return;
+    setBusy(true);
+    elLog.textContent = turnOn ? 'Allumage du serveur de modules…\n' : 'Arrêt du serveur de modules…\n';
+    try {
+      const res = await fetch(API + (turnOn ? '/admin/deploy/module-server/start' : '/admin/deploy/module-server/stop'), {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({})
+      });
+      const json = await res.json();
+      elLog.textContent = (json.data && json.data.deploy && json.data.deploy.log)
+        ? json.data.deploy.log
+        : (json.message || '');
+      if (!json.success) alert(json.message || 'Échec');
+      else renderModuleServer({ running: turnOn, modules: json.data && json.data.modules, source: json.data && json.data.source });
+    } catch (e) {
+      elLog.textContent += '\nErreur: ' + e.message;
+      alert(e.message);
+    }
+    await loadStatus();
+  });
+
+  btnModuleUpdate.addEventListener('click', async function () {
+    if (!confirm('Mettre à jour et relancer le serveur de modules (port 3002) ?')) return;
+    setBusy(true);
+    elLog.textContent = 'Mise à jour du serveur de modules…\n';
+    try {
+      const res = await fetch(API + '/admin/deploy/module-server/update', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({})
+      });
+      const json = await res.json();
+      elLog.textContent = (json.data && json.data.deploy && json.data.deploy.log)
+        ? json.data.deploy.log
+        : (json.message || '');
+      if (!json.success) alert(json.message || 'Échec');
+    } catch (e) {
+      elLog.textContent += '\nErreur: ' + e.message;
+      alert(e.message);
+    }
     await loadStatus();
   });
 

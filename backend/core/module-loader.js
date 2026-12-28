@@ -12,6 +12,7 @@
 
 const path = require('path');
 const moduleRegistry = require('./module-registry');
+const { isModuleLicensed } = require('./module-license');
 
 /**
  * Charge et initialise tous les modules dans Express
@@ -27,6 +28,11 @@ async function loadModules(app, db) {
       // Vérifier si le module est activé
       if (!moduleInfo.enabled) {
         console.log(`⏸️  Module ${moduleInfo.name} désactivé`);
+        continue;
+      }
+
+      if (!isModuleLicensed(moduleInfo.name)) {
+        console.log(`🔒 Module ${moduleInfo.name} sans licence`);
         continue;
       }
 
@@ -78,7 +84,7 @@ async function loadModules(app, db) {
  * @returns {Promise<string[]>} Liste des noms de modules nouvellement chargés
  */
 async function loadNewModules(app, db) {
-  const toLoad = moduleRegistry.getModules().filter(m => m.enabled && !m.loaded);
+  const toLoad = moduleRegistry.getModules().filter(m => m.enabled && !m.loaded && isModuleLicensed(m.name));
   const loaded = [];
 
   for (const moduleInfo of toLoad) {
@@ -130,6 +136,9 @@ async function loadNamedModule(app, db, name) {
   }
   if (!moduleInfo.enabled) {
     return { ok: false, name, message: 'Module désactivé.' };
+  }
+  if (!isModuleLicensed(moduleInfo.name)) {
+    return { ok: false, name, message: 'Module sans licence.' };
   }
   if (moduleInfo.loaded) {
     return { ok: true, name, alreadyLoaded: true, loaded: true };

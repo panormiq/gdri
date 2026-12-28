@@ -13,6 +13,7 @@ const http = require('http');
 const { spawn, execFile } = require('child_process');
 const moduleRegistry = require('../core/module-registry');
 const { loadNewModules, loadNamedModule } = require('../core/module-loader');
+const { applyModuleLicenses, isModuleLicensed } = require('../core/module-license');
 const { syncServicesCatalogFromModules } = require('../core/services-catalog-sync');
 const { authenticateJWT } = require('../config/jwt');
 
@@ -55,17 +56,18 @@ function scheduleTestBackendRestart() {
 }
 
 const TEST_BACKEND_PORT = 3001;
+const MODULE_SERVER_PORT = 3002;
 const MODULE_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function probeTestServer() {
+function probeLocalHealth(port) {
   return new Promise((resolve) => {
     const req = http.get({
       hostname: '127.0.0.1',
-      port: TEST_BACKEND_PORT,
+      port,
       path: '/api/health',
       timeout: 2000
     }, (res) => {
@@ -88,15 +90,31 @@ function probeTestServer() {
   });
 }
 
-async function waitForTestServerState(wantRunning, timeoutMs) {
+function probeTestServer() {
+  return probeLocalHealth(TEST_BACKEND_PORT);
+}
+
+function probeModuleServer() {
+  return probeLocalHealth(MODULE_SERVER_PORT);
+}
+
+async function waitForProbeState(probeFn, wantRunning, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
-  let last = await probeTestServer();
+  let last = await probeFn();
   while (Date.now() < deadline) {
     if (last.running === wantRunning) return last;
     await sleep(500);
-    last = await probeTestServer();
+    last = await probeFn();
   }
   return last;
+}
+
+async function waitForTestServerState(wantRunning, timeoutMs) {
+  return waitForProbeState(probeTestServer, wantRunning, timeoutMs);
+}
+
+async function waitForModuleServerState(wantRunning, timeoutMs) {
+  return waitForProbeState(probeModuleServer, wantRunning, timeoutMs);
 }
 
 function requestTestApi(req, method, apiPath, body) {
@@ -154,6 +172,70 @@ function startTestBackendProcess() {
     env: process.env
   });
   child.unref();
+}
+
+function resolveModuleServerDir() {
+  return path.join(resolveTestRoot(), 'module-server');
+}
+
+function startModuleServerProcess() {
+  const dir = resolveModuleServerDir();
+  const serverFile = path.join(dir, 'server.js');
+  if (!fs.existsSync(serverFile)) {
+    throw new Error('Serveur de modules introuvable: ' + serverFile);
+  }
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: dir,
+    windowsHide: true,
+    detached: true,
+    stdio: 'ignore',
+    env: process.env
+  });
+  child.unref();
+}
+
+function stopModuleServerProcess() {
+  return new Promise((resolve, reject) => {
+    const script = [
+      '$conns = @(Get-NetTCPConnection -LocalPort 3002 -State Listen -ErrorAction SilentlyContinue)',
+      'if ($conns.Count -eq 0) { Write-Output "already-off"; exit 0 }',
+      '$pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique',
+      'foreach ($procId in $pids) {',
+      '  if ($procId -le 4) { throw "PID systeme $procId : arret refuse." }',
+      '  Stop-Process -Id $procId -Force -ErrorAction Stop',
+      '}',
+      'Write-Output "stopped"'
+    ].join('; ');
+    execFile('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-Command', script
+    ], { windowsHide: true, timeout: 20000 }, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error((stderr || stdout || err.message || 'Arret du serveur de modules impossible').trim()));
+        return;
+      }
+      resolve((stdout || '').trim());
+    });
+  });
+}
+
+function installModuleServerDeps() {
+  return new Promise((resolve, reject) => {
+    const dir = resolveModuleServerDir();
+    const child = spawn('npm.cmd', ['install', '--omit=dev'], {
+      cwd: dir,
+      windowsHide: true,
+      env: process.env
+    });
+    child.stdout.on('data', appendDeployLog);
+    child.stderr.on('data', appendDeployLog);
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error('npm install du serveur de modules a echoue (code ' + code + ').'));
+    });
+  });
 }
 
 function stopTestBackendProcess() {
@@ -392,6 +474,135 @@ function triggeredByFromReq(req) {
   };
 }
 
+function moduleServerConfig() {
+  return {
+    url: String(process.env.GDRI_MODULE_SERVER_URL || '').replace(/\/$/, ''),
+    key: String(process.env.GDRI_INSTALL_KEY || '').trim()
+  };
+}
+
+function moduleServerEnabled() {
+  const cfg = moduleServerConfig();
+  return Boolean(cfg.url && cfg.key);
+}
+
+async function fetchModuleServer(apiPath) {
+  const cfg = moduleServerConfig();
+  const res = await fetch(cfg.url + apiPath, {
+    headers: { 'X-Install-Key': cfg.key }
+  });
+  return res;
+}
+
+function readInstalledModule(root, name) {
+  const packagePath = path.join(root, 'modules', name, 'backend', 'package.json');
+  if (!fs.existsSync(packagePath)) return { installed: false, version: null, displayName: null };
+  try {
+    const pkg = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    return {
+      installed: true,
+      version: pkg.version || null,
+      displayName: pkg.displayName || pkg.app?.label || name
+    };
+  } catch (err) {
+    return { installed: true, version: null, displayName: name };
+  }
+}
+
+async function buildCatalogFromModuleServer() {
+  const res = await fetchModuleServer('/api/catalog');
+  const json = await res.json();
+  if (!res.ok || !json.success) {
+    throw new Error(json.message || 'Catalogue serveur de modules indisponible.');
+  }
+  const root = resolveTestRoot();
+  const modules = (json.modules || []).map((item) => {
+    const local = readInstalledModule(root, item.name);
+    let state = 'absent';
+    if (local.installed) {
+      state = local.version && item.version && local.version !== item.version ? 'behind' : 'current';
+    }
+    return {
+      name: item.name,
+      displayName: local.displayName || item.displayName || item.name,
+      version: local.version,
+      remoteVersion: item.version,
+      installed: local.installed,
+      default: ['annuaire', 'ia', 'prompt'].includes(item.name),
+      licensed: item.licensed !== false,
+      integrated: !!item.integrated,
+      state
+    };
+  });
+  return {
+    cms: { head: null, remote: null, behind: 0, branch: 'develop' },
+    source: 'module-server',
+    modules
+  };
+}
+
+function downloadModulePackage(name, destZip) {
+  return new Promise(async (resolve, reject) => {
+    try {
+      const res = await fetchModuleServer('/api/modules/' + encodeURIComponent(name) + '/package');
+      if (!res.ok) {
+        let message = 'Telechargement refuse.';
+        try {
+          const json = await res.json();
+          if (json.message) message = json.message;
+        } catch (err) { /* zip ou texte */ }
+        reject(new Error(name + ' : ' + message));
+        return;
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      fs.writeFileSync(destZip, buf);
+      resolve();
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+function extractModulePackage(zipPath, modulesRoot) {
+  return new Promise((resolve, reject) => {
+    const script = [
+      '$ErrorActionPreference = "Stop"',
+      'if (Test-Path "' + modulesRoot.replace(/\\/g, '\\\\') + '") { } else { New-Item -ItemType Directory -Path "' + modulesRoot.replace(/\\/g, '\\\\') + '" | Out-Null }',
+      'Expand-Archive -LiteralPath "' + zipPath.replace(/\\/g, '\\\\') + '" -DestinationPath "' + modulesRoot.replace(/\\/g, '\\\\') + '" -Force'
+    ].join('; ');
+    execFile('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script], {
+      windowsHide: true,
+      timeout: 60000
+    }, (err, stdout, stderr) => {
+      if (err) reject(new Error((stderr || stdout || err.message).trim()));
+      else resolve();
+    });
+  });
+}
+
+async function applyModulesFromServer(names) {
+  const root = resolveTestRoot();
+  const modulesRoot = path.join(root, 'modules');
+  const tmpDir = path.join(root, 'backend', 'storage', 'module-packages');
+  if (!fs.existsSync(tmpDir)) fs.mkdirSync(tmpDir, { recursive: true });
+  const logs = [];
+  for (const name of names) {
+    if (!MODULE_NAME_RE.test(name)) throw new Error('Nom refuse: ' + name);
+    if (!isModuleLicensed(name) && moduleServerEnabled()) {
+      // Le controle local peut etre large avant reload ; le serveur refusera si besoin.
+    }
+    const zipPath = path.join(tmpDir, name + '.zip');
+    appendDeployLog('Telechargement ' + name + ' depuis le serveur de modules...\n');
+    await downloadModulePackage(name, zipPath);
+    const targetDir = path.join(modulesRoot, name);
+    if (fs.existsSync(targetDir)) fs.rmSync(targetDir, { recursive: true, force: true });
+    await extractModulePackage(zipPath, modulesRoot);
+    logs.push('Installe: ' + name);
+    appendDeployLog('Installe: ' + name + '\n');
+  }
+  return logs;
+}
+
 function testModulesScript() {
   return path.join(resolveTestRoot(), 'backend', 'scripts', 'test-modules.js');
 }
@@ -454,6 +665,7 @@ function createAdminRouter(app, db) {
   router.post('/modules/reload', authenticateJWT, requireAdminGdri, async (req, res) => {
     try {
       moduleRegistry.rediscover();
+      await applyModuleLicenses();
       const catalog = await syncServicesCatalogFromModules();
       const newlyLoaded = await loadNewModules(app, db);
       res.json({
@@ -611,10 +823,141 @@ function createAdminRouter(app, db) {
     }
   });
 
+  router.get('/deploy/module-server', authenticateJWT, requireDeployAccess, async (req, res) => {
+    try {
+      const probe = await probeModuleServer();
+      res.json({
+        success: true,
+        data: {
+          running: !!probe.running,
+          port: MODULE_SERVER_PORT,
+          modules: (probe.health && probe.health.modules) || 0,
+          source: (probe.health && probe.health.source) || null
+        }
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message || 'Erreur etat serveur de modules' });
+    }
+  });
+
+  router.post('/deploy/module-server/start', authenticateJWT, requireDeployAccess, async (req, res) => {
+    if (getDeployState().running) {
+      return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+    }
+    try {
+      const current = await probeModuleServer();
+      if (current.running) {
+        return res.json({
+          success: true,
+          message: 'Le serveur de modules est deja allume.',
+          data: { running: true, port: MODULE_SERVER_PORT }
+        });
+      }
+      beginDeployState('module-server-start', triggeredByFromReq(req));
+      appendDeployLog('Demarrage du serveur de modules sur le port 3002...\n');
+      startModuleServerProcess();
+      const probe = await waitForModuleServerState(true, 20000);
+      if (!probe.running) {
+        finishDeployState(1, 'Le serveur de modules ne repond pas apres le demarrage.');
+        return res.status(500).json({
+          success: false,
+          message: 'Le serveur de modules ne repond pas encore. Verifie le journal.',
+          data: getDeployState()
+        });
+      }
+      appendDeployLog('Serveur de modules allume.\n');
+      finishDeployState(0);
+      res.json({
+        success: true,
+        message: 'Serveur de modules allume.',
+        data: { running: true, port: MODULE_SERVER_PORT, deploy: getDeployState() }
+      });
+    } catch (error) {
+      if (getDeployState().running) finishDeployState(1, error.message);
+      res.status(500).json({ success: false, message: error.message || 'Echec demarrage serveur de modules' });
+    }
+  });
+
+  router.post('/deploy/module-server/stop', authenticateJWT, requireDeployAccess, async (req, res) => {
+    if (getDeployState().running) {
+      return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+    }
+    try {
+      const current = await probeModuleServer();
+      if (!current.running) {
+        return res.json({
+          success: true,
+          message: 'Le serveur de modules est deja eteint.',
+          data: { running: false, port: MODULE_SERVER_PORT }
+        });
+      }
+      beginDeployState('module-server-stop', triggeredByFromReq(req));
+      appendDeployLog('Arret du serveur de modules (port 3002)...\n');
+      await stopModuleServerProcess();
+      const probe = await waitForModuleServerState(false, 15000);
+      if (probe.running) {
+        finishDeployState(1, 'Le port 3002 repond encore.');
+        return res.status(500).json({
+          success: false,
+          message: 'Le serveur de modules ne s est pas arrete.',
+          data: getDeployState()
+        });
+      }
+      appendDeployLog('Serveur de modules eteint.\n');
+      finishDeployState(0);
+      res.json({
+        success: true,
+        message: 'Serveur de modules eteint.',
+        data: { running: false, port: MODULE_SERVER_PORT, deploy: getDeployState() }
+      });
+    } catch (error) {
+      if (getDeployState().running) finishDeployState(1, error.message);
+      res.status(500).json({ success: false, message: error.message || 'Echec arret serveur de modules' });
+    }
+  });
+
+  router.post('/deploy/module-server/update', authenticateJWT, requireDeployAccess, async (req, res) => {
+    if (getDeployState().running) {
+      return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+    }
+    try {
+      beginDeployState('module-server-update', triggeredByFromReq(req));
+      appendDeployLog('Mise a jour du serveur de modules...\n');
+      await installModuleServerDeps();
+      const current = await probeModuleServer();
+      if (current.running) {
+        appendDeployLog('Relance du serveur de modules...\n');
+        await stopModuleServerProcess();
+        await waitForModuleServerState(false, 10000);
+      }
+      startModuleServerProcess();
+      const probe = await waitForModuleServerState(true, 20000);
+      if (!probe.running) {
+        finishDeployState(1, 'Le serveur de modules ne repond pas apres la mise a jour.');
+        return res.status(500).json({
+          success: false,
+          message: 'Le serveur de modules ne repond pas encore. Verifie le journal.',
+          data: getDeployState()
+        });
+      }
+      appendDeployLog('Serveur de modules a jour et allume.\n');
+      finishDeployState(0);
+      res.json({
+        success: true,
+        message: 'Serveur de modules mis a jour.',
+        data: { running: true, port: MODULE_SERVER_PORT, deploy: getDeployState() }
+      });
+    } catch (error) {
+      if (getDeployState().running) finishDeployState(1, error.message);
+      res.status(500).json({ success: false, message: error.message || 'Echec mise a jour serveur de modules' });
+    }
+  });
+
   router.get('/deploy/status', authenticateJWT, requireDeployAccess, async (req, res) => {
     try {
       const git = await readGitStatus(resolveTestRoot());
       const probe = await probeTestServer();
+      const moduleProbe = await probeModuleServer();
       res.json({
         success: true,
         data: {
@@ -623,6 +966,12 @@ function createAdminRouter(app, db) {
             running: !!probe.running,
             port: TEST_BACKEND_PORT,
             loadedModules: (probe.health && probe.health.loadedModules) || []
+          },
+          moduleServer: {
+            running: !!moduleProbe.running,
+            port: MODULE_SERVER_PORT,
+            modules: (moduleProbe.health && moduleProbe.health.modules) || 0,
+            source: (moduleProbe.health && moduleProbe.health.source) || null
           },
           deploy: getDeployState(),
           availableActions: [
@@ -648,6 +997,10 @@ function createAdminRouter(app, db) {
 
   router.get('/deploy/modules', authenticateJWT, requireDeployAccess, async (req, res) => {
     try {
+      let catalog;
+      if (moduleServerEnabled()) {
+        catalog = await buildCatalogFromModuleServer();
+      } else {
       const result = await runTestModules('status');
       if (result.code !== 0) {
         return res.status(500).json({
@@ -655,7 +1008,8 @@ function createAdminRouter(app, db) {
           message: (result.stderr || result.stdout || 'Echec lecture des modules').trim()
         });
       }
-      const catalog = JSON.parse(result.stdout);
+      catalog = JSON.parse(result.stdout);
+      }
       const probe = await probeTestServer();
       const loaded = new Set((probe.health && probe.health.loadedModules) || []);
       catalog.server = { running: !!probe.running, port: TEST_BACKEND_PORT };
@@ -678,6 +1032,28 @@ function createAdminRouter(app, db) {
       return res.status(400).json({ success: false, message: 'Selectionne au moins un module.' });
     }
     try {
+      if (moduleServerEnabled()) {
+        if (getDeployState().running) {
+          return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+        }
+        beginDeployState('modules-apply', triggeredByFromReq(req));
+        try {
+          await applyModulesFromServer(names);
+          finishDeployState(0);
+          return res.json({
+            success: true,
+            message: 'Modules telecharges depuis le serveur de modules. Clique sur Charger pour les activer.',
+            data: getDeployState()
+          });
+        } catch (error) {
+          finishDeployState(1, error.message);
+          return res.status(500).json({
+            success: false,
+            message: error.message || 'Echec telechargement des modules',
+            data: getDeployState()
+          });
+        }
+      }
       const result = await runTestModulesJob('modules-apply', 'apply', names, triggeredByFromReq(req));
       res.json({
         success: result.exitCode === 0,

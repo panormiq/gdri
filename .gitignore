@@ -3,6 +3,13 @@ node_modules/
 vendor/
 frontend/vendor/
 
+# Serveur de modules : cles et licences locales
+module-server/node_modules/
+module-server/.env
+module-server/keys/
+module-server/data/licenses.json
+backend/storage/module-license-cache.json
+
 # Fichiers de configuration locaux
 .env
 .env.local
