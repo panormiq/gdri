@@ -283,6 +283,7 @@ function getCatalogApplicationEntryUrl(array $service) {
         'parc-machines' => 'pages/modules/parc.php',
         'project-pm' => 'pages/modules/pm.php',
         'annuaire' => 'pages/modules/annuaire.php',
+        'cdc' => 'pages/modules/cdc.php',
         'doc-hub' => 'pages/modules/doc-hub.php',
         'iamail' => 'pages/modules/iamail.php',
         'prospect' => 'pages/modules/prospect.php',
@@ -304,6 +305,7 @@ function getCatalogApplicationEntryUrl(array $service) {
     if (strpos($name, 'gderpi') !== false) return url('pages/modules/gderpi.php');
     if ($name === 'parc' || strpos($name, 'parc machine') !== false) return url('pages/modules/parc.php');
     if (strpos($name, 'annuaire') !== false) return url('pages/modules/annuaire.php');
+    if ($name === 'cdc' || strpos($name, 'cahier des charges') !== false) return url('pages/modules/cdc.php');
     if (strpos($name, 'prospect') !== false) return url('pages/modules/prospect.php');
     if (strpos($name, 'notes vocales') !== false) return url('pages/modules/voice.php');
     if (strpos($name, 'doc-hub') !== false || strpos($name, 'dochub') !== false) return url('pages/modules/doc-hub.php');
@@ -850,6 +852,17 @@ function getMigratedApplicationDefinitions() {
             'description' => 'Organisations, contacts clients/fournisseurs et collaborateurs.',
             'icon' => '📇',
             'url' => 'pages/modules/annuaire.php',
+        ],
+        [
+            'id' => 'cdc',
+            'slugs' => ['cdc'],
+            'keywords' => ['cdc', 'cahier des charges'],
+            'legacyIds' => ['svc-cdc', 'cdc-open'],
+            'static' => true,
+            'title' => 'CDC',
+            'description' => 'Cahier des charges guidé pour projets informatiques.',
+            'icon' => '📝',
+            'url' => 'pages/modules/cdc.php',
         ],
         [
             'id' => 'banque',
