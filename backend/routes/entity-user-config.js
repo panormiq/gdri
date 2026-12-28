@@ -3,6 +3,7 @@ const { ObjectId } = require('mongodb');
 const { authenticateJWT } = require('../config/jwt');
 const database = require('../config/database');
 const { findEntityMemberUsers, getActiveEntityRoles, normalizeMembershipRole, isStructuralRoleKey } = require('../core/entity-member-users');
+const { filterServicesOnServer } = require('../core/installed-module-services');
 
 const router = express.Router();
 
@@ -107,7 +108,7 @@ router.get('/', authenticateJWT, async (req, res) => {
     const servicesRaw = authorizedIds.length
       ? await servicesCollection.find({ _id: { $in: authorizedIds } }).toArray()
       : [];
-    const services = dedupeEntityServices(servicesRaw).filter((service) => {
+    const services = filterServicesOnServer(dedupeEntityServices(servicesRaw), { loadedOnly: true }).filter((service) => {
       const slug = String(service?.slug || '').trim().toLowerCase();
       return slug !== 'prompt' && slug !== 'ia' && slug !== 'serveria';
     });

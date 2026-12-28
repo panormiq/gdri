@@ -954,7 +954,11 @@ router.get('/me/services-context', authenticateJWT, async (req, res) => {
 
     let services = [];
     if (role === 'ADMIN_GDRI' && !currentEntrepriseId) {
-      services = await servicesCollection.find({ status: 'active' }).toArray();
+      const { filterServicesOnServer } = require('../core/installed-module-services');
+      services = filterServicesOnServer(
+        await servicesCollection.find({ status: 'active' }).toArray(),
+        { loadedOnly: true }
+      );
     } else {
       if (!currentEntrepriseId || !/^[a-f0-9]{24}$/i.test(String(currentEntrepriseId))) {
         return res.json({ success: true, data: { services: [] } });

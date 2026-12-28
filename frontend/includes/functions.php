@@ -1546,6 +1546,10 @@ function fetchAdminGdriEntityAuthorizedCatalog() {
         if (isInfrastructureService($row)) {
             continue;
         }
+        $status = strtolower(trim((string) ($row['status'] ?? 'active')));
+        if ($status !== '' && $status !== 'active') {
+            continue;
+        }
         $services[] = $row;
     }
     return dedupeServicesCatalog($services);

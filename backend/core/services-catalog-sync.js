@@ -5,6 +5,8 @@
 
 const database = require('../config/database');
 const moduleRegistry = require('./module-registry');
+const { getDiscoveredModuleSlugs } = require('./installed-module-services');
+const { normalizeSlug } = require('./services-catalog-dedupe');
 
 /**
  * @returns {Promise<{ synced: number, slugs: string[] }>}
@@ -50,6 +52,22 @@ async function syncServicesCatalogFromModules() {
         created_at: new Date()
       });
     }
+  }
+
+  const present = getDiscoveredModuleSlugs();
+  const stale = await servicesCollection.find({}).toArray();
+  const staleIds = stale
+    .filter((service) => {
+      const slug = normalizeSlug(service.slug);
+      return !slug || !present.has(slug);
+    })
+    .map((service) => service._id)
+    .filter(Boolean);
+  if (staleIds.length > 0) {
+    await servicesCollection.updateMany(
+      { _id: { $in: staleIds } },
+      { $set: { status: 'inactive', updated_at: new Date() } }
+    );
   }
 
   return { synced: slugs.length, slugs };

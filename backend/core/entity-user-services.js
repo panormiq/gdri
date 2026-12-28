@@ -10,6 +10,7 @@
 const { ObjectId } = require('mongodb');
 const database = require('../config/database');
 const { normalizeMembershipRole, resolveEntityMembership } = require('./entity-member-users');
+const { filterServicesOnServer } = require('./installed-module-services');
 
 const INFRASTRUCTURE_SERVICE_SLUGS = new Set(['prompt', 'ia', 'serveria']);
 
@@ -100,7 +101,8 @@ async function resolveUserEntityServices(db, options) {
     ? await servicesCollection.find({ _id: { $in: authorizedIds } }).toArray()
     : [];
 
-  services = dedupeServices(services).filter((s) => !isInfrastructureService(s));
+  services = filterServicesOnServer(dedupeServices(services), { loadedOnly: true })
+    .filter((s) => !isInfrastructureService(s));
   if (!includeInactive) {
     services = services.filter((s) => String(s.status || 'active') === 'active');
   }
@@ -148,7 +150,8 @@ async function loadEntityAuthorizedServices(db, entityId) {
   const authorizedIds = toServiceObjectIds(entity.services_authorized);
   if (!authorizedIds.length) return [];
   const services = await db.collection('services').find({ _id: { $in: authorizedIds } }).toArray();
-  return dedupeServices(services).filter((s) => !isInfrastructureService(s));
+  return filterServicesOnServer(dedupeServices(services), { loadedOnly: true })
+    .filter((s) => !isInfrastructureService(s));
 }
 
 /**

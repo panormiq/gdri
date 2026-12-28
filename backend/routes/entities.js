@@ -10,6 +10,7 @@ const { authenticateJWT } = require('../config/jwt');
 const Entity = require('../models/Entity');
 const { ObjectId } = require('mongodb');
 const { dedupeServicesList } = require('../core/services-catalog-dedupe');
+const { filterServicesOnServer } = require('../core/installed-module-services');
 const {
   ensureContactForEntityUserByEntrepriseId
 } = require('../core/optional-module');
@@ -297,7 +298,10 @@ router.get('/context', authenticateJWT, async (req, res) => {
     }
     const db = await database.connect();
     const entities = await db.collection('entities').find({}).toArray();
-    const services = dedupeServicesList(await db.collection('services').find({}).toArray());
+    const services = filterServicesOnServer(
+      dedupeServicesList(await db.collection('services').find({}).toArray()),
+      { loadedOnly: true }
+    );
     const users = await db.collection('users').find({}).toArray();
     res.json({
       success: true,
