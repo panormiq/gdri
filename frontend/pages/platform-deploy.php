@@ -360,7 +360,9 @@ renderConsolePageOpen(
   function renderStatus(data) {
     const git = data.git || {};
     if (data.server) renderServer(data.server);
+    else renderServer({ error: true });
     if (data.moduleServer) renderModuleServer(data.moduleServer);
+    else renderModuleServer({ error: true, message: 'Le backend TEST n’envoie pas encore l’état du serveur de modules. Relance-le depuis gdri-dev (port 3001).' });
     elGit.textContent = [
       'Dossier : ' + (git.projectRoot || '—'),
       'Branche : ' + (git.branch || '—'),
