@@ -1444,21 +1444,42 @@ function fetchGdriApiJson($path) {
 
 function normalizeCatalogServiceRow(array $service) {
     if (empty($service['_id']) && !empty($service['id'])) {
-        $service['_id'] = (string) $service['id'];
+        $service['_id'] = catalogMongoId($service['id']);
+    } elseif (!empty($service['_id'])) {
+        $service['_id'] = catalogMongoId($service['_id']);
     }
     return $service;
 }
 
-function resolveCatalogEntityId() {
-    $entityId = (string) ($_SESSION['currentEntrepriseId'] ?? $_SESSION['entrepriseId'] ?? '');
-    if ($entityId !== '') {
-        return $entityId;
-    }
-    $header = fetchGdriApiJson('/users/me/header-context');
-    if (!is_array($header)) {
+function catalogMongoId($value) {
+    if (is_array($value)) {
+        if (!empty($value['$oid'])) {
+            return catalogMongoId($value['$oid']);
+        }
+        if (!empty($value['$id'])) {
+            return catalogMongoId($value['$id']);
+        }
+        if (isset($value['_id'])) {
+            return catalogMongoId($value['_id']);
+        }
+        if (isset($value['id'])) {
+            return catalogMongoId($value['id']);
+        }
         return '';
     }
-    return (string) ($header['data']['currentEntreprise']['_id'] ?? '');
+    $id = strtolower(trim((string) $value));
+    return preg_match('/^[a-f0-9]{24}$/', $id) ? $id : '';
+}
+
+function resolveCatalogEntityId() {
+    $header = fetchGdriApiJson('/users/me/header-context');
+    $headerId = is_array($header) ? catalogMongoId($header['data']['currentEntreprise']['_id'] ?? '') : '';
+    if ($headerId !== '') {
+        $_SESSION['currentEntrepriseId'] = $headerId;
+        $_SESSION['entrepriseId'] = $headerId;
+        return $headerId;
+    }
+    return catalogMongoId($_SESSION['currentEntrepriseId'] ?? $_SESSION['entrepriseId'] ?? '');
 }
 
 function fetchEntityAuthorizedServicesFallback() {
@@ -1480,27 +1501,45 @@ function fetchEntityAuthorizedServicesFallback() {
 
 function fetchAdminGdriEntityAuthorizedCatalog() {
     $entityId = resolveCatalogEntityId();
-    if ($entityId === '') {
+    $ctxResp = fetchGdriApiJson('/entities/context');
+    if (!is_array($ctxResp)) {
         return [];
     }
-    $entityResp = fetchGdriApiJson('/entities/' . rawurlencode($entityId));
-    $entity = (is_array($entityResp) && is_array($entityResp['data'] ?? null)) ? $entityResp['data'] : [];
+    $entities = is_array($ctxResp['data']['entities'] ?? null) ? $ctxResp['data']['entities'] : [];
+    $rows = is_array($ctxResp['data']['services'] ?? null) ? $ctxResp['data']['services'] : [];
+    $entity = null;
+    foreach ($entities as $candidate) {
+        if (!is_array($candidate)) {
+            continue;
+        }
+        if ($entityId !== '' && catalogMongoId($candidate['_id'] ?? '') === $entityId) {
+            $entity = $candidate;
+            break;
+        }
+    }
+    if ($entity === null && $entityId === '' && !empty($entities[0]) && is_array($entities[0])) {
+        $entity = $entities[0];
+    }
+    if (!is_array($entity)) {
+        return [];
+    }
     $authorized = [];
     foreach ((array) ($entity['services_authorized'] ?? []) as $id) {
-        $authorized[(string) $id] = true;
+        $sid = catalogMongoId($id);
+        if ($sid !== '') {
+            $authorized[$sid] = true;
+        }
     }
     if (empty($authorized)) {
         return [];
     }
-    $ctxResp = fetchGdriApiJson('/entities/context');
-    $rows = (is_array($ctxResp) && is_array($ctxResp['data']['services'] ?? null)) ? $ctxResp['data']['services'] : [];
     $services = [];
     foreach ($rows as $row) {
         if (!is_array($row)) {
             continue;
         }
         $row = normalizeCatalogServiceRow($row);
-        $id = (string) ($row['_id'] ?? '');
+        $id = catalogMongoId($row['_id'] ?? '');
         if ($id === '' || empty($authorized[$id])) {
             continue;
         }

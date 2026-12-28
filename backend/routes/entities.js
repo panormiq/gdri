@@ -335,7 +335,7 @@ router.get('/:entityId', authenticateJWT, async (req, res) => {
 
     res.json({
       success: true,
-      data: entity
+      data: serializeDoc(entity)
     });
 
   } catch (error) {

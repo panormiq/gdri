@@ -31,6 +31,45 @@ function objectIdToString(value) {
   }
 }
 
+async function resolveVisibleEntityId(db, userId, fallbackId = null) {
+  const usersCollection = db.collection('users');
+  const entitiesCollection = db.collection('entities');
+  const user = await usersCollection.findOne({ _id: new ObjectId(String(userId)) });
+  if (!user) {
+    return fallbackId ? String(fallbackId) : null;
+  }
+
+  const membershipIds = [];
+  (user.entreprises || []).forEach((ue) => {
+    if (ue && ue.entrepriseId) membershipIds.push(String(ue.entrepriseId));
+  });
+
+  const currentEntrepriseId = user.currentEntrepriseId
+    ? String(user.currentEntrepriseId)
+    : (fallbackId ? String(fallbackId) : null);
+
+  if (currentEntrepriseId && /^[a-f0-9]{24}$/i.test(currentEntrepriseId)) {
+    const isMember = membershipIds.includes(currentEntrepriseId);
+    if (isMember || user.role === 'ADMIN_GDRI') {
+      const entity = await entitiesCollection.findOne({
+        _id: new ObjectId(currentEntrepriseId),
+        status: 'active'
+      });
+      if (entity) return currentEntrepriseId;
+    }
+  }
+
+  if (membershipIds.length > 0) {
+    const fallbackEntity = await entitiesCollection.findOne({
+      _id: new ObjectId(membershipIds[0]),
+      status: 'active'
+    });
+    if (fallbackEntity) return String(fallbackEntity._id);
+  }
+
+  return currentEntrepriseId;
+}
+
 async function syncAnnuaireContactForEntityUser(entityId, userPayload) {
   try {
     await ensureContactForEntityUserByEntrepriseId(entityId, userPayload);
@@ -908,10 +947,10 @@ router.get('/me/services-context', authenticateJWT, async (req, res) => {
   try {
     const userId = req.user.user_id;
     const role = req.user.role;
-    const currentEntrepriseId = req.user.currentEntrepriseId || req.user.entrepriseId || null;
 
     const db = await database.connect();
     const servicesCollection = db.collection('services');
+    const currentEntrepriseId = await resolveVisibleEntityId(db, userId, req.user.currentEntrepriseId || req.user.entrepriseId || null);
 
     let services = [];
     if (role === 'ADMIN_GDRI' && !currentEntrepriseId) {
