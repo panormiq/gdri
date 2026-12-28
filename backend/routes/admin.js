@@ -242,6 +242,23 @@ function installModuleServerDeps() {
   });
 }
 
+async function ensureModuleServerReady() {
+  const dir = resolveModuleServerDir();
+  if (!fs.existsSync(path.join(dir, 'server.js'))) {
+    throw new Error('Serveur de modules introuvable: ' + dir);
+  }
+  const envPath = path.join(dir, '.env');
+  const examplePath = path.join(dir, '.env.example');
+  if (!fs.existsSync(envPath) && fs.existsSync(examplePath)) {
+    fs.copyFileSync(examplePath, envPath);
+    appendDeployLog('Fichier module-server/.env cree depuis .env.example.\n');
+  }
+  if (!fs.existsSync(path.join(dir, 'node_modules', 'express'))) {
+    appendDeployLog('Installation des dependances du serveur de modules...\n');
+    await installModuleServerDeps();
+  }
+}
+
 function stopTestBackendProcess() {
   return new Promise((resolve, reject) => {
     const script = [
@@ -859,6 +876,7 @@ function createAdminRouter(app, db) {
       }
       beginDeployState('module-server-start', triggeredByFromReq(req));
       appendDeployLog('Demarrage du serveur de modules sur le port 3002...\n');
+      await ensureModuleServerReady();
       startModuleServerProcess();
       const probe = await waitForModuleServerState(true, 20000);
       if (!probe.running) {

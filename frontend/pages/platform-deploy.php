@@ -47,6 +47,10 @@ renderConsolePageOpen(
     box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
   }
   .deploy-dot.is-off {
+    background: #9ca3af;
+    box-shadow: 0 0 0 3px rgba(156, 163, 175, 0.2);
+  }
+  .deploy-dot.is-error {
     background: #dc2626;
     box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16);
   }
@@ -217,6 +221,28 @@ renderConsolePageOpen(
     };
   }
 
+  async function readApiJson(res) {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch (err) {
+      const compact = String(text || '').replace(/\s+/g, ' ').trim();
+      if (res.status === 404 || /Cannot (GET|POST)/i.test(compact)) {
+        throw new Error('Le backend TEST n’a pas encore cette commande. Relance le serveur TEST depuis gdri-dev (port 3001), puis réessaie.');
+      }
+      if (res.status === 503 || compact.charAt(0) === '<') {
+        throw new Error('Le backend TEST ne répond pas (page Apache au lieu de l’API). Vérifie le port 3001.');
+      }
+      throw new Error('Réponse illisible du serveur (' + res.status + ').');
+    }
+  }
+
+  function setDot(el, state) {
+    el.classList.toggle('is-on', state === 'ok');
+    el.classList.toggle('is-off', state === 'off' || state === 'pending');
+    el.classList.toggle('is-error', state === 'error');
+  }
+
   function setBusy(nextBusy) {
     busy = !!nextBusy;
     btnToggle.disabled = busy;
@@ -251,23 +277,45 @@ renderConsolePageOpen(
   }
 
   function renderServer(server) {
-    serverRunning = !!(server && server.running);
-    elServerDot.classList.toggle('is-on', serverRunning);
-    elServerDot.classList.toggle('is-off', !serverRunning);
-    elServerState.textContent = serverRunning ? 'Allumé' : 'Éteint';
+    const failed = !!(server && server.error);
+    serverRunning = !failed && !!(server && server.running);
+    if (failed) {
+      setDot(elServerDot, 'error');
+      elServerState.textContent = 'Erreur';
+    } else if (serverRunning) {
+      setDot(elServerDot, 'ok');
+      elServerState.textContent = 'Allumé';
+    } else {
+      setDot(elServerDot, 'off');
+      elServerState.textContent = 'Éteint';
+    }
     btnToggle.textContent = serverRunning ? 'Éteindre' : 'Allumer';
     btnToggle.className = serverRunning ? 'btn btn-outline-danger' : 'btn btn-primary';
   }
 
   function renderModuleServer(server) {
-    moduleServerRunning = !!(server && server.running);
-    elModuleServerDot.classList.toggle('is-on', moduleServerRunning);
-    elModuleServerDot.classList.toggle('is-off', !moduleServerRunning);
-    elModuleServerState.textContent = moduleServerRunning ? 'Allumé' : 'Éteint';
+    const failed = !!(server && server.error);
+    moduleServerRunning = !failed && !!(server && server.running);
+    const catalogCount = Number((server && server.modules) || 0);
+    const catalogOk = moduleServerRunning && catalogCount > 0;
+    if (failed || (moduleServerRunning && !catalogOk)) {
+      setDot(elModuleServerDot, 'error');
+      elModuleServerState.textContent = 'Erreur';
+    } else if (moduleServerRunning) {
+      setDot(elModuleServerDot, 'ok');
+      elModuleServerState.textContent = 'Allumé';
+    } else {
+      setDot(elModuleServerDot, 'off');
+      elModuleServerState.textContent = 'Éteint';
+    }
     btnModuleToggle.textContent = moduleServerRunning ? 'Éteindre' : 'Allumer';
     btnModuleToggle.className = moduleServerRunning ? 'btn btn-outline-danger' : 'btn btn-primary';
-    if (moduleServerRunning) {
-      elModuleServerDetail.textContent = (server.modules || 0) + ' module(s) dans le catalogue'
+    if (failed) {
+      elModuleServerDetail.textContent = server.message || 'Impossible de lire l’état du serveur de modules.';
+    } else if (moduleServerRunning && !catalogOk) {
+      elModuleServerDetail.textContent = 'Le serveur répond, mais le catalogue est vide. Vérifie module-server\\.env.';
+    } else if (moduleServerRunning) {
+      elModuleServerDetail.textContent = catalogCount + ' module(s) dans le catalogue'
         + (server.source ? ' · ' + server.source : '');
     } else {
       elModuleServerDetail.textContent = 'Le catalogue et les téléchargements sont indisponibles.';
@@ -304,7 +352,7 @@ renderConsolePageOpen(
   async function loadModules() {
     elCms.textContent = 'Lecture de develop…';
     const res = await fetch(API + '/admin/deploy/modules', { headers: authHeaders() });
-    const json = await res.json();
+    const json = await readApiJson(res);
     if (!json.success) throw new Error(json.message || 'Erreur modules');
     renderCatalog(json.data || {});
   }
@@ -340,11 +388,13 @@ renderConsolePageOpen(
   async function loadStatus() {
     try {
       const res = await fetch(API + '/admin/deploy/status', { headers: authHeaders() });
-      const json = await res.json();
+      const json = await readApiJson(res);
       if (!json.success) throw new Error(json.message || 'Erreur status');
       renderStatus(json.data || {});
     } catch (e) {
       elGit.textContent = 'Erreur: ' + e.message;
+      renderServer({ error: true });
+      renderModuleServer({ error: true, message: e.message });
     }
   }
 
@@ -363,7 +413,7 @@ renderConsolePageOpen(
       await sleep(2000);
       try {
         const res = await fetch(API + '/admin/deploy/server', { headers: authHeaders() });
-        const json = await res.json();
+        const json = await readApiJson(res);
         if (json.success) {
           const running = !!(json.data && json.data.running);
           renderServer(json.data || {});
@@ -407,7 +457,7 @@ renderConsolePageOpen(
         headers: authHeaders(),
         body: JSON.stringify({})
       });
-      const json = await res.json();
+      const json = await readApiJson(res);
       elLog.textContent = (json.data && json.data.deploy && json.data.deploy.log)
         ? json.data.deploy.log
         : (json.message || '');
@@ -441,15 +491,23 @@ renderConsolePageOpen(
         headers: authHeaders(),
         body: JSON.stringify({})
       });
-      const json = await res.json();
+      const json = await readApiJson(res);
       elLog.textContent = (json.data && json.data.deploy && json.data.deploy.log)
         ? json.data.deploy.log
         : (json.message || '');
-      if (!json.success) alert(json.message || 'Échec');
-      else renderModuleServer({ running: turnOn, modules: json.data && json.data.modules, source: json.data && json.data.source });
+      if (!json.success) {
+        renderModuleServer({ error: true, message: json.message || 'Échec' });
+        alert(json.message || 'Échec');
+        setBusy(false);
+        return;
+      }
+      renderModuleServer({ running: turnOn, modules: json.data && json.data.modules, source: json.data && json.data.source });
     } catch (e) {
+      renderModuleServer({ error: true, message: e.message });
       elLog.textContent += '\nErreur: ' + e.message;
       alert(e.message);
+      setBusy(false);
+      return;
     }
     await loadStatus();
   });
@@ -464,7 +522,7 @@ renderConsolePageOpen(
         headers: authHeaders(),
         body: JSON.stringify({})
       });
-      const json = await res.json();
+      const json = await readApiJson(res);
       elLog.textContent = (json.data && json.data.deploy && json.data.deploy.log)
         ? json.data.deploy.log
         : (json.message || '');
@@ -490,7 +548,7 @@ renderConsolePageOpen(
           force: !!optForce.checked
         })
       });
-      const json = await res.json();
+      const json = await readApiJson(res);
       const log = (json.data && json.data.log) ? json.data.log : (json.message || '');
       elLog.textContent = log;
       if (json.selfRestart) {
@@ -539,7 +597,7 @@ renderConsolePageOpen(
           headers: authHeaders(),
           body: JSON.stringify({ names: [name] })
         });
-        const json = await res.json();
+        const json = await readApiJson(res);
         elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
         if (!json.success) alert(json.message || 'Échec');
         else elLog.textContent += '\nFichiers à jour. Clique sur Charger pour le prendre en compte sur le serveur.\n';
@@ -565,7 +623,7 @@ renderConsolePageOpen(
         headers: authHeaders(),
         body: JSON.stringify({ name: name })
       });
-      const json = await res.json();
+      const json = await readApiJson(res);
       elLog.textContent = json.message || '';
       if (json.selfRestart) {
         await waitForTestServer(elLog.textContent, true);
@@ -593,7 +651,7 @@ renderConsolePageOpen(
         headers: authHeaders(),
         body: JSON.stringify({ confirm: 'RESET-TEST' })
       });
-      const json = await res.json();
+      const json = await readApiJson(res);
       elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
       if (!json.success) alert(json.message || 'Échec');
       else alert(json.message || 'Terminé');
@@ -615,7 +673,7 @@ renderConsolePageOpen(
         headers: authHeaders(),
         body: JSON.stringify({ drop: true })
       });
-      const json = await res.json();
+      const json = await readApiJson(res);
       elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
       if (!json.success) alert(json.message || 'Échec');
     } catch (e) {
