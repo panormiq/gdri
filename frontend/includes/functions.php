@@ -1449,8 +1449,20 @@ function normalizeCatalogServiceRow(array $service) {
     return $service;
 }
 
-function fetchEntityAuthorizedServicesFallback() {
+function resolveCatalogEntityId() {
     $entityId = (string) ($_SESSION['currentEntrepriseId'] ?? $_SESSION['entrepriseId'] ?? '');
+    if ($entityId !== '') {
+        return $entityId;
+    }
+    $header = fetchGdriApiJson('/users/me/header-context');
+    if (!is_array($header)) {
+        return '';
+    }
+    return (string) ($header['data']['currentEntreprise']['_id'] ?? '');
+}
+
+function fetchEntityAuthorizedServicesFallback() {
+    $entityId = resolveCatalogEntityId();
     $path = '/entity-user-config';
     if ($entityId !== '') {
         $path .= '?entity_id=' . rawurlencode($entityId);
@@ -1466,15 +1478,55 @@ function fetchEntityAuthorizedServicesFallback() {
     return dedupeServicesCatalog($services);
 }
 
+function fetchAdminGdriEntityAuthorizedCatalog() {
+    $entityId = resolveCatalogEntityId();
+    if ($entityId === '') {
+        return [];
+    }
+    $entityResp = fetchGdriApiJson('/entities/' . rawurlencode($entityId));
+    $entity = (is_array($entityResp) && is_array($entityResp['data'] ?? null)) ? $entityResp['data'] : [];
+    $authorized = [];
+    foreach ((array) ($entity['services_authorized'] ?? []) as $id) {
+        $authorized[(string) $id] = true;
+    }
+    if (empty($authorized)) {
+        return [];
+    }
+    $ctxResp = fetchGdriApiJson('/entities/context');
+    $rows = (is_array($ctxResp) && is_array($ctxResp['data']['services'] ?? null)) ? $ctxResp['data']['services'] : [];
+    $services = [];
+    foreach ($rows as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $row = normalizeCatalogServiceRow($row);
+        $id = (string) ($row['_id'] ?? '');
+        if ($id === '' || empty($authorized[$id])) {
+            continue;
+        }
+        if (isInfrastructureService($row)) {
+            continue;
+        }
+        $services[] = $row;
+    }
+    return dedupeServicesCatalog($services);
+}
+
 function fetchEntityServicesCatalog() {
     try {
+        $role = function_exists('getUserRole') ? (string) getUserRole() : '';
+        if ($role === 'ADMIN_GDRI') {
+            $adminServices = fetchAdminGdriEntityAuthorizedCatalog();
+            if (!empty($adminServices)) {
+                return $adminServices;
+            }
+        }
         $decoded = fetchGdriApiJson('/users/me/services-context');
         $services = (is_array($decoded) && is_array($decoded['data']['services'] ?? null)) ? $decoded['data']['services'] : [];
         $services = dedupeServicesCatalog($services);
         if (!empty($services)) {
             return $services;
         }
-        $role = function_exists('getUserRole') ? (string) getUserRole() : '';
         if ($role === 'ADMIN_GDRI' || $role === 'ADMIN_ENTITY') {
             return fetchEntityAuthorizedServicesFallback();
         }
