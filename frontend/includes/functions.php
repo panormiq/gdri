@@ -1112,6 +1112,35 @@ function buildApplicationHubItems($userIsAdmin = false) {
 
         $definition = findBestMigratedDefinitionForService($service, $definitions);
         if (!$definition) {
+            if (isInfrastructureService($service)) {
+                continue;
+            }
+            $visibility = strtolower(trim((string) ($service['catalog_visibility'] ?? 'public')));
+            if ($visibility === 'hidden') {
+                continue;
+            }
+            $fallbackUrl = getCatalogLegacyEntryUrl($service);
+            if (!$fallbackUrl) {
+                continue;
+            }
+            $slug = strtolower(trim((string) ($service['slug'] ?? '')));
+            $fallbackId = $slug !== '' ? $slug : $serviceId;
+            if ($fallbackId === '' || isset($seenDefinitionIds[$fallbackId])) {
+                continue;
+            }
+            if ($serviceId !== '') {
+                $usedServiceIds[$serviceId] = true;
+            }
+            $seenDefinitionIds[$fallbackId] = true;
+            $items[] = [
+                'id' => $fallbackId,
+                'title' => (string) ($service['name'] ?? 'Application'),
+                'description' => (string) ($service['description'] ?? ''),
+                'icon' => (string) ($service['icon'] ?? '📱'),
+                'status' => (string) ($service['status'] ?? 'active'),
+                'url' => $fallbackUrl,
+                'links' => [],
+            ];
             continue;
         }
 
@@ -1160,13 +1189,18 @@ function buildEntityApplicationCatalogItems($userIsAdmin = false) {
         }
 
         $definition = findBestMigratedDefinitionForService($service, $definitions);
-        if (!$definition) {
-            continue;
-        }
-
-        $defId = (string) ($definition['id'] ?? '');
+        $slug = strtolower(trim((string) ($service['slug'] ?? '')));
+        $defId = $definition
+            ? (string) ($definition['id'] ?? '')
+            : ($slug !== '' ? $slug : $serviceId);
         if ($defId === '' || isset($seenDefinitionIds[$defId])) {
             continue;
+        }
+        if (!$definition) {
+            $visibility = strtolower(trim((string) ($service['catalog_visibility'] ?? 'public')));
+            if ($visibility === 'hidden') {
+                continue;
+            }
         }
 
         if ($serviceId !== '') {
@@ -1175,9 +1209,9 @@ function buildEntityApplicationCatalogItems($userIsAdmin = false) {
         $seenDefinitionIds[$defId] = true;
         $items[] = [
             'id' => $defId,
-            'title' => (string) ($service['name'] ?? $definition['title']),
-            'description' => (string) ($service['description'] ?? $definition['description']),
-            'icon' => (string) ($service['icon'] ?? $definition['icon']),
+            'title' => (string) ($service['name'] ?? (is_array($definition) ? ($definition['title'] ?? 'Application') : 'Application')),
+            'description' => (string) ($service['description'] ?? (is_array($definition) ? ($definition['description'] ?? '') : '')),
+            'icon' => (string) ($service['icon'] ?? (is_array($definition) ? ($definition['icon'] ?? '📱') : '📱')),
             'slug' => (string) ($service['slug'] ?? ''),
             'status' => (string) ($service['status'] ?? 'active'),
             'catalog_type' => (string) ($service['catalog_type'] ?? 'app'),

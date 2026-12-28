@@ -35,6 +35,18 @@ function intersectServices(services, allowedIds) {
   return services.filter((s) => set.has(String(s._id)));
 }
 
+function toServiceObjectIds(ids) {
+  const out = [];
+  const seen = new Set();
+  for (const id of ids || []) {
+    const value = String(id || '').trim();
+    if (!/^[a-f0-9]{24}$/i.test(value) || seen.has(value)) continue;
+    seen.add(value);
+    out.push(new ObjectId(value));
+  }
+  return out;
+}
+
 /**
  * Résout le rôle structurel (admin/user) de l'utilisateur dans l'entité courante.
  * Priorité : membership entreprises[].role, puis rôle JWT plateforme.
@@ -83,7 +95,7 @@ async function resolveUserEntityServices(db, options) {
     return { services: [], membershipRole: 'user', source: 'entity_missing' };
   }
 
-  const authorizedIds = Array.isArray(entity.services_authorized) ? entity.services_authorized : [];
+  const authorizedIds = toServiceObjectIds(entity.services_authorized);
   let services = authorizedIds.length
     ? await servicesCollection.find({ _id: { $in: authorizedIds } }).toArray()
     : [];
