@@ -94,6 +94,7 @@ renderConsolePageOpen(
             <p class="small text-muted" style="margin: 0.35rem 0 0;">
                 <code>test.gdri.fr</code> · backend port <code>3001</code> · dossier <code>gdri-dev</code>
             </p>
+            <p id="server-detail" class="small text-muted" style="margin: 0.25rem 0 0;"></p>
         </div>
         <div class="deploy-actions">
             <button type="button" id="btn-server-toggle" class="btn btn-primary">Allumer</button>
@@ -181,6 +182,14 @@ renderConsolePageOpen(
     </p>
 </div>
 
+<div class="card" id="deploy-error-card" style="display:none;margin-bottom: 1.25rem; padding: 1rem 1.25rem; border-color:#dc2626;">
+    <div class="deploy-server-row" style="margin-bottom: 0.75rem;">
+        <h3 style="margin: 0;">Erreur</h3>
+        <button type="button" id="btn-copy-error" class="btn btn-outline-danger btn-sm">Copier l’erreur</button>
+    </div>
+    <pre id="deploy-error" class="small" style="background:#fef2f2;color:#7f1d1d;padding:0.75rem;border-radius:6px;overflow:auto;min-height:4rem;white-space:pre-wrap;margin:0;"></pre>
+</div>
+
 <div class="card" style="padding: 1rem 1.25rem;">
     <h3 style="margin-top: 0;">Journal</h3>
     <pre id="deploy-log" class="small" style="background:#0d1117;color:#e6edf3;padding:0.75rem;border-radius:6px;overflow:auto;min-height:10rem;max-height:24rem;white-space:pre-wrap;"></pre>
@@ -196,6 +205,10 @@ renderConsolePageOpen(
   const elLog = document.getElementById('deploy-log');
   const elServerState = document.getElementById('server-state');
   const elServerDot = document.getElementById('server-dot');
+  const elServerDetail = document.getElementById('server-detail');
+  const elErrorCard = document.getElementById('deploy-error-card');
+  const elError = document.getElementById('deploy-error');
+  const btnCopyError = document.getElementById('btn-copy-error');
   const btnToggle = document.getElementById('btn-server-toggle');
   const btnTest = document.getElementById('btn-update-test');
   const elModuleServerState = document.getElementById('module-server-state');
@@ -213,6 +226,8 @@ renderConsolePageOpen(
   let serverRunning = false;
   let moduleServerRunning = false;
   let busy = false;
+  let lastError = '';
+  let lastGit = '';
 
   function authHeaders() {
     return {
@@ -227,13 +242,17 @@ renderConsolePageOpen(
       return JSON.parse(text);
     } catch (err) {
       const compact = String(text || '').replace(/\s+/g, ' ').trim();
+      const snippet = compact.slice(0, 280);
       if (res.status === 404 || /Cannot (GET|POST)/i.test(compact)) {
-        throw new Error('Le backend TEST n’a pas encore cette commande. Relance le serveur TEST depuis gdri-dev (port 3001), puis réessaie.');
+        throw new Error('HTTP ' + res.status + ' — le backend TEST n’a pas encore cette commande. Relance le serveur TEST depuis gdri-dev (port 3001), puis réessaie.'
+          + (snippet ? '\nRéponse: ' + snippet : ''));
       }
       if (res.status === 503 || compact.charAt(0) === '<') {
-        throw new Error('Le backend TEST ne répond pas (page Apache au lieu de l’API). Vérifie le port 3001.');
+        throw new Error('HTTP ' + res.status + ' — le backend TEST ne répond pas (page Apache au lieu de l’API). Vérifie le port 3001.'
+          + (snippet ? '\nRéponse: ' + snippet : ''));
       }
-      throw new Error('Réponse illisible du serveur (' + res.status + ').');
+      throw new Error('HTTP ' + res.status + ' — réponse illisible du serveur.'
+        + (snippet ? '\nRéponse: ' + snippet : ''));
     }
   }
 
@@ -241,6 +260,43 @@ renderConsolePageOpen(
     el.classList.toggle('is-on', state === 'ok');
     el.classList.toggle('is-off', state === 'off' || state === 'pending');
     el.classList.toggle('is-error', state === 'error');
+  }
+
+  function showError(message) {
+    lastError = [
+      'Date: ' + new Date().toISOString(),
+      'API: ' + API,
+      lastGit ? ('Git:\n' + lastGit) : '',
+      '',
+      String(message || 'Erreur inconnue')
+    ].filter(Boolean).join('\n');
+    elError.textContent = lastError;
+    elErrorCard.style.display = '';
+  }
+
+  function clearError() {
+    lastError = '';
+    elError.textContent = '';
+    elErrorCard.style.display = 'none';
+  }
+
+  async function copyError() {
+    const text = lastError || elError.textContent || elLog.textContent || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      btnCopyError.textContent = 'Copié';
+      setTimeout(function () { btnCopyError.textContent = 'Copier l’erreur'; }, 1500);
+    } catch (e) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      document.body.removeChild(area);
+      btnCopyError.textContent = 'Copié';
+      setTimeout(function () { btnCopyError.textContent = 'Copier l’erreur'; }, 1500);
+    }
   }
 
   function setBusy(nextBusy) {
@@ -282,12 +338,15 @@ renderConsolePageOpen(
     if (failed) {
       setDot(elServerDot, 'error');
       elServerState.textContent = 'Erreur';
+      elServerDetail.textContent = server.message || 'Impossible de lire l’état du serveur TEST.';
     } else if (serverRunning) {
       setDot(elServerDot, 'ok');
       elServerState.textContent = 'Allumé';
+      elServerDetail.textContent = '';
     } else {
       setDot(elServerDot, 'off');
       elServerState.textContent = 'Éteint';
+      elServerDetail.textContent = '';
     }
     btnToggle.textContent = serverRunning ? 'Éteindre' : 'Allumer';
     btnToggle.className = serverRunning ? 'btn btn-outline-danger' : 'btn btn-primary';
@@ -359,11 +418,7 @@ renderConsolePageOpen(
 
   function renderStatus(data) {
     const git = data.git || {};
-    if (data.server) renderServer(data.server);
-    else renderServer({ error: true });
-    if (data.moduleServer) renderModuleServer(data.moduleServer);
-    else renderModuleServer({ error: true, message: 'Le backend TEST n’envoie pas encore l’état du serveur de modules. Relance-le depuis gdri-dev (port 3001).' });
-    elGit.textContent = [
+    lastGit = [
       'Dossier : ' + (git.projectRoot || '—'),
       'Branche : ' + (git.branch || '—'),
       'HEAD    : ' + (git.head || '—'),
@@ -371,6 +426,20 @@ renderConsolePageOpen(
       '',
       git.status || ''
     ].join('\n');
+    elGit.textContent = lastGit;
+    if (data.server) renderServer(data.server);
+    else {
+      const message = 'Le backend TEST n’envoie pas l’état du serveur. Le Node du port 3001 n’est probablement pas celui de gdri-dev.';
+      renderServer({ error: true, message: message });
+      showError(message);
+    }
+    if (data.moduleServer) renderModuleServer(data.moduleServer);
+    else {
+      const message = 'Le backend TEST n’envoie pas encore l’état du serveur de modules. Relance-le depuis gdri-dev (port 3001).';
+      renderModuleServer({ error: true, message: message });
+      showError(message);
+    }
+    if (data.server && data.moduleServer) clearError();
 
     const d = data.deploy || {};
     if (d.running) {
@@ -395,8 +464,9 @@ renderConsolePageOpen(
       renderStatus(json.data || {});
     } catch (e) {
       elGit.textContent = 'Erreur: ' + e.message;
-      renderServer({ error: true });
+      renderServer({ error: true, message: e.message });
       renderModuleServer({ error: true, message: e.message });
+      showError(e.message);
     }
   }
 
@@ -685,8 +755,13 @@ renderConsolePageOpen(
     await loadStatus();
   });
 
+  btnCopyError.addEventListener('click', copyError);
+
   loadStatus();
-  loadModules().catch(function (e) { elCms.textContent = 'Erreur: ' + e.message; });
+  loadModules().catch(function (e) {
+    elCms.textContent = 'Erreur: ' + e.message;
+    showError(e.message);
+  });
   setInterval(function () {
     if (busy) loadStatus();
   }, 4000);
