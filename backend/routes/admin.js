@@ -9,9 +9,10 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
 const { spawn, execFile } = require('child_process');
 const moduleRegistry = require('../core/module-registry');
-const { loadNewModules } = require('../core/module-loader');
+const { loadNewModules, loadNamedModule } = require('../core/module-loader');
 const { syncServicesCatalogFromModules } = require('../core/services-catalog-sync');
 const { authenticateJWT } = require('../config/jwt');
 
@@ -51,6 +52,134 @@ function scheduleTestBackendRestart() {
     env: process.env
   });
   child.unref();
+}
+
+const TEST_BACKEND_PORT = 3001;
+const MODULE_NAME_RE = /^[a-z0-9][a-z0-9-]*$/;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function probeTestServer() {
+  return new Promise((resolve) => {
+    const req = http.get({
+      hostname: '127.0.0.1',
+      port: TEST_BACKEND_PORT,
+      path: '/api/health',
+      timeout: 2000
+    }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => { body += chunk; });
+      res.on('end', () => {
+        let health = null;
+        try { health = JSON.parse(body); } catch (err) { health = null; }
+        resolve({
+          running: res.statusCode === 200 && health && health.status === 'ok',
+          health
+        });
+      });
+    });
+    req.on('error', () => resolve({ running: false, health: null }));
+    req.on('timeout', () => {
+      req.destroy();
+      resolve({ running: false, health: null });
+    });
+  });
+}
+
+async function waitForTestServerState(wantRunning, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  let last = await probeTestServer();
+  while (Date.now() < deadline) {
+    if (last.running === wantRunning) return last;
+    await sleep(500);
+    last = await probeTestServer();
+  }
+  return last;
+}
+
+function requestTestApi(req, method, apiPath, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body == null ? null : JSON.stringify(body);
+    const headers = {
+      Authorization: req.headers.authorization || '',
+      'Content-Type': 'application/json'
+    };
+    if (payload) headers['Content-Length'] = Buffer.byteLength(payload);
+
+    const proxyReq = http.request({
+      hostname: '127.0.0.1',
+      port: TEST_BACKEND_PORT,
+      path: apiPath,
+      method,
+      headers,
+      timeout: 20000
+    }, (proxyRes) => {
+      let raw = '';
+      proxyRes.on('data', (chunk) => { raw += chunk; });
+      proxyRes.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(raw); } catch (err) { json = null; }
+        resolve({ status: proxyRes.statusCode || 500, json, raw });
+      });
+    });
+    proxyReq.on('error', (err) => reject(err));
+    proxyReq.on('timeout', () => {
+      proxyReq.destroy();
+      reject(new Error('Serveur test injoignable'));
+    });
+    if (payload) proxyReq.write(payload);
+    proxyReq.end();
+  });
+}
+
+function startTestBackendProcess() {
+  const root = resolveTestRoot();
+  const ps1 = path.join(root, 'backend', 'Start-Backend.ps1');
+  if (!fs.existsSync(ps1)) {
+    throw new Error('Script introuvable: ' + ps1);
+  }
+  const child = spawn('powershell.exe', [
+    '-NoProfile',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', ps1,
+    '-Mode', 'Test',
+    '-SkipCloneHint'
+  ], {
+    cwd: path.join(root, 'backend'),
+    windowsHide: true,
+    detached: true,
+    stdio: 'ignore',
+    env: process.env
+  });
+  child.unref();
+}
+
+function stopTestBackendProcess() {
+  return new Promise((resolve, reject) => {
+    const script = [
+      '$conns = @(Get-NetTCPConnection -LocalPort 3001 -State Listen -ErrorAction SilentlyContinue)',
+      'if ($conns.Count -eq 0) { Write-Output "already-off"; exit 0 }',
+      '$pids = $conns | Select-Object -ExpandProperty OwningProcess -Unique',
+      'foreach ($procId in $pids) {',
+      '  if ($procId -le 4) { throw "PID systeme $procId : arret refuse." }',
+      '  Stop-Process -Id $procId -Force -ErrorAction Stop',
+      '}',
+      'Write-Output "stopped"'
+    ].join('; ');
+    execFile('powershell.exe', [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-Command', script
+    ], { windowsHide: true, timeout: 20000 }, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error((stderr || stdout || err.message || 'Arret du serveur test impossible').trim()));
+        return;
+      }
+      resolve((stdout || '').trim());
+    });
+  });
 }
 
 function resolveUpdateScript() {
@@ -373,13 +502,128 @@ function createAdminRouter(app, db) {
     res.json({ success: true, modules });
   });
 
+  router.get('/deploy/server', authenticateJWT, requireDeployAccess, async (req, res) => {
+    try {
+      const probe = await probeTestServer();
+      res.json({
+        success: true,
+        data: {
+          running: !!probe.running,
+          port: TEST_BACKEND_PORT,
+          url: 'https://test.gdri.fr',
+          loadedModules: (probe.health && probe.health.loadedModules) || [],
+          modules: (probe.health && probe.health.modules) || 0
+        }
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message || 'Erreur etat serveur TEST' });
+    }
+  });
+
+  router.post('/deploy/server/start', authenticateJWT, requireDeployAccess, async (req, res) => {
+    if (getDeployState().running) {
+      return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+    }
+    try {
+      const current = await probeTestServer();
+      if (current.running) {
+        return res.json({
+          success: true,
+          message: 'Le serveur TEST est deja allume.',
+          data: { running: true, port: TEST_BACKEND_PORT }
+        });
+      }
+      beginDeployState('server-start', triggeredByFromReq(req));
+      appendDeployLog('Demarrage du backend TEST sur le port 3001...\n');
+      startTestBackendProcess();
+      const probe = await waitForTestServerState(true, 25000);
+      if (!probe.running) {
+        finishDeployState(1, 'Le serveur TEST ne repond pas apres le demarrage.');
+        return res.status(500).json({
+          success: false,
+          message: 'Le serveur TEST ne repond pas encore. Verifie le journal.',
+          data: getDeployState()
+        });
+      }
+      appendDeployLog('Serveur TEST allume.\n');
+      finishDeployState(0);
+      res.json({
+        success: true,
+        message: 'Serveur TEST allume.',
+        data: { running: true, port: TEST_BACKEND_PORT, deploy: getDeployState() }
+      });
+    } catch (error) {
+      if (getDeployState().running) finishDeployState(1, error.message);
+      res.status(500).json({ success: false, message: error.message || 'Echec demarrage serveur TEST' });
+    }
+  });
+
+  router.post('/deploy/server/stop', authenticateJWT, requireDeployAccess, async (req, res) => {
+    if (getDeployState().running) {
+      return res.status(409).json({ success: false, message: 'Une operation est deja en cours.', data: getDeployState() });
+    }
+    try {
+      const current = await probeTestServer();
+      if (!current.running) {
+        return res.json({
+          success: true,
+          message: 'Le serveur TEST est deja eteint.',
+          data: { running: false, port: TEST_BACKEND_PORT }
+        });
+      }
+
+      if (isTestBackendProcess()) {
+        res.json({
+          success: true,
+          selfStop: true,
+          message: 'Le serveur TEST s eteint.',
+          data: { running: false, port: TEST_BACKEND_PORT }
+        });
+        setTimeout(() => {
+          console.log('Arret du backend TEST demande depuis la console deploiement...');
+          process.exit(0);
+        }, 400);
+        return;
+      }
+
+      beginDeployState('server-stop', triggeredByFromReq(req));
+      appendDeployLog('Arret du backend TEST (port 3001 uniquement)...\n');
+      await stopTestBackendProcess();
+      const probe = await waitForTestServerState(false, 15000);
+      if (probe.running) {
+        finishDeployState(1, 'Le port 3001 repond encore.');
+        return res.status(500).json({
+          success: false,
+          message: 'Le serveur TEST ne s est pas arrete.',
+          data: getDeployState()
+        });
+      }
+      appendDeployLog('Serveur TEST eteint.\n');
+      finishDeployState(0);
+      res.json({
+        success: true,
+        message: 'Serveur TEST eteint.',
+        data: { running: false, port: TEST_BACKEND_PORT, deploy: getDeployState() }
+      });
+    } catch (error) {
+      if (getDeployState().running) finishDeployState(1, error.message);
+      res.status(500).json({ success: false, message: error.message || 'Echec arret serveur TEST' });
+    }
+  });
+
   router.get('/deploy/status', authenticateJWT, requireDeployAccess, async (req, res) => {
     try {
       const git = await readGitStatus(resolveTestRoot());
+      const probe = await probeTestServer();
       res.json({
         success: true,
         data: {
           git,
+          server: {
+            running: !!probe.running,
+            port: TEST_BACKEND_PORT,
+            loadedModules: (probe.health && probe.health.loadedModules) || []
+          },
           deploy: getDeployState(),
           availableActions: [
             {
@@ -412,6 +656,13 @@ function createAdminRouter(app, db) {
         });
       }
       const catalog = JSON.parse(result.stdout);
+      const probe = await probeTestServer();
+      const loaded = new Set((probe.health && probe.health.loadedModules) || []);
+      catalog.server = { running: !!probe.running, port: TEST_BACKEND_PORT };
+      catalog.modules = (catalog.modules || []).map((mod) => ({
+        ...mod,
+        loaded: probe.running ? loaded.has(mod.name) : false
+      }));
       res.json({ success: true, data: catalog });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message || 'Echec lecture des modules' });
@@ -437,6 +688,53 @@ function createAdminRouter(app, db) {
       });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message || 'Echec mise a jour des modules' });
+    }
+  });
+
+  router.post('/deploy/modules/load', authenticateJWT, requireDeployAccess, async (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    if (!MODULE_NAME_RE.test(name)) {
+      return res.status(400).json({ success: false, message: 'Nom de module invalide.' });
+    }
+
+    try {
+      const probe = await probeTestServer();
+      if (!probe.running) {
+        return res.status(409).json({
+          success: false,
+          message: 'Allume le serveur TEST avant de charger un module.'
+        });
+      }
+
+      if (!isTestBackendProcess()) {
+        const proxied = await requestTestApi(req, 'POST', '/api/admin/deploy/modules/load', { name });
+        const payload = proxied.json || { success: false, message: proxied.raw || 'Reponse serveur test illisible' };
+        return res.status(proxied.status).json(payload);
+      }
+
+      const result = await loadNamedModule(app, db, name);
+      if (!result.ok) {
+        return res.status(400).json({ success: false, message: result.message || 'Chargement impossible.' });
+      }
+
+      if (result.alreadyLoaded) {
+        scheduleTestBackendRestart();
+        return res.json({
+          success: true,
+          selfRestart: true,
+          message: 'Module deja en memoire. Le serveur TEST se relance pour prendre le code a jour.',
+          data: { name, restarted: true }
+        });
+      }
+
+      const catalog = await syncServicesCatalogFromModules();
+      res.json({
+        success: true,
+        message: 'Module charge : ' + name,
+        data: { name, loaded: true, servicesCatalog: catalog }
+      });
+    } catch (error) {
+      res.status(500).json({ success: false, message: error.message || 'Echec chargement du module' });
     }
   });
 

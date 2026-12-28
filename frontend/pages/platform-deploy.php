@@ -17,16 +17,61 @@ $isDevOnly = canAccessDeployConsoleOnly();
 require_once __DIR__ . '/../includes/header.php';
 renderConsolePageOpen(
     'Déploiement',
-    'Mettre à jour l’environnement TEST (code + données). La production reste en déploiement manuel.'
+    'Serveur TEST, modules au choix, et données de test. La production reste en déploiement manuel.'
 );
 ?>
+
+<style>
+  .deploy-server-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .deploy-server-state {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    font-size: 1.05rem;
+  }
+  .deploy-dot {
+    width: 0.85rem;
+    height: 0.85rem;
+    border-radius: 50%;
+    background: #9ca3af;
+    box-shadow: 0 0 0 3px rgba(156, 163, 175, 0.2);
+  }
+  .deploy-dot.is-on {
+    background: #16a34a;
+    box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.18);
+  }
+  .deploy-dot.is-off {
+    background: #dc2626;
+    box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16);
+  }
+  .deploy-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    align-items: center;
+  }
+  .deploy-mod-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  .deploy-mod-actions .btn {
+    white-space: nowrap;
+  }
+</style>
 
 <div class="alert alert-light border small" style="margin-bottom: 1.25rem;" role="note">
     <strong>Qui peut quoi ?</strong>
     <ul style="margin: 0.5rem 0 0; padding-left: 1.2rem;">
         <li><strong>Console (ici)</strong> — rôle <code>DEV</code> ou <code>ADMIN_GDRI</code> :
-            pull <code>develop</code> du CMS vers <code>gdri-dev</code> / <code>test.gdri.fr</code>,
-            mise à jour des modules au choix, reset du site de test, et sync Mongo prod → test.</li>
+            allumer ou éteindre le serveur TEST, mettre à jour le CMS, mettre à jour ou charger un module,
+            reset du site de test, et sync Mongo prod → test.</li>
         <li><strong>PROD</strong> — manuel uniquement (merge GitHub + <code>git pull</code> dans <code>htdocs/gdri</code>).</li>
         <?php if ($isDevOnly): ?>
         <li>Ton compte <code>DEV</code> n’a accès qu’à cette page sur la prod.</li>
@@ -35,31 +80,31 @@ renderConsolePageOpen(
 </div>
 
 <div class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
-    <h3 style="margin-top: 0;">État Git (TEST / gdri-dev)</h3>
+    <h3 style="margin-top: 0;">Serveur TEST</h3>
+    <div class="deploy-server-row" style="margin-bottom: 1rem;">
+        <div>
+            <div class="deploy-server-state">
+                <span id="server-dot" class="deploy-dot" aria-hidden="true"></span>
+                <strong id="server-state">Lecture…</strong>
+            </div>
+            <p class="small text-muted" style="margin: 0.35rem 0 0;">
+                <code>test.gdri.fr</code> · backend port <code>3001</code> · dossier <code>gdri-dev</code>
+            </p>
+        </div>
+        <div class="deploy-actions">
+            <button type="button" id="btn-server-toggle" class="btn btn-primary">Allumer</button>
+            <button type="button" id="btn-update-test" class="btn btn-secondary">Mettre à jour</button>
+        </div>
+    </div>
+    <label class="small" style="display:flex;align-items:center;gap:0.35rem;margin-bottom:0.75rem;">
+        <input type="checkbox" id="opt-force">
+        Force (stash temporaire des fichiers locaux non commités)
+    </label>
     <pre id="deploy-git" class="small" style="background:#f6f8fa;padding:0.75rem;border-radius:6px;overflow:auto;min-height:4rem;">Chargement…</pre>
     <p id="deploy-last" class="small text-muted" style="margin-bottom:0;"></p>
-</div>
-
-<div class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
-    <h3 style="margin-top: 0;">Code TEST</h3>
-    <div style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;margin-bottom:1rem;">
-        <button type="button" id="btn-update-test" class="btn btn-primary">
-            Mettre à jour TEST
-        </button>
-        <label class="small" style="display:flex;align-items:center;gap:0.35rem;">
-            <input type="checkbox" id="opt-restart" checked>
-            Redémarrer backend test (:3001)
-        </label>
-        <label class="small" style="display:flex;align-items:center;gap:0.35rem;">
-            <input type="checkbox" id="opt-force">
-            Force (stash temporaire des fichiers locaux non commités)
-        </label>
-    </div>
-    <p class="small text-muted" style="margin:0;">
-        Pull <code>origin/develop</code> du CMS dans <code>C:\xampp\htdocs\gdri-dev</code>.
-        Les modules déjà installés ne sont pas réécrits.
-        Depuis <code>test.gdri.fr</code>, le serveur test se relance tout seul.
-        Coche <strong>Force</strong> seulement pour des fichiers runtime locaux.
+    <p class="small text-muted" style="margin:0.6rem 0 0;">
+        <strong>Mettre à jour</strong> fait le pull <code>origin/develop</code> du CMS, puis relance le serveur s’il est allumé.
+        Les modules déjà installés se mettent à jour un par un dans la liste ci-dessous.
     </p>
 </div>
 
@@ -70,26 +115,27 @@ renderConsolePageOpen(
         <table class="table table-sm" id="module-table" style="margin-bottom:0.75rem;">
             <thead>
                 <tr>
-                    <th></th>
                     <th>Module</th>
                     <th>Installé</th>
                     <th>develop</th>
-                    <th>État</th>
+                    <th>Fichiers</th>
+                    <th>Serveur</th>
+                    <th>Actions</th>
                 </tr>
             </thead>
             <tbody></tbody>
         </table>
     </div>
-    <div style="display:flex;flex-wrap:wrap;gap:0.75rem;align-items:center;">
+    <div class="deploy-actions">
         <button type="button" id="btn-modules-refresh" class="btn btn-outline-secondary btn-sm">Actualiser les versions</button>
-        <button type="button" id="btn-modules-apply" class="btn btn-primary btn-sm">Mettre à jour la sélection</button>
         <button type="button" id="btn-reset-test" class="btn btn-outline-danger btn-sm">Reset TEST</button>
     </div>
     <p class="small text-muted" style="margin:0.75rem 0 0;">
-        Chaque ligne compare le dossier installé à la branche <code>develop</code> de <code>gdri-modules</code>.
+        Oui, chaque module se met à jour tout seul.
+        <strong>Mettre à jour</strong> récupère ce module depuis <code>develop</code> de <code>gdri-modules</code>.
+        <strong>Charger</strong> le met en mémoire sur le serveur TEST : premier chargement à chaud, ou relance si le module tournait déjà.
         Après un reset, seuls les modules par défaut (Annuaire / contacts, IA, Prompt) sont réinstallés.
         Les comptes de <code>GDR-INNOVATION-TEST</code> restent. Les bases <code>GDR-ENTREPRISE-*</code> et la production ne sont pas touchées.
-        Relance le backend test après un changement de modules.
     </p>
 </div>
 
@@ -119,15 +165,19 @@ renderConsolePageOpen(
   const elGit = document.getElementById('deploy-git');
   const elLast = document.getElementById('deploy-last');
   const elLog = document.getElementById('deploy-log');
+  const elServerState = document.getElementById('server-state');
+  const elServerDot = document.getElementById('server-dot');
+  const btnToggle = document.getElementById('btn-server-toggle');
   const btnTest = document.getElementById('btn-update-test');
   const btnSync = document.getElementById('btn-sync-data');
   const btnRefresh = document.getElementById('btn-modules-refresh');
-  const btnApply = document.getElementById('btn-modules-apply');
   const btnReset = document.getElementById('btn-reset-test');
   const elCms = document.getElementById('cms-version');
   const moduleBody = document.querySelector('#module-table tbody');
-  const optRestart = document.getElementById('opt-restart');
   const optForce = document.getElementById('opt-force');
+
+  let serverRunning = false;
+  let busy = false;
 
   function authHeaders() {
     return {
@@ -136,12 +186,16 @@ renderConsolePageOpen(
     };
   }
 
-  function setBusy(busy) {
+  function setBusy(nextBusy) {
+    busy = !!nextBusy;
+    btnToggle.disabled = busy;
     btnTest.disabled = busy;
     btnSync.disabled = busy;
     btnRefresh.disabled = busy;
-    btnApply.disabled = busy;
     btnReset.disabled = busy;
+    moduleBody.querySelectorAll('button').forEach(function (btn) {
+      btn.disabled = busy || btn.getAttribute('data-locked') === '1';
+    });
   }
 
   function esc(value) {
@@ -157,23 +211,45 @@ renderConsolePageOpen(
     return state || '—';
   }
 
+  function loadedLabel(mod) {
+    if (!serverRunning) return 'serveur éteint';
+    if (!mod.installed) return '—';
+    return mod.loaded ? 'chargé' : 'non chargé';
+  }
+
+  function renderServer(server) {
+    serverRunning = !!(server && server.running);
+    elServerDot.classList.toggle('is-on', serverRunning);
+    elServerDot.classList.toggle('is-off', !serverRunning);
+    elServerState.textContent = serverRunning ? 'Allumé' : 'Éteint';
+    btnToggle.textContent = serverRunning ? 'Éteindre' : 'Allumer';
+    btnToggle.className = serverRunning ? 'btn btn-outline-danger' : 'btn btn-primary';
+  }
+
   function renderCatalog(data) {
     const cms = data.cms || {};
     const behind = Number(cms.behind || 0);
+    if (data.server) renderServer(data.server);
     elCms.textContent = 'CMS develop : ' + (cms.head || '—')
       + ' — distant ' + (cms.remote || '—')
-      + (behind > 0 ? ' — en retard de ' + behind + ' commit(s). Utilise « Mettre à jour TEST ».' : ' — à jour.');
+      + (behind > 0 ? ' — en retard de ' + behind + ' commit(s). Utilise « Mettre à jour » dans le bloc serveur.' : ' — à jour.');
     moduleBody.innerHTML = '';
     (data.modules || []).forEach(function (mod) {
       const tr = document.createElement('tr');
-      const checked = mod.state === 'behind' || (mod.default && !mod.installed);
-      tr.innerHTML = '<td><input type="checkbox" class="mod-pick" value="' + esc(mod.name) + '"' + (checked ? ' checked' : '') + '></td>'
-        + '<td>' + esc(mod.displayName) + (mod.default ? ' <span class="badge badge-secondary">défaut</span>' : '') + '<br><code>' + esc(mod.name) + '</code></td>'
+      const canLoad = serverRunning && mod.installed;
+      tr.innerHTML = '<td>' + esc(mod.displayName) + (mod.default ? ' <span class="badge badge-secondary">défaut</span>' : '') + '<br><code>' + esc(mod.name) + '</code></td>'
         + '<td>' + (mod.installed ? esc(mod.version || 'installé') : '—') + '</td>'
         + '<td>' + esc(mod.remoteVersion || '—') + '</td>'
-        + '<td>' + esc(stateLabel(mod.state)) + '</td>';
+        + '<td>' + esc(stateLabel(mod.state)) + '</td>'
+        + '<td>' + esc(loadedLabel(mod)) + '</td>'
+        + '<td><div class="deploy-mod-actions">'
+        + '<button type="button" class="btn btn-primary btn-sm btn-mod-update" data-name="' + esc(mod.name) + '">Mettre à jour</button>'
+        + '<button type="button" class="btn btn-outline-secondary btn-sm btn-mod-load" data-name="' + esc(mod.name) + '"'
+        + (canLoad ? '' : ' data-locked="1" disabled') + '>Charger</button>'
+        + '</div></td>';
       moduleBody.appendChild(tr);
     });
+    if (busy) setBusy(true);
   }
 
   async function loadModules() {
@@ -186,6 +262,7 @@ renderConsolePageOpen(
 
   function renderStatus(data) {
     const git = data.git || {};
+    if (data.server) renderServer(data.server);
     elGit.textContent = [
       'Dossier : ' + (git.projectRoot || '—'),
       'Branche : ' + (git.branch || '—'),
@@ -225,35 +302,89 @@ renderConsolePageOpen(
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
-  async function waitForTestServer(prefix) {
-    elLog.textContent = (prefix || '') + '\nRedémarrage du serveur test… reconnexion automatique.\n';
+  async function waitForTestServer(prefix, expectRunning) {
+    const wantOn = expectRunning !== false;
+    elLog.textContent = (prefix || '') + (wantOn
+      ? '\nAttente du serveur test… reconnexion automatique.\n'
+      : '\nArrêt du serveur test…\n');
     const started = Date.now();
     let sawDown = false;
     while (Date.now() - started < 90000) {
       await sleep(2000);
       try {
-        const res = await fetch(API + '/admin/deploy/status', { headers: authHeaders() });
+        const res = await fetch(API + '/admin/deploy/server', { headers: authHeaders() });
         const json = await res.json();
-        if (json.success && (sawDown || Date.now() - started > 12000)) {
-          renderStatus(json.data || {});
-          elLog.textContent += '\nServeur test relancé.\n';
-          setBusy(false);
-          return;
+        if (json.success) {
+          const running = !!(json.data && json.data.running);
+          renderServer(json.data || {});
+          if (wantOn && running && (sawDown || Date.now() - started > 4000)) {
+            elLog.textContent += '\nServeur test allumé.\n';
+            setBusy(false);
+            return true;
+          }
+          if (!wantOn && !running) {
+            elLog.textContent += '\nServeur test éteint.\n';
+            setBusy(false);
+            return true;
+          }
         }
       } catch (e) {
         sawDown = true;
         elLog.textContent += '.';
+        if (!wantOn && Date.now() - started > 3000) {
+          renderServer({ running: false });
+          elLog.textContent += '\nServeur test éteint.\n';
+          setBusy(false);
+          return true;
+        }
       }
     }
-    elLog.textContent += '\nLe serveur test ne répond pas encore. Recharge la page dans un moment.\n';
+    elLog.textContent += wantOn
+      ? '\nLe serveur test ne répond pas encore. Recharge la page dans un moment.\n'
+      : '\nLe serveur test répond encore. Recharge la page dans un moment.\n';
     setBusy(false);
+    return false;
   }
 
+  btnToggle.addEventListener('click', async function () {
+    const turnOn = !serverRunning;
+    if (!confirm(turnOn ? 'Allumer le serveur TEST (port 3001) ?' : 'Éteindre le serveur TEST (port 3001) ?')) return;
+    setBusy(true);
+    elLog.textContent = turnOn ? 'Allumage du serveur TEST…\n' : 'Arrêt du serveur TEST…\n';
+    try {
+      const res = await fetch(API + (turnOn ? '/admin/deploy/server/start' : '/admin/deploy/server/stop'), {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({})
+      });
+      const json = await res.json();
+      elLog.textContent = (json.data && json.data.deploy && json.data.deploy.log)
+        ? json.data.deploy.log
+        : (json.message || '');
+      if (json.selfStop) {
+        await waitForTestServer(elLog.textContent, false);
+        try { await loadModules(); } catch (e) { /* serveur éteint */ }
+        return;
+      }
+      if (!json.success) alert(json.message || 'Échec');
+      else renderServer({ running: turnOn });
+    } catch (e) {
+      if (!turnOn) {
+        await waitForTestServer(elLog.textContent + '\nConnexion coupée pendant l’arrêt.', false);
+        return;
+      }
+      elLog.textContent += '\nErreur: ' + e.message;
+      alert(e.message);
+    }
+    try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
+    await loadStatus();
+  });
+
   btnTest.addEventListener('click', async function () {
-    if (!confirm('Lancer la mise à jour TEST (git pull develop dans gdri-dev) ?')) return;
+    if (!confirm('Mettre à jour le CMS TEST (git pull develop dans gdri-dev) ?')) return;
     setBusy(true);
     elLog.textContent = 'Lancement mise à jour code TEST…\n';
-    const restart = !!optRestart.checked;
+    const restart = serverRunning;
     try {
       const res = await fetch(API + '/admin/deploy/update-test', {
         method: 'POST',
@@ -267,18 +398,21 @@ renderConsolePageOpen(
       const log = (json.data && json.data.log) ? json.data.log : (json.message || '');
       elLog.textContent = log;
       if (json.selfRestart) {
-        await waitForTestServer(log);
+        await waitForTestServer(log, true);
+        try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
         return;
       }
       if (!json.success) alert(json.message || 'Échec');
     } catch (e) {
       if (restart) {
-        await waitForTestServer(elLog.textContent + '\nConnexion coupée pendant le redémarrage.');
+        await waitForTestServer(elLog.textContent + '\nConnexion coupée pendant le redémarrage.', true);
+        try { await loadModules(); } catch (err) { elCms.textContent = 'Erreur: ' + err.message; }
         return;
       }
       elLog.textContent += '\nErreur: ' + e.message;
       alert(e.message);
     }
+    try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
     await loadStatus();
   });
 
@@ -292,28 +426,61 @@ renderConsolePageOpen(
     setBusy(false);
   });
 
-  btnApply.addEventListener('click', async function () {
-    const names = Array.from(document.querySelectorAll('.mod-pick:checked')).map(function (el) { return el.value; });
-    if (!names.length) {
-      alert('Coche au moins un module.');
+  moduleBody.addEventListener('click', async function (event) {
+    const updateBtn = event.target.closest('.btn-mod-update');
+    const loadBtn = event.target.closest('.btn-mod-load');
+    if (!updateBtn && !loadBtn) return;
+    const name = (updateBtn || loadBtn).getAttribute('data-name');
+    if (!name) return;
+
+    if (updateBtn) {
+      if (!confirm('Mettre à jour uniquement le module « ' + name + ' » ?')) return;
+      setBusy(true);
+      elLog.textContent = 'Mise à jour du module ' + name + '…\n';
+      try {
+        const res = await fetch(API + '/admin/deploy/modules/apply', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ names: [name] })
+        });
+        const json = await res.json();
+        elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
+        if (!json.success) alert(json.message || 'Échec');
+        else elLog.textContent += '\nFichiers à jour. Clique sur Charger pour le prendre en compte sur le serveur.\n';
+      } catch (e) {
+        elLog.textContent += '\nErreur: ' + e.message;
+        alert(e.message);
+      }
+      try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
+      await loadStatus();
       return;
     }
-    if (!confirm('Mettre à jour uniquement : ' + names.join(', ') + ' ?')) return;
+
+    if (!serverRunning) {
+      alert('Allume le serveur TEST avant de charger un module.');
+      return;
+    }
+    if (!confirm('Charger le module « ' + name + ' » sur le serveur TEST ?')) return;
     setBusy(true);
-    elLog.textContent = 'Mise à jour des modules…\n';
+    elLog.textContent = 'Chargement du module ' + name + '…\n';
     try {
-      const res = await fetch(API + '/admin/deploy/modules/apply', {
+      const res = await fetch(API + '/admin/deploy/modules/load', {
         method: 'POST',
         headers: authHeaders(),
-        body: JSON.stringify({ names: names })
+        body: JSON.stringify({ name: name })
       });
       const json = await res.json();
-      elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
+      elLog.textContent = json.message || '';
+      if (json.selfRestart) {
+        await waitForTestServer(elLog.textContent, true);
+        try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
+        return;
+      }
       if (!json.success) alert(json.message || 'Échec');
-      else alert(json.message || 'Terminé');
     } catch (e) {
-      elLog.textContent += '\nErreur: ' + e.message;
-      alert(e.message);
+      await waitForTestServer(elLog.textContent + '\nConnexion coupée pendant le chargement.', true);
+      try { await loadModules(); } catch (err) { elCms.textContent = 'Erreur: ' + err.message; }
+      return;
     }
     try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
     await loadStatus();
@@ -365,8 +532,7 @@ renderConsolePageOpen(
   loadStatus();
   loadModules().catch(function (e) { elCms.textContent = 'Erreur: ' + e.message; });
   setInterval(function () {
-    // Poll léger si une op est en cours
-    if (btnTest.disabled) loadStatus();
+    if (busy) loadStatus();
   }, 4000);
 })();
 </script>

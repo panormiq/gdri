@@ -114,5 +114,53 @@ async function loadNewModules(app, db) {
   return loaded;
 }
 
-module.exports = { loadModules, loadNewModules };
+/**
+ * Charge un seul module déjà installé, s'il n'est pas encore en mémoire.
+ * Un module déjà chargé ne peut pas être remplacé à chaud (cache require + routes Express).
+ * @param {Express} app
+ * @param {Database} db
+ * @param {string} name
+ * @returns {Promise<{ok: boolean, name: string, alreadyLoaded?: boolean, loaded?: boolean, message?: string}>}
+ */
+async function loadNamedModule(app, db, name) {
+  moduleRegistry.rediscover();
+  const moduleInfo = moduleRegistry.getModule(name);
+  if (!moduleInfo) {
+    return { ok: false, name, message: 'Module introuvable sur le serveur. Mets-le à jour d’abord.' };
+  }
+  if (!moduleInfo.enabled) {
+    return { ok: false, name, message: 'Module désactivé.' };
+  }
+  if (moduleInfo.loaded) {
+    return { ok: true, name, alreadyLoaded: true, loaded: true };
+  }
+
+  try {
+    const modulePath = path.resolve(moduleInfo.path, 'index.js');
+    const module = require(modulePath);
+
+    if (typeof module.init === 'function') {
+      await module.init(app, db);
+    }
+
+    if (typeof module.routes === 'function') {
+      const routes = module.routes();
+      if (moduleInfo.routes && Array.isArray(moduleInfo.routes)) {
+        moduleInfo.routes.forEach(route => {
+          app.use(route, routes);
+          console.log(`🔗 Route chargée (à chaud) : ${route}`);
+        });
+      }
+    }
+
+    moduleRegistry.setModuleLoaded(moduleInfo.name);
+    console.log(`✅ Module chargé à chaud : ${moduleInfo.displayName || moduleInfo.name}`);
+    return { ok: true, name, alreadyLoaded: false, loaded: true };
+  } catch (error) {
+    console.error(`❌ Erreur chargement à chaud ${name} :`, error.message);
+    return { ok: false, name, message: error.message || 'Chargement impossible.' };
+  }
+}
+
+module.exports = { loadModules, loadNewModules, loadNamedModule };
 
