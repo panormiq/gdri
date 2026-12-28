@@ -184,12 +184,16 @@ function startModuleServerProcess() {
   if (!fs.existsSync(serverFile)) {
     throw new Error('Serveur de modules introuvable: ' + serverFile);
   }
+  const env = { ...process.env };
+  delete env.PORT;
+  delete env.HOST;
+  delete env.GDRI_ENV_FILE;
   const child = spawn(process.execPath, ['server.js'], {
     cwd: dir,
     windowsHide: true,
     detached: true,
     stdio: 'ignore',
-    env: process.env
+    env
   });
   child.unref();
 }
