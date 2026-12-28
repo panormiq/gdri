@@ -613,7 +613,7 @@ function buildPlatformAgentHubItems() {
  * @return array<int, array<string, mixed>>
  */
 function buildPlatformApplicationHubItems(array $services) {
-    $services = dedupeServicesCatalog($services);
+    $services = filterCatalogToLoadedModules(dedupeServicesCatalog($services));
     $items = [];
     foreach ($services as $service) {
         if (isInfrastructureService($service)) {
@@ -1416,6 +1416,59 @@ function buildLegacyHubItems(array $authorized_service_slugs = [], $includeConfi
  * Charge le catalogue services de l'entité courante.
  * @return array<int, array<string, mixed>>
  */
+function fetchServerLoadedModuleSlugs() {
+    static $cached = null;
+    if (is_array($cached)) {
+        return $cached;
+    }
+    $cached = [];
+    $apiBase = rtrim(getApiBaseUrl(), '/');
+    if ($apiBase === '') {
+        return $cached;
+    }
+    $ch = curl_init($apiBase . '/health');
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+    $raw = curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    if ($code < 200 || $code >= 300) {
+        return $cached;
+    }
+    $decoded = json_decode((string) $raw, true);
+    $loaded = is_array($decoded['loadedModules'] ?? null) ? $decoded['loadedModules'] : [];
+    foreach ($loaded as $slug) {
+        $key = normalizeCatalogServiceSlugKey($slug);
+        if ($key !== '') {
+            $cached[$key] = true;
+        }
+        $rawSlug = strtolower(trim((string) $slug));
+        if ($rawSlug !== '') {
+            $cached[$rawSlug] = true;
+        }
+    }
+    return $cached;
+}
+
+function filterCatalogToLoadedModules(array $services) {
+    $loaded = fetchServerLoadedModuleSlugs();
+    if (empty($loaded)) {
+        return [];
+    }
+    $filtered = [];
+    foreach ($services as $service) {
+        if (!is_array($service)) {
+            continue;
+        }
+        $slug = strtolower(trim((string) ($service['slug'] ?? '')));
+        $normalized = normalizeCatalogServiceSlugKey($slug);
+        if (($slug !== '' && !empty($loaded[$slug])) || ($normalized !== '' && !empty($loaded[$normalized]))) {
+            $filtered[] = $service;
+        }
+    }
+    return $filtered;
+}
+
 function fetchGdriApiJson($path) {
     if (!function_exists('getJWTToken')) {
         require_once __DIR__ . '/jwt-helper.php';
@@ -1552,7 +1605,7 @@ function fetchAdminGdriEntityAuthorizedCatalog() {
         }
         $services[] = $row;
     }
-    return dedupeServicesCatalog($services);
+    return filterCatalogToLoadedModules(dedupeServicesCatalog($services));
 }
 
 function fetchEntityServicesCatalog() {
@@ -1566,12 +1619,12 @@ function fetchEntityServicesCatalog() {
         }
         $decoded = fetchGdriApiJson('/users/me/services-context');
         $services = (is_array($decoded) && is_array($decoded['data']['services'] ?? null)) ? $decoded['data']['services'] : [];
-        $services = dedupeServicesCatalog($services);
+        $services = filterCatalogToLoadedModules(dedupeServicesCatalog($services));
         if (!empty($services)) {
             return $services;
         }
         if ($role === 'ADMIN_GDRI' || $role === 'ADMIN_ENTITY') {
-            return fetchEntityAuthorizedServicesFallback();
+            return filterCatalogToLoadedModules(fetchEntityAuthorizedServicesFallback());
         }
         return [];
     } catch (Exception $e) {

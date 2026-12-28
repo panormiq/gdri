@@ -7,6 +7,7 @@ require_once '../config/config.php';
 require_once '../auth/session.php';
 if (function_exists('opcache_invalidate')) {
     opcache_invalidate(__DIR__ . '/../includes/functions.php', true);
+    opcache_invalidate(__FILE__, true);
 }
 require_once '../includes/functions.php';
 require_once '../includes/jwt-helper.php';

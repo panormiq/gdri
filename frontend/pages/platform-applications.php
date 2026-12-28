@@ -5,6 +5,9 @@
 
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/../auth/session.php';
+if (function_exists('opcache_invalidate')) {
+    opcache_invalidate(__DIR__ . '/../includes/functions.php', true);
+}
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/jwt-helper.php';
 require_once __DIR__ . '/../includes/entity-console-nav.php';
