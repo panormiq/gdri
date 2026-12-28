@@ -1,0 +1,12 @@
+{
+  "installs": [
+    {
+      "installId": "gdri-test",
+      "installKey": "change-me-test-install-key",
+      "plan": "dev",
+      "status": "active",
+      "modules": ["*"],
+      "expiresAt": null
+    }
+  ]
+}
