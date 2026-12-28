@@ -242,8 +242,8 @@ function createProjectsRouter() {
 
   router.post('/workflows/:workflowId/talk', async (req, res) => {
     try {
-      const { listAvailableLlms } = require('../../modules/ia/backend/services/AvailableModels');
-      const PromptService = require('../../modules/prompt/backend/services/PromptService');
+      const { listAvailableLlms, getPromptService } = require('../core/optional-module');
+      const PromptService = getPromptService();
       const available = await listAvailableLlms(entrepriseId(req));
       const current = available.find((item) => item.isDefault) || available[0];
       if (!current) throw Object.assign(new Error('LLM indisponible'), { status: 502 });
@@ -482,7 +482,8 @@ function createProjectsRouter() {
       res.write(`data: ${JSON.stringify(event)}\n\n`);
     };
     try {
-      const PromptService = require('../../modules/prompt/backend/services/PromptService');
+      const { getPromptService } = require('../core/optional-module');
+      const PromptService = getPromptService();
       let saved = String(req.body?.llmId || '');
       if (req.body?.conversationId) {
         const opened = codeAgent.readConversation(
@@ -643,7 +644,8 @@ function createProjectsRouter() {
         req.params.id,
         req.body || {},
         async (prompt) => {
-          const PromptService = require('../../modules/prompt/backend/services/PromptService');
+          const { getPromptService } = require('../core/optional-module');
+          const PromptService = getPromptService();
           const state = await projectLlm.describe(DEFAULT_ROOT, entrepriseId(req), req.params.id, '');
           const service = await PromptService.forEntity(entrepriseId(req), state.current && state.current.id);
           return service.generate(prompt, { temperature: 0.2 });
@@ -659,7 +661,8 @@ function createProjectsRouter() {
     try {
       let generate = null;
       if (!recruteur.asksDevTeam(req.body?.text)) {
-        const PromptService = require('../../modules/prompt/backend/services/PromptService');
+        const { getPromptService } = require('../core/optional-module');
+        const PromptService = getPromptService();
         const state = await projectLlm.describe(DEFAULT_ROOT, entrepriseId(req), req.params.id, '');
         const service = await PromptService.forEntity(entrepriseId(req), state.current && state.current.id);
         generate = (prompt) => service.generate(prompt, { temperature: 0.2 });

@@ -12,7 +12,7 @@ const { ObjectId } = require('mongodb');
 const { dedupeServicesList } = require('../core/services-catalog-dedupe');
 const {
   ensureContactForEntityUserByEntrepriseId
-} = require('../../modules/annuaire/backend/services/contacts/ensureContactForEntityUser');
+} = require('../core/optional-module');
 
 function serializeDoc(value) {
   if (Array.isArray(value)) return value.map(serializeDoc);

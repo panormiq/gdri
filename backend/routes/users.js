@@ -11,15 +11,12 @@ const Entity = require('../models/Entity');
 const { ObjectId } = require('mongodb');
 const bcrypt = require('bcrypt');
 const crypto = require('crypto');
-const path = require('path');
-const mailModule = require(path.join(__dirname, '../../modules/mail/backend'));
+const { getMailModule, ensureContactForEntityUserByEntrepriseId } = require('../core/optional-module');
+const mailModule = getMailModule();
 const {
   resolveInitialUserServiceIds,
   resolveUserEntityServices
 } = require('../core/entity-user-services');
-const {
-  ensureContactForEntityUserByEntrepriseId
-} = require('../../modules/annuaire/backend/services/contacts/ensureContactForEntityUser');
 
 const TOKEN_INVITE_TTL_HOURS = 48;
 const TOKEN_RESET_TTL_HOURS = 2;

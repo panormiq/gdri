@@ -140,6 +140,7 @@ renderConsolePageOpen(
 <div class="card" style="margin-bottom: 1.25rem; padding: 1rem 1.25rem;">
     <h3 style="margin-top: 0;">Modules TEST</h3>
     <p id="cms-version" class="small" style="margin-top:0;">Chargement des versions…</p>
+    <div id="missing-modules" class="alert alert-warning small" style="display:none;margin-bottom:0.75rem;"></div>
     <div style="overflow:auto;">
         <table class="table table-sm" id="module-table" style="margin-bottom:0.75rem;">
             <thead>
@@ -220,6 +221,7 @@ renderConsolePageOpen(
   const btnRefresh = document.getElementById('btn-modules-refresh');
   const btnReset = document.getElementById('btn-reset-test');
   const elCms = document.getElementById('cms-version');
+  const elMissing = document.getElementById('missing-modules');
   const moduleBody = document.querySelector('#module-table tbody');
   const optForce = document.getElementById('opt-force');
 
@@ -335,6 +337,17 @@ renderConsolePageOpen(
   function renderServer(server) {
     const failed = !!(server && server.error);
     serverRunning = !failed && !!(server && server.running);
+    const missing = (server && server.missingModules) || [];
+    if (elMissing) {
+      if (missing.length) {
+        elMissing.style.display = '';
+        elMissing.textContent = 'Modules à installer : ' + missing.join(', ')
+          + '. Le serveur peut démarrer sans eux, mais ces fonctions restent indisponibles tant qu’ils ne sont pas installés.';
+      } else {
+        elMissing.style.display = 'none';
+        elMissing.textContent = '';
+      }
+    }
     if (failed) {
       setDot(elServerDot, 'error');
       elServerState.textContent = 'Erreur';
@@ -342,7 +355,9 @@ renderConsolePageOpen(
     } else if (serverRunning) {
       setDot(elServerDot, 'ok');
       elServerState.textContent = 'Allumé';
-      elServerDetail.textContent = '';
+      elServerDetail.textContent = missing.length
+        ? ('Modules manquants : ' + missing.join(', ') + '. Installe-les dans la liste ci-dessous.')
+        : '';
     } else {
       setDot(elServerDot, 'off');
       elServerState.textContent = 'Éteint';

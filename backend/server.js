@@ -20,6 +20,7 @@ const { ObjectId } = require('mongodb');
 const moduleRegistry = require('./core/module-registry');
 const { loadModules } = require('./core/module-loader');
 const { applyModuleLicenses } = require('./core/module-license');
+const { listMissingAskedModules, sendMissingModule } = require('./core/optional-module');
 const { loadConnectors } = require('./core/connectors/connector-loader');
 const { loadAgentFlows } = require('./core/agent-flow/agent-flow-loader');
 const createConnectorsRouter = require('./routes/connectors');
@@ -89,7 +90,8 @@ app.get('/api/health', (req, res) => {
     status: 'ok', 
     timestamp: new Date().toISOString(),
     modules: moduleRegistry.getModules().length,
-    loadedModules: moduleRegistry.getModules().filter(m => m.loaded).map(m => m.name)
+    loadedModules: moduleRegistry.getModules().filter(m => m.loaded).map(m => m.name),
+    missingModules: listMissingAskedModules()
   });
 });
 
@@ -262,7 +264,11 @@ async function start() {
     app.use('/api/connectors', createConnectorsRouter(database));
 
     // 3a2. Orchestrateur agent-flow (briques trigger + exécution flows)
-    await loadAgentFlows(app, database);
+    try {
+      await loadAgentFlows(app, database);
+    } catch (error) {
+      console.error('⚠️  Agent-flow non chargé :', error.message);
+    }
 
     // Sync quotidienne Facebook (pull Graph + envoi des rapports différés)
     try {
@@ -274,18 +280,23 @@ async function start() {
       console.warn('⚠️  Sync quotidienne Facebook non démarrée:', e.message);
     }
 
-    // 3b. Repli /api/ia si le module ia n'a pas été chargé (dossier modules/ia absent ou non déployé)
-    const iaModule = moduleRegistry.getModule('ia');
-    if (!iaModule || !iaModule.loaded) {
-      app.use('/api/ia', (req, res) => {
-        res.status(503).json({
-          success: false,
-          message: 'Module IA non disponible. Déployez le dossier modules/ia et redémarrez le backend Node.js.',
-          code: 'MODULE_IA_NOT_LOADED'
-        });
-      });
-      console.log('⚠️  Module IA non chargé : route de repli /api/ia → 503');
+    // 3b. Si un module utile au CMS n'est pas installé, demander de l'installer au lieu de planter.
+    const missingAsked = listMissingAskedModules();
+    if (missingAsked.length) {
+      console.warn('⚠️  Modules à installer : ' + missingAsked.join(', '));
     }
+    [
+      ['ia', '/api/ia'],
+      ['mail', '/api/mail'],
+      ['annuaire', '/api/annuaire'],
+      ['prompt', '/api/prompt']
+    ].forEach(([name, route]) => {
+      const loaded = moduleRegistry.getModule(name);
+      if (!loaded || !loaded.loaded) {
+        app.use(route, (req, res) => sendMissingModule(res, name));
+        console.log('⚠️  Module ' + name + ' non installé : route de repli ' + route + ' → 503');
+      }
+    });
 
     // 3c. Routes admin : rechargement des modules à chaud, statut, redémarrage optionnel
     const createAdminRouter = require('./routes/admin');

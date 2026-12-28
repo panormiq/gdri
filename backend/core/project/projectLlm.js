@@ -3,7 +3,7 @@
  * Fichier : backend/core/project/projectLlm.js
  */
 
-const { listAvailableLlms } = require('../../../modules/ia/backend/services/AvailableModels');
+const { listAvailableLlms } = require('../optional-module');
 const { specialtiesFor } = require('./llmSpecialty');
 const { readProject } = require('./projectStore');
 const codeAgent = require('./codeAgent');

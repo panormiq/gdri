@@ -520,7 +520,7 @@ function createAgentFlowsRouter(database) {
       if (!entrepriseId) {
         return res.status(400).json({ success: false, message: 'Entité non définie' });
       }
-      const { listAvailableLlms } = require('../../modules/ia/backend/services/AvailableModels');
+      const { listAvailableLlms } = require('../core/optional-module');
       const llms = await listAvailableLlms(entrepriseId, {
         userId: resolveUserId(req) || (req.user && req.user.sub ? String(req.user.sub) : null)
       });

@@ -14,6 +14,7 @@ const { spawn, execFile } = require('child_process');
 const moduleRegistry = require('../core/module-registry');
 const { loadNewModules, loadNamedModule } = require('../core/module-loader');
 const { applyModuleLicenses, isModuleLicensed } = require('../core/module-license');
+const { listMissingAskedModules } = require('../core/optional-module');
 const { syncServicesCatalogFromModules } = require('../core/services-catalog-sync');
 const { authenticateJWT } = require('../config/jwt');
 
@@ -987,7 +988,8 @@ function createAdminRouter(app, db) {
           server: {
             running: !!probe.running,
             port: TEST_BACKEND_PORT,
-            loadedModules: (probe.health && probe.health.loadedModules) || []
+            loadedModules: (probe.health && probe.health.loadedModules) || [],
+            missingModules: (probe.health && probe.health.missingModules) || listMissingAskedModules()
           },
           moduleServer: {
             running: !!moduleProbe.running,

@@ -12,7 +12,8 @@ const {
 const DiagnosticQueue = require('./diagnosticQueue');
 
 const router = express.Router();
-const iaModule = require(path.join(__dirname, '../../modules/ia/backend'));
+const { getIaModule } = require('../core/optional-module');
+const iaModule = getIaModule();
 const diagnosticQueue = new DiagnosticQueue(
   parseInt(process.env.PUBLIC_DIAGNOSTIC_CONCURRENCY, 10) || 2
 );

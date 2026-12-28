@@ -6,9 +6,8 @@
 const express = require('express');
 const router = express.Router();
 const database = require('../config/database');
-const path = require('path');
-const mailModule = require(path.join(__dirname, '../../modules/mail/backend'));
-const mail = mailModule.getMailService();
+const { getMailModule } = require('../core/optional-module');
+const mail = getMailModule().getMailService();
 const { normalizeContactPayload, escapeHtml } = require('./contactValidation');
 
 /**
@@ -211,6 +210,14 @@ Ce message a été envoyé depuis le formulaire de contact du site GDR-Innovatio
 
   } catch (error) {
     console.error('Erreur route contact:', error);
+    if (error.code === 'MODULE_NOT_INSTALLED') {
+      return res.status(503).json({
+        success: false,
+        code: error.code,
+        module: error.moduleName,
+        message: error.message
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Erreur serveur. Veuillez réessayer plus tard.'
