@@ -221,6 +221,9 @@ require_once '../includes/header.php';
                                     <?= in_array($serviceId, $selectedIds, true) ? 'checked' : ''; ?>
                                 >
                                 <span class="toggle-label">Autorisé</span>
+                                <?php if (array_key_exists('installed', $service) && empty($service['installed'])): ?>
+                                <span class="toggle-label" style="display:block;margin-top:0.35rem;color:#856404;">Non installé — à réinstaller</span>
+                                <?php endif; ?>
                             </div>
                         </label>
                     <?php endforeach; ?>

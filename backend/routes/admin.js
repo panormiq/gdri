@@ -625,6 +625,67 @@ async function applyModulesFromServer(names) {
   return logs;
 }
 
+async function activateInstalledModules(req, names, app, db) {
+  const probe = await probeTestServer();
+  if (!probe.running) {
+    return {
+      loaded: [],
+      restart: false,
+      errors: [],
+      message: 'Modules installés. Allume le serveur TEST pour les charger.'
+    };
+  }
+
+  const loaded = [];
+  const errors = [];
+  let restart = false;
+
+  if (isTestBackendProcess()) {
+    moduleRegistry.rediscover();
+    await applyModuleLicenses();
+  }
+
+  for (const name of names) {
+    try {
+      if (!isTestBackendProcess()) {
+        const proxied = await requestTestApi(req, 'POST', '/api/admin/deploy/modules/load', { name });
+        const payload = proxied.json || {};
+        if ((proxied.status || 500) >= 400 || !payload.success) {
+          errors.push(name + ' : ' + (payload.message || 'chargement impossible'));
+          continue;
+        }
+        if (payload.selfRestart) restart = true;
+        else loaded.push(name);
+        continue;
+      }
+
+      const result = await loadNamedModule(app, db, name);
+      if (!result.ok) {
+        errors.push(name + ' : ' + (result.message || 'chargement impossible'));
+        continue;
+      }
+      if (result.alreadyLoaded) restart = true;
+      else loaded.push(name);
+    } catch (error) {
+      errors.push(name + ' : ' + (error.message || 'chargement impossible'));
+    }
+  }
+
+  if (loaded.length > 0 && isTestBackendProcess()) {
+    await syncServicesCatalogFromModules();
+  }
+  if (restart && isTestBackendProcess()) {
+    scheduleTestBackendRestart();
+  }
+
+  let message = 'Modules installés et chargés.';
+  if (restart) message = 'Modules mis à jour. Le serveur TEST se relance pour prendre le code à jour.';
+  else if (!loaded.length && errors.length) message = 'Modules installés, mais le chargement a échoué.';
+  else if (errors.length) message = 'Certains modules sont installés, le chargement a échoué pour : ' + errors.join(' ; ');
+
+  return { loaded, restart, errors, message };
+}
+
 function testModulesScript() {
   return path.join(resolveTestRoot(), 'backend', 'scripts', 'test-modules.js');
 }
@@ -1063,11 +1124,13 @@ function createAdminRouter(app, db) {
         beginDeployState('modules-apply', triggeredByFromReq(req));
         try {
           await applyModulesFromServer(names);
-          finishDeployState(0);
+          const activation = await activateInstalledModules(req, names, app, db);
+          finishDeployState(activation.errors.length ? 1 : 0, activation.errors.join(' ; ') || null);
           return res.json({
-            success: true,
-            message: 'Modules telecharges depuis le serveur de modules. Clique sur Charger pour les activer.',
-            data: getDeployState()
+            success: activation.errors.length === 0,
+            selfRestart: !!activation.restart,
+            message: activation.message,
+            data: { ...getDeployState(), activation }
           });
         } catch (error) {
           finishDeployState(1, error.message);
@@ -1079,12 +1142,19 @@ function createAdminRouter(app, db) {
         }
       }
       const result = await runTestModulesJob('modules-apply', 'apply', names, triggeredByFromReq(req));
+      if (result.exitCode !== 0) {
+        return res.json({
+          success: false,
+          message: 'Mise a jour des modules terminee avec erreur.',
+          data: result
+        });
+      }
+      const activation = await activateInstalledModules(req, names, app, db);
       res.json({
-        success: result.exitCode === 0,
-        message: result.exitCode === 0
-          ? 'Modules selectionnes mis a jour. Relance le backend test pour charger le code.'
-          : 'Mise a jour des modules terminee avec erreur.',
-        data: result
+        success: activation.errors.length === 0,
+        selfRestart: !!activation.restart,
+        message: activation.message,
+        data: { ...result, activation }
       });
     } catch (error) {
       res.status(500).json({ success: false, message: error.message || 'Echec mise a jour des modules' });

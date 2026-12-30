@@ -953,12 +953,12 @@ router.get('/me/services-context', authenticateJWT, async (req, res) => {
     const currentEntrepriseId = await resolveVisibleEntityId(db, userId, req.user.currentEntrepriseId || req.user.entrepriseId || null);
 
     let services = [];
+    const includeUninstalled = role === 'ADMIN_GDRI' || role === 'ADMIN_ENTITY';
     if (role === 'ADMIN_GDRI' && !currentEntrepriseId) {
-      const { filterServicesOnServer } = require('../core/installed-module-services');
-      services = filterServicesOnServer(
-        await servicesCollection.find({ status: 'active' }).toArray(),
-        { loadedOnly: true }
-      );
+      const { annotateCatalogServices } = require('../core/installed-module-services');
+      services = (await annotateCatalogServices(
+        await servicesCollection.find({}).toArray()
+      )).filter((service) => service.installed);
     } else {
       if (!currentEntrepriseId || !/^[a-f0-9]{24}$/i.test(String(currentEntrepriseId))) {
         return res.json({ success: true, data: { services: [] } });
@@ -968,11 +968,12 @@ router.get('/me/services-context', authenticateJWT, async (req, res) => {
         userId: String(userId),
         entityId: String(currentEntrepriseId),
         jwtRole: role,
+        includeUninstalled,
         bypassUserRestrictions: role === 'ADMIN_GDRI'
       });
       services = resolved.services;
-      if ((!services || services.length === 0) && (role === 'ADMIN_GDRI' || role === 'ADMIN_ENTITY')) {
-        services = await loadEntityAuthorizedServices(db, currentEntrepriseId);
+      if ((!services || services.length === 0) && includeUninstalled) {
+        services = await loadEntityAuthorizedServices(db, currentEntrepriseId, { includeUninstalled: true });
       }
     }
 
@@ -990,7 +991,10 @@ router.get('/me/services-context', authenticateJWT, async (req, res) => {
           catalog_visibility: s.catalog_visibility || 'public',
           catalog_parent_app: s.catalog_parent_app || null,
           catalog_entry_url: s.catalog_entry_url || null,
-          created_at: s.created_at || null
+          created_at: s.created_at || null,
+          installed: s.installed !== false,
+          loaded: !!s.loaded,
+          installable: s.installable === true || s.installed !== false
         }))
       }
     });

@@ -48,6 +48,17 @@ renderConsolePageOpen(
     <?php renderApplicationCatalogReadonly($application_items, [
         'hint' => 'Autorisée pour cette entité — ouverture depuis Mon espace',
     ]); ?>
+    <?php
+    $needsReinstall = array_filter($application_items, static function ($item) {
+        return !empty($item['needs_reinstall']);
+    });
+    if (!empty($needsReinstall) && hasRole(ROLE_ADMIN_GDRI)):
+    ?>
+    <div class="alert alert-warning small" style="margin-top: 1rem;" role="status">
+        Un ou plusieurs modules autorisés ne sont plus installés sur le serveur.
+        Réinstallez-les depuis <a href="<?= htmlspecialchars(url('pages/platform-deploy.php')) ?>">Déploiement</a>.
+    </div>
+    <?php endif; ?>
     <div id="entityAppsNoResult" class="entity-console-empty" style="display: none; margin-top: 1rem;">
         <p>Aucune application ne correspond à votre recherche.</p>
     </div>

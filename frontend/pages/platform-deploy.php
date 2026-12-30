@@ -74,7 +74,7 @@ renderConsolePageOpen(
     <strong>Qui peut quoi ?</strong>
     <ul style="margin: 0.5rem 0 0; padding-left: 1.2rem;">
         <li><strong>Console (ici)</strong> — rôle <code>DEV</code> ou <code>ADMIN_GDRI</code> :
-            allumer ou éteindre le serveur TEST et le serveur de modules, mettre à jour le CMS, mettre à jour ou charger un module,
+            allumer ou éteindre le serveur TEST et le serveur de modules, mettre à jour le CMS, installer ou mettre à jour un module,
             reset du site de test, et sync Mongo prod → test.</li>
         <li><strong>PROD</strong> — manuel uniquement (merge GitHub + <code>git pull</code> dans <code>htdocs/gdri</code>).</li>
         <?php if ($isDevOnly): ?>
@@ -161,10 +161,9 @@ renderConsolePageOpen(
         <button type="button" id="btn-reset-test" class="btn btn-outline-danger btn-sm">Reset TEST</button>
     </div>
     <p class="small text-muted" style="margin:0.75rem 0 0;">
-        Oui, chaque module se met à jour tout seul.
-        <strong>Mettre à jour</strong> télécharge ce module depuis le serveur de modules, seulement si la licence l’autorise.
-        <strong>Charger</strong> le met en mémoire sur le serveur TEST : premier chargement à chaud, ou relance si le module tournait déjà.
-        Au démarrage, le CMS revérifie les licences et ne charge que les modules autorisés.
+        Un module installé et sous licence est chargé automatiquement, au démarrage comme après installation.
+        <strong>Installer</strong> / <strong>Mettre à jour</strong> télécharge ce module depuis le serveur de modules, seulement si la licence l’autorise.
+        <strong>Charger</strong> n’apparaît que si le chargement a échoué.
         Après un reset, seuls les modules par défaut (Annuaire / contacts, IA, Prompt) sont réinstallés.
         Les comptes de <code>GDR-INNOVATION-TEST</code> restent. Les bases <code>GDR-ENTREPRISE-*</code> et la production ne sont pas touchées.
     </p>
@@ -331,7 +330,7 @@ renderConsolePageOpen(
   function loadedLabel(mod) {
     if (!serverRunning) return 'serveur éteint';
     if (!mod.installed) return '—';
-    return mod.loaded ? 'chargé' : 'non chargé';
+    return mod.loaded ? 'chargé' : 'erreur de chargement';
   }
 
   function renderServer(server) {
@@ -406,7 +405,7 @@ renderConsolePageOpen(
     moduleBody.innerHTML = '';
     (data.modules || []).forEach(function (mod) {
       const tr = document.createElement('tr');
-      const canLoad = serverRunning && mod.installed;
+      const canRetryLoad = serverRunning && mod.installed && !mod.loaded;
       tr.innerHTML = '<td>' + esc(mod.displayName) + (mod.default ? ' <span class="badge badge-secondary">défaut</span>' : '') + '<br><code>' + esc(mod.name) + '</code></td>'
         + '<td>' + (mod.installed ? esc(mod.version || 'installé') : '—') + '</td>'
         + '<td>' + esc(mod.remoteVersion || '—') + '</td>'
@@ -415,8 +414,9 @@ renderConsolePageOpen(
         + '<td><div class="deploy-mod-actions">'
         + '<button type="button" class="btn btn-primary btn-sm btn-mod-update" data-name="' + esc(mod.name) + '"'
         + (mod.licensed === false ? ' data-locked="1" disabled' : '') + '>' + (mod.installed ? 'Mettre à jour' : 'Installer') + '</button>'
-        + '<button type="button" class="btn btn-outline-secondary btn-sm btn-mod-load" data-name="' + esc(mod.name) + '"'
-        + (canLoad ? '' : ' data-locked="1" disabled') + '>Charger</button>'
+        + (canRetryLoad
+          ? '<button type="button" class="btn btn-outline-secondary btn-sm btn-mod-load" data-name="' + esc(mod.name) + '">Charger</button>'
+          : '')
         + '</div></td>';
       moduleBody.appendChild(tr);
     });
@@ -686,8 +686,13 @@ renderConsolePageOpen(
         });
         const json = await readApiJson(res);
         elLog.textContent = (json.data && json.data.log) ? json.data.log : (json.message || '');
+        if (json.selfRestart) {
+          await waitForTestServer(elLog.textContent, true);
+          try { await loadModules(); } catch (e) { elCms.textContent = 'Erreur: ' + e.message; }
+          await loadStatus();
+          return;
+        }
         if (!json.success) alert(json.message || 'Échec');
-        else elLog.textContent += '\nFichiers à jour. Clique sur Charger pour le prendre en compte sur le serveur.\n';
       } catch (e) {
         elLog.textContent += '\nErreur: ' + e.message;
         alert(e.message);

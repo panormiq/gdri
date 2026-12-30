@@ -159,8 +159,8 @@ async function ensureGdriEntity() {
   const servicesCollection = database.getCollection('services');
   const usersCollection = database.getCollection('users');
 
-  const { filterServicesOnServer } = require('./core/installed-module-services');
-  const services = filterServicesOnServer(await servicesCollection.find({}).toArray());
+  const { filterInstalledServices } = require('./core/installed-module-services');
+  const services = filterInstalledServices(await servicesCollection.find({}).toArray());
   const serviceIds = services.map(service => service._id).filter(Boolean);
 
   let entity = await entitiesCollection.findOne({ siret: { $in: siretVariants } });

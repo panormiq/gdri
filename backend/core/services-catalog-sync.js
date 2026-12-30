@@ -5,7 +5,7 @@
 
 const database = require('../config/database');
 const moduleRegistry = require('./module-registry');
-const { getDiscoveredModuleSlugs } = require('./installed-module-services');
+const { getInstalledModuleSlugs } = require('./installed-module-services');
 const { normalizeSlug } = require('./services-catalog-dedupe');
 
 /**
@@ -54,7 +54,7 @@ async function syncServicesCatalogFromModules() {
     }
   }
 
-  const present = getDiscoveredModuleSlugs();
+  const present = getInstalledModuleSlugs();
   const stale = await servicesCollection.find({}).toArray();
   const staleIds = stale
     .filter((service) => {

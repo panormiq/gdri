@@ -10,7 +10,7 @@
 const { ObjectId } = require('mongodb');
 const database = require('../config/database');
 const { normalizeMembershipRole, resolveEntityMembership } = require('./entity-member-users');
-const { filterServicesOnServer } = require('./installed-module-services');
+const { annotateCatalogServices } = require('./installed-module-services');
 
 const INFRASTRUCTURE_SERVICE_SLUGS = new Set(['prompt', 'ia', 'serveria']);
 
@@ -70,6 +70,7 @@ function resolveMembershipRoleForEntity(userDoc, entityId, jwtRole) {
  *   entityId: string,
  *   jwtRole?: string,
  *   includeInactive?: boolean,
+ *   includeUninstalled?: boolean,
  *   bypassUserRestrictions?: boolean
  * }} options
  */
@@ -78,7 +79,7 @@ async function resolveUserEntityServices(db, options) {
     userId,
     entityId,
     jwtRole = '',
-    includeInactive = false,
+    includeUninstalled = false,
     bypassUserRestrictions = false
   } = options;
 
@@ -101,11 +102,9 @@ async function resolveUserEntityServices(db, options) {
     ? await servicesCollection.find({ _id: { $in: authorizedIds } }).toArray()
     : [];
 
-  services = filterServicesOnServer(dedupeServices(services), { loadedOnly: true })
-    .filter((s) => !isInfrastructureService(s));
-  if (!includeInactive) {
-    services = services.filter((s) => String(s.status || 'active') === 'active');
-  }
+  services = (await annotateCatalogServices(dedupeServices(services)))
+    .filter((s) => !isInfrastructureService(s))
+    .filter((s) => s.installed || (includeUninstalled && s.installable));
 
   const membershipRole = user
     ? resolveMembershipRoleForEntity(user, entityIdStr, jwtRole)
@@ -142,7 +141,7 @@ async function resolveUserEntityServices(db, options) {
   };
 }
 
-async function loadEntityAuthorizedServices(db, entityId) {
+async function loadEntityAuthorizedServices(db, entityId, options = {}) {
   const entityIdStr = String(entityId || '');
   if (!/^[a-f0-9]{24}$/i.test(entityIdStr)) return [];
   const entity = await db.collection('entities').findOne({ _id: new ObjectId(entityIdStr) });
@@ -150,8 +149,10 @@ async function loadEntityAuthorizedServices(db, entityId) {
   const authorizedIds = toServiceObjectIds(entity.services_authorized);
   if (!authorizedIds.length) return [];
   const services = await db.collection('services').find({ _id: { $in: authorizedIds } }).toArray();
-  return filterServicesOnServer(dedupeServices(services), { loadedOnly: true })
-    .filter((s) => !isInfrastructureService(s));
+  const includeUninstalled = options.includeUninstalled === true;
+  return (await annotateCatalogServices(dedupeServices(services)))
+    .filter((s) => !isInfrastructureService(s))
+    .filter((s) => s.installed || (includeUninstalled && s.installable));
 }
 
 /**

@@ -613,10 +613,13 @@ function buildPlatformAgentHubItems() {
  * @return array<int, array<string, mixed>>
  */
 function buildPlatformApplicationHubItems(array $services) {
-    $services = filterCatalogToLoadedModules(dedupeServicesCatalog($services));
+    $services = dedupeServicesCatalog($services);
     $items = [];
     foreach ($services as $service) {
         if (isInfrastructureService($service)) {
+            continue;
+        }
+        if (array_key_exists('installed', $service) && empty($service['installed'])) {
             continue;
         }
         $visibility = strtolower(trim((string) ($service['catalog_visibility'] ?? 'public')));
@@ -629,8 +632,9 @@ function buildPlatformApplicationHubItems(array $services) {
             'description' => (string) ($service['description'] ?? 'Module disponible sur la plateforme.'),
             'icon' => (string) ($service['icon'] ?? '📱'),
             'slug' => (string) ($service['slug'] ?? ''),
-            'status' => (string) ($service['status'] ?? 'active'),
+            'status' => !empty($service['installed']) || !array_key_exists('installed', $service) ? 'active' : 'inactive',
             'catalog_type' => (string) ($service['catalog_type'] ?? 'app'),
+            'installed' => !array_key_exists('installed', $service) || !empty($service['installed']),
         ];
     }
     usort($items, function ($a, $b) {
@@ -1110,6 +1114,9 @@ function buildApplicationHubItems($userIsAdmin = false) {
             continue;
         }
 
+        if (array_key_exists('installed', $service) && empty($service['installed'])) {
+            continue;
+        }
         $definition = findBestMigratedDefinitionForService($service, $definitions);
         if (!$definition) {
             if (isInfrastructureService($service)) {
@@ -1207,14 +1214,19 @@ function buildEntityApplicationCatalogItems($userIsAdmin = false) {
             $usedServiceIds[$serviceId] = true;
         }
         $seenDefinitionIds[$defId] = true;
+        $installed = !array_key_exists('installed', $service) || !empty($service['installed']);
+        $installable = !array_key_exists('installable', $service) || !empty($service['installable']);
         $items[] = [
             'id' => $defId,
             'title' => (string) ($service['name'] ?? (is_array($definition) ? ($definition['title'] ?? 'Application') : 'Application')),
             'description' => (string) ($service['description'] ?? (is_array($definition) ? ($definition['description'] ?? '') : '')),
             'icon' => (string) ($service['icon'] ?? (is_array($definition) ? ($definition['icon'] ?? '📱') : '📱')),
             'slug' => (string) ($service['slug'] ?? ''),
-            'status' => (string) ($service['status'] ?? 'active'),
+            'status' => $installed ? 'active' : 'inactive',
             'catalog_type' => (string) ($service['catalog_type'] ?? 'app'),
+            'installed' => $installed,
+            'installable' => $installable,
+            'needs_reinstall' => !$installed && $installable,
         ];
     }
 
@@ -1359,6 +1371,9 @@ function buildLegacyHubItems(array $authorized_service_slugs = [], $includeConfi
     };
 
     foreach ($catalog as $service) {
+        if (array_key_exists('installed', $service) && empty($service['installed'])) {
+            continue;
+        }
         $url = getCatalogLegacyEntryUrl($service);
         if (!$url) {
             continue;
@@ -1413,60 +1428,13 @@ function buildLegacyHubItems(array $authorized_service_slugs = [], $includeConfi
 }
 
 /**
- * Charge le catalogue services de l'entité courante.
- * @return array<int, array<string, mixed>>
+ * Un service est visible s'il est installé, ou réinstallable s'il ne l'est plus.
  */
-function fetchServerLoadedModuleSlugs() {
-    static $cached = null;
-    if (is_array($cached)) {
-        return $cached;
+function catalogServiceIsOnThisServer(array $service) {
+    if (array_key_exists('installed', $service) || array_key_exists('installable', $service)) {
+        return !empty($service['installed']) || !empty($service['installable']);
     }
-    $cached = [];
-    $apiBase = rtrim(getApiBaseUrl(), '/');
-    if ($apiBase === '') {
-        return $cached;
-    }
-    $ch = curl_init($apiBase . '/health');
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
-    $raw = curl_exec($ch);
-    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-    if ($code < 200 || $code >= 300) {
-        return $cached;
-    }
-    $decoded = json_decode((string) $raw, true);
-    $loaded = is_array($decoded['loadedModules'] ?? null) ? $decoded['loadedModules'] : [];
-    foreach ($loaded as $slug) {
-        $key = normalizeCatalogServiceSlugKey($slug);
-        if ($key !== '') {
-            $cached[$key] = true;
-        }
-        $rawSlug = strtolower(trim((string) $slug));
-        if ($rawSlug !== '') {
-            $cached[$rawSlug] = true;
-        }
-    }
-    return $cached;
-}
-
-function filterCatalogToLoadedModules(array $services) {
-    $loaded = fetchServerLoadedModuleSlugs();
-    if (empty($loaded)) {
-        return [];
-    }
-    $filtered = [];
-    foreach ($services as $service) {
-        if (!is_array($service)) {
-            continue;
-        }
-        $slug = strtolower(trim((string) ($service['slug'] ?? '')));
-        $normalized = normalizeCatalogServiceSlugKey($slug);
-        if (($slug !== '' && !empty($loaded[$slug])) || ($normalized !== '' && !empty($loaded[$normalized]))) {
-            $filtered[] = $service;
-        }
-    }
-    return $filtered;
+    return true;
 }
 
 function fetchGdriApiJson($path) {
@@ -1599,13 +1567,12 @@ function fetchAdminGdriEntityAuthorizedCatalog() {
         if (isInfrastructureService($row)) {
             continue;
         }
-        $status = strtolower(trim((string) ($row['status'] ?? 'active')));
-        if ($status !== '' && $status !== 'active') {
+        if (!catalogServiceIsOnThisServer($row)) {
             continue;
         }
         $services[] = $row;
     }
-    return filterCatalogToLoadedModules(dedupeServicesCatalog($services));
+    return dedupeServicesCatalog($services);
 }
 
 function fetchEntityServicesCatalog() {
@@ -1619,12 +1586,12 @@ function fetchEntityServicesCatalog() {
         }
         $decoded = fetchGdriApiJson('/users/me/services-context');
         $services = (is_array($decoded) && is_array($decoded['data']['services'] ?? null)) ? $decoded['data']['services'] : [];
-        $services = filterCatalogToLoadedModules(dedupeServicesCatalog($services));
+        $services = array_values(array_filter(dedupeServicesCatalog($services), 'catalogServiceIsOnThisServer'));
         if (!empty($services)) {
             return $services;
         }
         if ($role === 'ADMIN_GDRI' || $role === 'ADMIN_ENTITY') {
-            return filterCatalogToLoadedModules(fetchEntityAuthorizedServicesFallback());
+            return array_values(array_filter(fetchEntityAuthorizedServicesFallback(), 'catalogServiceIsOnThisServer'));
         }
         return [];
     } catch (Exception $e) {

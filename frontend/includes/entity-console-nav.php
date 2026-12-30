@@ -489,8 +489,12 @@ function renderApplicationCatalogReadonly(array $items, array $options = []) {
             $searchText = mb_strtolower(
                 ($item['title'] ?? '') . ' ' . ($item['description'] ?? '') . ' ' . ($item['slug'] ?? '')
             );
-            $isActive = ($item['status'] ?? 'active') === 'active';
+            $needsReinstall = !empty($item['needs_reinstall']);
+            $isInstalled = !array_key_exists('installed', $item) || !empty($item['installed']);
             $typeLabel = ($item['catalog_type'] ?? 'app') === 'extension' ? 'Extension' : 'Application';
+            $cardHint = $needsReinstall
+                ? 'Autorisé pour cette entité, mais plus installé sur le serveur.'
+                : $hint;
         ?>
         <div class="card entity-console-card entity-console-card--readonly <?= htmlspecialchars($cardClass) ?>"
              data-search="<?= htmlspecialchars($searchText) ?>">
@@ -500,8 +504,8 @@ function renderApplicationCatalogReadonly(array $items, array $options = []) {
                     <div>
                         <h2 class="entity-console-card__title"><?= htmlspecialchars($item['title'] ?? '') ?></h2>
                         <div style="margin-top:0.35rem;display:flex;gap:0.35rem;flex-wrap:wrap;">
-                            <span class="badge <?= $isActive ? 'badge-success' : 'badge-secondary' ?>">
-                                <?= $isActive ? 'Actif' : 'Inactif' ?>
+                            <span class="badge <?= $isInstalled ? 'badge-success' : 'badge-secondary' ?>">
+                                <?= $isInstalled ? 'Installé' : 'Non installé' ?>
                             </span>
                             <span class="badge badge-info"><?= htmlspecialchars($typeLabel) ?></span>
                         </div>
@@ -511,7 +515,12 @@ function renderApplicationCatalogReadonly(array $items, array $options = []) {
                 <p class="app-catalog-card__slug"><code><?= htmlspecialchars($item['slug']) ?></code></p>
                 <?php endif; ?>
                 <p class="entity-console-card__description"><?= htmlspecialchars($item['description'] ?? '') ?></p>
-                <p class="entity-console-card__hint text-muted small"><?= htmlspecialchars($hint) ?></p>
+                <p class="entity-console-card__hint text-muted small"><?= htmlspecialchars($cardHint) ?></p>
+                <?php if ($needsReinstall && function_exists('hasRole') && hasRole(ROLE_ADMIN_GDRI)): ?>
+                <p class="entity-console-card__hint small" style="margin-top:0.5rem;">
+                    <a href="<?= htmlspecialchars(url('pages/platform-deploy.php')) ?>">Réinstaller ce module</a>
+                </p>
+                <?php endif; ?>
             </div>
         </div>
         <?php endforeach; ?>
